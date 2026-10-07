@@ -176,6 +176,20 @@ it('filters members by login name and preserves the library table and action con
   expect(wrapper.findAll('td').map(node=>node.text()).join(' ')).not.toContain('测试成员');
   wrapper.unmount();
 });
+it('shows initial credentials after generating a member link and refreshes password status', async () => {
+  const {wrapper,store}=await render(Members);
+  const refresh=vi.spyOn(store,'refreshBaoluo').mockResolvedValue();
+  vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(JSON.stringify({links:[{
+    name:'member',displayName:'测试成员',url:'http://lan.example:9090/__gw/link?t=token',expiresAt:1_800_000_000_000,initialPassword:'11111111',
+  }]})));
+  try {
+    await wrapper.findAll('button').find(button=>button.text()==='登录链接')!.trigger('click');
+    await flushPromises();
+    expect(document.body.textContent).toContain('账户名：member');
+    expect(document.body.textContent).toContain('初始密码：11111111');
+    expect(refresh).toHaveBeenCalledOnce();
+  } finally { wrapper.unmount(); }
+});
 it('stages permission edits until explicit save, then sends the full role feature map with If-Match', async () => {
   const {wrapper,store}=await render(Roles);
   const fetcher=vi.spyOn(globalThis,'fetch').mockImplementation(async (input,opts)=>{

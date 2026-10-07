@@ -8,6 +8,7 @@ import { useConsole } from '../store';
 import { send } from '../api';
 import { parseRoster, memberStatus, copyText, formatTime } from '../domain';
 import type { Member } from '../types';
+import { loginCredentialsMessage, type LoginCredentials } from '../login-credentials';
 const store = useConsole();
 const query = ref('');
 const role = ref('');
@@ -19,7 +20,7 @@ const error = ref('');
 const target = ref<Member | null>(null);
 const form = reactive({ roster: '', displayName: '', password: '', confirmName: '' });
 const batchRole = ref('');
-const links = ref<{name:string; displayName:string; url:string; expiresAt:number}[]>([]);
+const links = ref<LoginCredentials[]>([]);
 const linksVisible = ref(false);
 const linksWidth = Math.min(860,window.innerWidth-32);
 const titles: Record<string,string> = {import:'导入成员',rename:'修改姓名',password:'设置密码',delete:'删除成员'};
@@ -81,17 +82,15 @@ function restart(user: Member) {
     try {await send('POST','/api/baoluo/restart',{names:[user.name]});await store.refreshBaoluo();Message.success('后端已停止，下次操作时重新启动');} catch(e){Message.error((e as Error).message);return false;}
   }});
 }
-function message(link: typeof links.value[number]) {
-  return (link.displayName || link.name) + '，你的 Baoluo 登录链接（' + new Date(link.expiresAt).toLocaleString('zh-CN') + ' 前有效，只能使用一次，请在自己的电脑上打开）：' + link.url;
-}
+const message = loginCredentialsMessage;
 async function issue(names: string[]) {
-  try { links.value=(await send<{links:typeof links.value}>('POST','/api/baoluo/login-links',{names})).links;linksVisible.value=true; }
+  try { links.value=(await send<{links:typeof links.value}>('POST','/api/baoluo/login-links',{names})).links;linksVisible.value=true;await store.refreshBaoluo(); }
   catch(e) {Message.error((e as Error).message);}
 }
 function makeLinks(names: string[]) {
   if (!names.length) return;
   if (names.length===1) {void issue(names);return;}
-  Modal.confirm({title:'生成登录链接',content:'为 ' + names.length + ' 位成员生成一次性链接；尚未使用的旧链接会作废。',okText:'生成',cancelText:'取消',onOk:()=>issue(names)});
+  Modal.confirm({title:'生成登录链接',content:'为 ' + names.length + ' 位成员生成一次性链接，并为无密码账号设置初始密码 11111111；已有密码保留，尚未使用的旧链接会作废。',okText:'生成',cancelText:'取消',onOk:()=>issue(names)});
 }
 async function copy(text: string) { if (await copyText(text)) Message.success('已复制');else Message.warning('请手动选中并复制链接'); }
 </script>
@@ -116,9 +115,9 @@ async function copy(text: string) { if (await copyText(text)) Message.success('�
       <template v-if="modal==='delete'"><a-alert type="error" title="此操作不可恢复">将停止后端并永久删除整个个人目录，包括工作区、脚本、会话记录和登录凭据。</a-alert><a-form-item :label="'输入登录名 ' + target?.name + ' 确认'" class="section-card"><a-input v-model="form.confirmName" autocomplete="off" :input-attrs="{'aria-label':'确认删除的登录名'}" /></a-form-item></template>
     </a-form>
   </a-modal>
-  <a-modal v-model:visible="linksVisible" title="登录链接" :width="linksWidth" :footer="false" @close="links=[]">
-    <a-alert type="info" class="section-alert">每条链接只能使用一次，请发给本人在自己的电脑上打开。</a-alert>
-    <div v-for="link in links" :key="link.name" class="login-link-row"><strong>{{ link.displayName || link.name }}</strong><a-input :model-value="link.url" readonly :input-attrs="{'aria-label':link.name + ' 的登录链接'}" /><a-button @click="copy(message(link))">复制</a-button><span class="secondary small">有效至 {{ new Date(link.expiresAt).toLocaleString('zh-CN') }}</span></div>
+  <a-modal v-model:visible="linksVisible" title="登录链接与账号" :width="linksWidth" :footer="false" @close="links=[]">
+    <a-alert type="info" class="section-alert">无密码账号已设置初始密码 11111111，已有密码保留。复制内容包含账户信息和首页地址；每条链接只能使用一次。</a-alert>
+    <div v-for="link in links" :key="link.name" class="login-link-row"><strong>{{ link.displayName || link.name }}</strong><a-input :model-value="link.url" readonly :input-attrs="{'aria-label':link.name + ' 的登录链接'}" /><a-button @click="copy(message(link))">复制</a-button><span class="secondary small">账户名：{{ link.name }} · {{ link.initialPassword === null ? '已有密码保留' : '初始密码：' + link.initialPassword }} · 有效至 {{ new Date(link.expiresAt).toLocaleString('zh-CN') }}</span></div>
     <a-space><a-button type="primary" @click="copy(links.map(message).join('\n'))">复制全部</a-button><a-button @click="linksVisible=false">完成</a-button></a-space>
   </a-modal>
 </template>
