@@ -591,8 +591,13 @@ async function importDialog() {
 }
 
 function linkMessage(link) {
-  return (link.displayName || link.name) + '，你的 Baoluo 登录链接（' + new Date(link.expiresAt).toLocaleString()
-    + ' 前有效，只能用一次，请在自己的电脑上打开）：' + link.url
+  return (link.displayName || link.name) + '，你的 Baoluo 登录信息：'
+    + '\n登录首页：' + new URL('/', link.url).href
+    + '\n账户名：' + link.name
+    + (link.displayName ? '\n姓名：' + link.displayName + '（不重名时也可作为用户名）' : '')
+    + (link.initialPassword === null ? '\n密码：保留原密码，请使用已有密码。' : '\n初始密码：' + link.initialPassword)
+    + '\n一次性登录链接（' + new Date(link.expiresAt).toLocaleString() + ' 前有效，请在自己的电脑上打开）：' + link.url
+    + '\n下次在同一浏览器打开登录首页即可。'
 }
 
 // The LAN gateway is plain HTTP, which is not a secure context, so

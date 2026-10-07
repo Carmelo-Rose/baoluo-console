@@ -33,7 +33,7 @@ import {
   clearedSessionCookie, GATEWAY_COOKIE, mintSession, readCookie, serializeSessionCookie, verifySession,
 } from './session-cookie.ts'
 import { BackendsBusyError, Supervisor } from './supervisor.ts'
-import { labelOf, loadUsers, verifyPassword } from './users.ts'
+import { labelOf, loadUsers, resolveLoginUser, verifyPassword } from './users.ts'
 
 /** Cap on the login form body; anything larger is not a login. */
 const MAX_BODY_BYTES = 8192
@@ -221,15 +221,19 @@ export class Gateway {
     const password = form.get('password') ?? ''
     // Reloaded per attempt, so `adduser` takes effect without a restart.
     const users = loadUsers(this.config.usersFile)
-    const record = users.get(name)
-    const ok = record !== undefined && await verifyPassword(password, record.password)
-    if (!ok) {
+    const resolved = resolveLoginUser(users, name)
+    if (resolved.kind === 'ambiguous') {
+      sendHtml(res, 401, renderLoginPage('姓名重复，请使用账户名（例如拼音账户名）登录。', returnTo))
+      return
+    }
+    const record = resolved.kind === 'found' ? resolved.user : undefined
+    if (record === undefined || !await verifyPassword(password, record.password)) {
       console.log(`gateway: failed login for ${JSON.stringify(name)} from ${req.socket.remoteAddress ?? 'unknown'}`)
       sendHtml(res, 401, renderLoginPage('用户名或密码不正确。', returnTo))
       return
     }
-    console.log(`gateway: ${name} signed in from ${req.socket.remoteAddress ?? 'unknown'}`)
-    const session = mintSession(this.secret, name, this.config.sessionMaxAgeMs)
+    console.log(`gateway: ${record.name} signed in from ${req.socket.remoteAddress ?? 'unknown'}`)
+    const session = mintSession(this.secret, record.name, this.config.sessionMaxAgeMs)
     redirect(res, destination ?? '/', { 'set-cookie': serializeSessionCookie(session) })
   }
 

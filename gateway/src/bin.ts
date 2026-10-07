@@ -27,7 +27,7 @@ import { Gateway } from './server.ts'
 import { loadOrCreateSecret } from './session-cookie.ts'
 import { consoleRoleBases, loadConsoleState, syncGeneratedOverlays } from './admin-entitlements.ts'
 import { assertFeaturesComposed, loadFeatureCatalog } from './admin-features.ts'
-import { issueLoginLink, LOGIN_LINK_PATH } from './login-links.ts'
+import { issueLoginCredentials, LOGIN_LINK_PATH } from './login-links.ts'
 import { ensureUser, loadUsers, upsertUser } from './users.ts'
 
 const USAGE = `Baoluo Gateway
@@ -39,8 +39,8 @@ const USAGE = `Baoluo Gateway
                              accounts are initialized separately in Console
   link <name> [--display <姓名>] [--role <role>] [--host <host:port>]
                              add <name> as a password-free user when missing,
-                             then print a one-time login link for them; this is
-                             how the first admin gets in on a link-only gateway
+                             set initial password 11111111 if no password is set,
+                             then print a one-time login link and account details
   users                      list the configured login names
 `
 
@@ -94,7 +94,7 @@ function lanAddress(): string | undefined {
   return addresses.find(address => address.startsWith('192.168.')) ?? addresses[0]
 }
 
-function link(args: readonly string[]): number {
+async function link(args: readonly string[]): Promise<number> {
   const config = loadGatewayConfig()
   const { positionals, values } = takeFlags(args, ['display', 'role', 'host'])
   const name = positionals[0]
@@ -118,9 +118,10 @@ function link(args: readonly string[]): number {
     ...displayName === undefined ? {} : { displayName },
     ...role === undefined ? {} : { role },
   })
-  const { token, expiresAt } = issueLoginLink(config, name)
+  const { token, expiresAt, initialPassword } = await issueLoginCredentials(config, name)
   const host = values.get('host') ?? `${lanAddress() ?? 'localhost'}:${String(config.listenPort)}`
   process.stdout.write(`gateway: ${existed ? 'updated' : 'added'} ${name} in ${config.usersFile}\n`)
+  process.stdout.write(`gateway: account ${name}; ${initialPassword === null ? 'existing password preserved' : `initial password ${initialPassword}`}\n`)
   process.stdout.write(`gateway: one-time login link, valid until ${new Date(expiresAt).toLocaleString()}:\n`)
   process.stdout.write(`http://${host}${LOGIN_LINK_PATH}?t=${token}\n`)
   return 0

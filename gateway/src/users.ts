@@ -3,7 +3,7 @@
  * hash, an optional display name, and an optional entitlement role per person.
  * No directory service, no self-registration — an operator either runs
  * `adduser` and hands the password over, or issues a one-time login link
- * (login-links.ts) and the row carries no password at all.
+ * (login-links.ts), which also sets an initial password on a password-free row.
  */
 
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
@@ -172,6 +172,52 @@ export function withRole(row: GatewayUser, role: string | undefined): GatewayUse
 export function labelOf(users: ReadonlyMap<string, GatewayUser>, name: string): string {
   const displayName = users.get(name)?.displayName
   return displayName === undefined || displayName === '' ? name : `${displayName}（${name}）`
+}
+
+/** Result of looking up a submitted account name or display name. */
+export type LoginUser =
+  | { readonly kind: 'found'; readonly user: GatewayUser }
+  | { readonly kind: 'missing' | 'ambiguous' }
+
+/**
+ * Resolve an account name first, otherwise an exact, unique display name.
+ * @param users - current user table.
+ * @param input - submitted account name or display name; surrounding spaces are ignored.
+ * @returns the canonical user, or a missing/ambiguous result.
+ */
+export function resolveLoginUser(users: ReadonlyMap<string, GatewayUser>, input: string): LoginUser {
+  const name = input.trim()
+  if (name === '') return { kind: 'missing' }
+  const account = users.get(name)
+  if (account !== undefined) return { kind: 'found', user: account }
+  let matched: GatewayUser | undefined
+  for (const user of users.values()) {
+    if (user.displayName?.trim() !== name) continue
+    if (matched !== undefined) return { kind: 'ambiguous' }
+    matched = user
+  }
+  return matched === undefined ? { kind: 'missing' } : { kind: 'found', user: matched }
+}
+
+/**
+ * Set an initial password only when a registered account has no verifier.
+ * @param file - absolute path of users.yaml.
+ * @param name - registered account name.
+ * @param password - initial plaintext password to hash.
+ * @returns whether the initial password was set; existing passwords are preserved.
+ */
+export async function ensureInitialPassword(file: string, name: string, password: string): Promise<boolean> {
+  const previous = loadUsers(file).get(name)
+  if (previous === undefined) throw new Error(`gateway users: no user named ${JSON.stringify(name)}`)
+  if (previous.password !== undefined) return false
+  const verifier = await hashPassword(password)
+  const users = loadUsers(file)
+  const current = users.get(name)
+  if (current === undefined) throw new Error(`gateway users: no user named ${JSON.stringify(name)}`)
+  if (current.password !== undefined) return false
+  users.set(name, { ...current, password: verifier })
+  writeUsers(file, users)
+  return true
 }
 
 /**

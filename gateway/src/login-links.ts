@@ -16,6 +16,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { GatewayConfig } from './config.ts'
+import { ensureInitialPassword } from './users.ts'
 
 /** Path the link points at: GET shows a confirm page, POST consumes and signs in. */
 export const LOGIN_LINK_PATH = '/__gw/link'
@@ -85,6 +86,18 @@ export function issueLoginLink(config: GatewayConfig, user: string): IssuedLogin
   table[digest(token)] = { user, expiresAt }
   save(config.loginLinksFile, table)
   return { token, expiresAt }
+}
+
+/**
+ * Issue a one-time link and give password-free accounts the initial password 11111111.
+ * @param config - resolved deployment settings.
+ * @param user - registered account name.
+ * @returns the link and newly set plaintext password; null means an existing password was kept.
+ */
+export async function issueLoginCredentials(config: GatewayConfig, user: string): Promise<IssuedLoginLink & { initialPassword: string | null }> {
+  const initialPassword = '11111111'
+  const initialized = await ensureInitialPassword(config.usersFile, user, initialPassword)
+  return { ...issueLoginLink(config, user), initialPassword: initialized ? initialPassword : null }
 }
 
 /**

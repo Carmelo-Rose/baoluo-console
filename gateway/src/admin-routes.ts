@@ -32,7 +32,7 @@ import {
   setLuopanRecipients, setTenantTemplate,
 } from './console-settings.ts'
 import { readBody } from './http-body.ts'
-import { issueLoginLink, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
+import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
 import { resolveRolePatches, resolveTenantManagedRoots, type Supervisor } from './supervisor.ts'
 import { deleteTenantHome, describeTemplate } from './tenant-template.ts'
 import { ensureUser, isValidUsername, loadUsers, upsertUser } from './users.ts'
@@ -340,13 +340,14 @@ interface IssuedLink {
   readonly displayName: string
   readonly url: string
   readonly expiresAt: number
+  readonly initialPassword: string | null
 }
 
 /**
  * Apply `POST /api/login-links` with `{ names: [...] }`: issue a one-time link
  * per person, each revoking that person's previous one.
  */
-function createLoginLinks(context: AdminContext, req: IncomingMessage, body: Record<string, unknown>): IssuedLink[] {
+async function createLoginLinks(context: AdminContext, req: IncomingMessage, body: Record<string, unknown>): Promise<IssuedLink[]> {
   const { config, user: actor } = context
   assertAdmin(config, actor)
   const names = body.names
@@ -360,11 +361,14 @@ function createLoginLinks(context: AdminContext, req: IncomingMessage, body: Rec
   // The admin reached the console through this Host, so the people they send
   // the links to reach the gateway through it too.
   const publicUrl = config.internalAdmin?.publicUrl ?? `http://${req.headers.host ?? `${config.listenHost}:${String(config.listenPort)}`}`
-  return [...new Set(names as string[])].map((name) => {
-    const { token, expiresAt } = issueLoginLink(config, name)
+  const links: IssuedLink[] = []
+  for (const name of new Set(names as string[])) {
+    const { token, expiresAt, initialPassword } = await issueLoginCredentials(config, name)
+    if (initialPassword !== null) appendAudit(config, { actor, action: 'user.password', target: name, summary: 'initial password set when issuing a login link' })
     appendAudit(config, { actor, action: 'user.link', target: name, summary: `one-time login link issued, valid until ${new Date(expiresAt).toISOString()}` })
-    return { name, displayName: users.get(name)?.displayName ?? '', url: `${publicUrl}${LOGIN_LINK_PATH}?t=${token}`, expiresAt }
-  })
+    links.push({ name, displayName: users.get(name)?.displayName ?? '', url: `${publicUrl}${LOGIN_LINK_PATH}?t=${token}`, expiresAt, initialPassword })
+  }
+  return links
 }
 
 /**
@@ -735,7 +739,7 @@ export async function handleAdminRequest(
         sendJson(res, 400, { error: 'gateway admin: a JSON body is required' })
         return
       }
-      sendJson(res, 200, { ok: true, links: createLoginLinks(context, req, body) })
+      sendJson(res, 200, { ok: true, links: await createLoginLinks(context, req, body) })
       return
     }
 

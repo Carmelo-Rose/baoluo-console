@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
@@ -7,6 +7,7 @@ import { beforeEach, afterEach, describe, it, expect } from 'vitest'
 import { loadGatewayConfig } from '../src/config.ts'
 import { InternalAdmin } from '../src/internal-admin.ts'
 import { Supervisor } from '../src/supervisor.ts'
+import { loadUsers, verifyPassword } from '../src/users.ts'
 
 let root: string, server: InternalAdmin, supervisor: Supervisor, base: string
 const key = 'service-test-key-that-is-long-enough-for-signing'
@@ -44,6 +45,23 @@ describe('signed independent management API', () => {
     expect(await response.json()).toMatchObject({ templates: [], tenants: [{ user: 'member', recorded: false }] })
     const traversal = path + '?tenant=..%2Fkey'
     expect((await fetch(base + traversal, { headers: signed('GET', traversal) })).status).toBe(400)
+  })
+  it('initializes passwords through authenticated link issuance and retains them on reissue', async () => {
+    const read = await fetch(base+'/status', {headers:signed('GET','/status')})
+    const revision = read.headers.get('etag')!
+    const body = JSON.stringify({names:['member']})
+    const response = await fetch(base+'/login-links', {method:'POST',headers:signed('POST','/login-links',body,revision),body})
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({links:[{name:'member',initialPassword:'11111111'}]})
+    const password = loadUsers(join(root,'users.yaml')).get('member')?.password
+    expect(await verifyPassword('11111111', password)).toBe(true)
+    const nextRevision = response.headers.get('etag')!
+    expect(nextRevision).not.toBe(revision)
+    const repeated = await fetch(base+'/login-links', {method:'POST',headers:signed('POST','/login-links',body,nextRevision),body})
+    expect(repeated.status).toBe(200)
+    expect(await repeated.json()).toMatchObject({links:[{name:'member',initialPassword:null}]})
+    expect(loadUsers(join(root,'users.yaml')).get('member')?.password).toBe(password)
+    expect(readFileSync(join(root,'audit.jsonl'),'utf8')).not.toContain('11111111')
   })
   it('requires service authentication and a signed identity independent of business roles', async () => {
     expect((await fetch(base+'/status')).status).toBe(401)

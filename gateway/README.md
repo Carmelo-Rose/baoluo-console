@@ -34,3 +34,8 @@
 
 导入时排除：`node_modules/`、`dist/`（构建产物）、`release.json` / `creator-release.json` / `*verification.json`（部署记录）、`catalog/*.before-*` 备份、`run-gateway.cmd`（含设备序列号与生产路径）、真实 `gateway.config.yaml`（以脱敏的 `gateway.config.example.yaml` 代替，使用时复制为 `gateway.config.yaml`）。
 `tsconfig.json`、`vitest.config.ts`、`.gitignore` 及大部分 `tests/` 来自实验室快照 993040d4（release 中缺失）。
+## 业务登录
+
+管理台或 CLI `link` 生成一次性登录链接时，给尚未设置密码的注册账号设置初始密码 `11111111`，以独立随机盐的 scrypt 哈希写入用户表；已有密码保留。管理 API 的每条链接增加 `initialPassword` 字段：本次设置密码时返回初始密码，已有密码时返回 `null`。初始密码不写入审计，管理台复制内容包含账户名、初始密码或保留原密码说明、首页地址和一次性链接。只部署此功能不会批量补齐旧账号密码；需为无密码账号生成链接。
+
+密码登录接受稳定账户名或唯一显示姓名，两种输入签发的 Cookie 都使用稳定账户名，租户目录及权限不变。账户名优先于同文显示名；重复姓名拒绝登录并提示使用账户名，不根据密码选择重名账号。未知姓名及错误密码不签发 Cookie。已登录浏览器可直接打开首页；链接仍为一次性，重发替换旧链接。

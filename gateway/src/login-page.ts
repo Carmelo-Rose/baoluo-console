@@ -65,13 +65,13 @@ export function renderLoginPage(error?: string, returnTo = ''): string {
   ${error === undefined ? '' : `<p class="error">${escapeHtml(error)}</p>`}
   <form method="post" action="/__gw/login" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='登录中…'">
     <input type="hidden" name="returnTo" value="${escapeHtml(returnTo)}">
-    <label for="user">用户名</label>
+    <label for="user">账户名或姓名</label>
     <input id="user" name="user" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required autofocus>
     <label for="password">密码</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required>
     <button type="submit">登录</button>
   </form>
-  <p class="foot">没有密码？请找管理员要一条登录链接，在这台电脑上打开即可。</p>`)
+  <p class="foot">账户名和唯一姓名均可登录。没有密码？请向管理员索取登录链接及初始密码。</p>`)
 }
 
 /**
