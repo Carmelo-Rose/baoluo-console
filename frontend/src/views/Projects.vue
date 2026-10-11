@@ -70,7 +70,7 @@ function action(p:Project, type:string) {
       <h2 :id="'service-group-'+group.id" class="service-group-heading"><component :is="iconFor(group.icon)" aria-hidden="true" /><span>{{ group.title }}</span><span class="service-group-count">{{ group.projects.length }} 项</span><span v-if="group.id==='dsh'" class="service-group-note">优先展示</span></h2>
       <ul class="service-list">
         <li v-for="record in group.projects" :key="record.id" class="service-row" :data-service-id="record.id">
-          <div class="service-identity"><span class="service-icon" aria-hidden="true"><component :is="iconFor(servicePresentation(record).icon || group.icon)" /></span><div class="service-copy"><div class="table-name service-name">{{ displayName(record) }}</div><div class="service-purpose">{{ servicePresentation(record).purpose }}</div></div></div>
+          <div class="service-identity"><span class="service-icon" aria-hidden="true"><component :is="iconFor(servicePresentation(record).icon || group.icon)" /></span><div class="service-copy"><div class="table-name service-name">{{ displayName(record) }}</div><div class="service-meta"><span class="service-purpose">{{ servicePresentation(record).purpose }}</span><span class="service-port">端口 {{ record.port ? ':'+record.port : '—' }}</span></div></div></div>
           <div class="service-host" :title="store.hosts.find(h=>h.id===record.host)?.name"><span class="mobile-label">主机</span>{{ hostLabel(record.host) }}</div>
           <div class="service-state"><a-badge :status="projectStatus(record).status" :text="projectStatus(record).text" /><span v-if="record.manage!=='own'" class="observe-label">仅观察</span></div>
           <div class="service-actions">
@@ -113,7 +113,9 @@ function action(p:Project, type:string) {
 .service-group-common .service-icon { background:rgb(var(--primary-1)); color:rgb(var(--primary-6)); }
 .service-copy { min-width:0; }
 .service-name { font-weight:650; white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
-.service-purpose { color:var(--color-text-2); font-size:12px; line-height:1.6; margin-top:2px; }
+.service-meta { display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center; margin-top:2px; }
+.service-purpose { color:var(--color-text-2); font-size:12px; line-height:1.6; }
+.service-port { font-size:12px; line-height:1.6; color:var(--color-text-2); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .service-host { font-size:12px; color:var(--color-text-2); overflow-wrap:anywhere; }
 .service-state { display:flex; flex-wrap:wrap; gap:5px 8px; align-items:center; }
 .observe-label { font-size:11px; padding:1px 5px; border:1px solid var(--color-border-2); border-radius:3px; color:var(--color-text-3); }

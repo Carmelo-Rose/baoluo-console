@@ -100,6 +100,22 @@ it('searches purpose across groups, hides empty groups and never offers observe-
   expect(wrapper.text()).toContain('没有匹配的服务');
   wrapper.unmount();
 });
+it('shows ports directly on service rows, handles missing ports and reflects live changes', async () => {
+  const {wrapper,store}=await render(Projects);
+  store.projects=[{...project,id:'dsh-gateway',port:8090}, {...project,id:'workbench',port:undefined}, {...project,id:'worker',port:0}, {...project,id:'other',port:65535}];
+  await flushPromises();
+  const port=(id:string)=>wrapper.find('[data-service-id="'+id+'"] .service-port').text();
+  expect(port('dsh-gateway')).toBe('端口 :8090');
+  expect(port('workbench')).toBe('端口 —');
+  expect(port('worker')).toBe('端口 —');
+  expect(port('other')).toBe('端口 :65535');
+  expect(wrapper.text()).not.toContain('undefined');
+  expect(wrapper.text()).not.toContain('D:/test');
+  store.applyMessage({type:'project_state',project_id:'dsh-gateway',state:{port:8091}});
+  await flushPromises();
+  expect(port('dsh-gateway')).toBe('端口 :8091');
+  wrapper.unmount();
+});
 it('shows technical details only in the dialog and applies live status changes to open details', async () => {
   const {wrapper,store}=await render(Projects);
   store.projects=[{...project,id:'dsh-gateway',name:'Technical Gateway',name_zh:'网关',cwd:'preview/path',pid:1234}];
