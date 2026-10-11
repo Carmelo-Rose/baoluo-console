@@ -7,6 +7,7 @@ import { useConsole } from '../store';
 import { send } from '../api';
 import { projectStatus, canProjectAction } from '../domain';
 import type { Project } from '../types';
+import { prioritizeProjects } from '../project-order';
 const store = useConsole();
 const query = ref('');
 const filterHost = ref('');
@@ -14,7 +15,7 @@ const filterStatus = ref('');
 const busy = ref<Record<string, boolean>>({});
 // 主机只显示"本机 / 服务机"，完整名称（含机器名、IP）放在 title 里
 const hostLabel = (id: string) => (store.hosts.find(h => h.id === id)?.name || id).split(/\s+/)[0];
-const rows = computed(() => store.projects.filter(p => (!filterHost.value || p.host === filterHost.value) && (!filterStatus.value || p.status === filterStatus.value) && (!query.value || [p.name,p.name_zh,p.id,...p.tags].join(' ').toLowerCase().includes(query.value.toLowerCase()))));
+const rows = computed(() => prioritizeProjects(store.projects.filter(p => (!filterHost.value || p.host === filterHost.value) && (!filterStatus.value || p.status === filterStatus.value) && (!query.value || [p.name,p.name_zh,p.id,...p.tags].join(' ').toLowerCase().includes(query.value.toLowerCase())))));
 const runningCount = computed(() => rows.value.filter(p => p.host_online && p.status === 'running').length);
 const isRunning = (p: Project) => ['running','conflict'].includes(p.status);
 async function execute(p: Project, action: string) {

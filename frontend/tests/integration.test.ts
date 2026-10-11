@@ -7,6 +7,7 @@ import { useConsole } from '../src/store';
 import { clearRevision, onUnauthorized } from '../src/api';
 import { canProjectAction, parseRoster } from '../src/domain';
 import Overview from '../src/views/Overview.vue';
+import Projects from '../src/views/Projects.vue';
 import Members from '../src/views/Members.vue';
 import Roles from '../src/views/Roles.vue';
 import Luopan from '../src/views/Luopan.vue';
@@ -60,6 +61,25 @@ it('renders real Arco table columns and actual service rows in the overview', as
   expect(wrapper.findAll('th').map(node=>node.text())).toContain('服务');
   expect(wrapper.findAll('td').map(node=>node.text()).join(' ')).toContain('Baoluo Gateway');
   expect(wrapper.text()).not.toContain('示意数据');
+  wrapper.unmount();
+});
+it('shows preferred services first in the real project table through search and status updates', async () => {
+  const {wrapper,store}=await render(Projects);
+  const services=['workbench','dsh-web','comfyui-neo','dsh-gateway'];
+  store.projects=services.map(id=>({...project,id,name:id}));
+  await flushPromises();
+  const names=()=>wrapper.findAll('.table-name').map(node=>node.text());
+  expect(names()).toEqual(['dsh-gateway','dsh-web','workbench','comfyui-neo']);
+  expect(store.projects.map(p=>p.id)).toEqual(services);
+  await wrapper.find('input[aria-label="搜索项目"]').setValue('dsh');
+  await flushPromises();
+  expect(names()).toEqual(['dsh-gateway','dsh-web']);
+  store.applyMessage({type:'project_state',project_id:'dsh-gateway',state:{status:'stopped'}});
+  await flushPromises();
+  expect(names()).toEqual(['dsh-gateway','dsh-web']);
+  await wrapper.find('input[aria-label="搜索项目"]').setValue('');
+  await flushPromises();
+  expect(names()).toEqual(['dsh-gateway','dsh-web','workbench','comfyui-neo']);
   wrapper.unmount();
 });
 it('filters members by login name and preserves the library table and action controls', async () => {
