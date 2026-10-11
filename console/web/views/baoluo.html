@@ -1,0 +1,137 @@
+
+<div class="app">
+<nav class="nav">
+  
+  <a href="#/baoluo/users" data-page="users"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>成员</a>
+  <a href="#/baoluo/roles" data-page="roles"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>角色与权限</a>
+  <a href="#/baoluo/luopan" data-page="luopan" id="nav-luopan" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>罗盘报告</a>
+  <a href="#/baoluo/status" data-page="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>运行状态<span class="count" id="nav-stale" hidden></span></a>
+  <a href="#/baoluo/settings" data-page="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>系统设置</a>
+  <a href="#/baoluo/audit" data-page="audit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>操作记录</a>
+  
+</nav>
+
+<main>
+<div id="pending" class="banner" hidden></div>
+
+<section data-panel="users">
+  <div class="page-head">
+    <div><h1>成员</h1><p>谁能登录、属于哪个角色。改角色即时保存，在线的人重启后端后生效。</p></div>
+    <div class="actions"><button class="btn primary" id="import-users">导入成员</button></div>
+  </div>
+  <div class="card">
+    <div class="toolbar">
+      <input id="user-filter" class="search" placeholder="搜索登录名或姓名" type="search">
+      <select id="user-role-filter" aria-label="按角色筛选"><option value="">全部角色</option></select>
+      <select id="user-status-filter" aria-label="按状态筛选">
+        <option value="">全部状态</option><option value="online">在线</option><option value="stale">待重启</option><option value="offline">离线</option>
+      </select>
+      <span class="grow"></span><span class="muted small" id="user-count"></span>
+    </div>
+    <div class="selbar" id="selbar" hidden>
+      已选 <b id="selected-count">0</b> 人
+      <button class="btn sm" id="links-selected">生成登录链接</button>
+      <select id="batch-role" aria-label="批量改角色"></select>
+      <button class="btn link sm" id="clear-selection">取消选择</button>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr><th class="num"><input type="checkbox" id="select-all" title="全选当前列表"></th><th>成员</th><th>角色</th><th>状态</th><th></th></tr></thead>
+      <tbody id="users"></tbody>
+    </table></div>
+  </div>
+</section>
+
+<section data-panel="roles" hidden>
+  <div class="page-head">
+    <div><h1>角色与权限</h1><p>打开开关即授权。关掉的功能对该角色既不显示入口，agent 也调用不到。</p></div>
+    <div class="actions"><button class="btn primary" id="new-role">新建角色</button></div>
+  </div>
+  <p class="banner info" id="roles-readonly" hidden>只读：gateway.config.yaml 没有配置 <code>admin.overlayDir</code>，管理台不能写权限。</p>
+  <div class="card">
+    <div class="card-head"><h2>功能权限</h2>
+      <p>由 Baoluo 功能目录定义。鼠标停在开关上可以看到当前值由哪一层配置决定。</p></div>
+    <div class="scroll"><table class="matrix" id="matrix"></table></div>
+    <div class="savebar" id="savebar" hidden>
+      <span class="grow"><b id="dirty-count">0</b> 处改动未保存</span>
+      <button class="btn sm" id="matrix-discard">撤销</button>
+      <button class="btn primary sm" id="matrix-save">保存</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><h2>角色与配额</h2>
+      <p>配额限制出图模型、尺寸、张数和每日用量；点「配额」逐项调整。</p></div>
+    <div class="scroll"><table>
+      <thead><tr><th>角色</th><th>来源</th><th class="num">人数</th><th>当前配额</th><th></th></tr></thead>
+      <tbody id="roles"></tbody>
+    </table></div>
+  </div>
+</section>
+
+<section data-panel="status" hidden>
+  <div class="page-head">
+    <div><h1>运行状态</h1><p id="gw-info"></p></div>
+    <div class="actions">
+      <button class="btn" id="refresh-status">刷新</button>
+    </div>
+  </div>
+  <div class="stats" id="stats"></div>
+  <div class="card"><div class="scroll"><table>
+    <thead><tr><th>成员</th><th>角色</th><th>状态</th><th class="num">连接</th><th>空闲</th><th>端口 · PID</th><th></th></tr></thead>
+    <tbody id="tenants"></tbody>
+  </table></div></div>
+</section>
+
+<section data-panel="luopan" hidden>
+  <div class="page-head">
+    <div><h1>罗盘报告</h1><p>每条线路的报告投给哪些人、放进他们的哪个工作区。保存后下一次投递生效。</p></div>
+  </div>
+  <div class="card">
+    <div class="card-head"><h2>收件人</h2>
+      <p>线路和 scope 由 gateway.config.yaml 定义。没账号的收件人会被跳过；一条线路一个能收的人都没有时，这批报告直接丢弃。工作区不存在会自动建。</p></div>
+    <div class="card-body" id="lanes"></div>
+  </div>
+</section>
+
+<section data-panel="settings" hidden>
+  <div class="page-head"><div><h1>系统设置</h1><p>保存后即时生效，不用重启网关。</p></div></div>
+  <div class="card">
+    <div class="card-head"><h2>新员工模板</h2>
+      <p>成员第一次登录时，从这个服务机目录复制出个人目录（模型设置、配置补丁、共享 API key）。已有的个人目录不受影响。</p></div>
+    <div class="card-body">
+      <div id="template-info"></div>
+      <div class="toolbar" style="padding:0;border:0">
+        <input id="template-path" class="mono grow" style="min-width:280px" placeholder="/workspace/baoluo-lab/template">
+        <button class="btn primary" id="template-save">保存</button>
+        <button class="btn" id="template-none">不使用模板</button>
+        <button class="btn" id="template-reset">恢复为配置文件</button>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head"><h2>运行参数</h2><p>来自 gateway.config.yaml，只读；修改后需重启网关。</p></div>
+    <div class="card-body"><dl class="kv" id="runtime"></dl></div>
+  </div>
+  <div class="card">
+    <div class="card-head"><h2>须知</h2></div>
+    <div class="card-body"><ul class="notes">
+      <li><b>这不是安全边界。</b>所有成员的后端跑在同一个 Windows 账号下，文件读取不受限，流量是明文 HTTP。这里管的是「产品给成员提供什么」，不是「操作系统允许他们的 agent 做什么」。</li>
+      <li><b>角色、功能、配额在后端启动时组装。</b>在线的人要重启后端才生效；需要重启时页面顶部会出现提示。</li>
+      <li><b>重置密码不会踢人下线。</b>要让所有人重新登录，只能轮换 <code>.secret</code> 并重启网关。</li>
+    </ul></div>
+  </div>
+</section>
+
+<section data-panel="audit" hidden>
+  <div class="page-head"><div><h1>操作记录</h1><p>最近 200 条管理操作。</p></div></div>
+  <div class="card">
+    <div class="toolbar"><input id="audit-filter" class="search" placeholder="搜索操作者、对象或内容" type="search"></div>
+    <div class="scroll"><table>
+      <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>说明</th></tr></thead>
+      <tbody id="audit"></tbody>
+    </table></div>
+  </div>
+</section>
+</main>
+</div>
+<div id="toasts" aria-live="polite"></div>
+

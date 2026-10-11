@@ -1,0 +1,7 @@
+# Only needed after the Linux process-manager work described in the handoff.
+# This token placeholder must match config.hosts.cloud-lab.agent_token.
+host_id: cloud-lab
+server_url: http://127.0.0.1:18090
+token: REPLACE_ME_TEST_ONLY
+watchdog:
+  enabled: false

@@ -1,0 +1,14 @@
+hosts:
+  cloud-lab:
+    id: cloud-lab
+    name: Isolated Linux lab
+projects:
+  - id: dsh-gateway
+    name: Test Baoluo Gateway
+    host: cloud-lab
+    cwd: /workspace/baoluo-gateway
+    start: node dist/bin.js serve
+    port: 19090
+    manage: observe
+    autostart: false
+    restart: 'no'

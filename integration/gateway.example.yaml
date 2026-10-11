@@ -1,0 +1,38 @@
+listen:
+  host: 127.0.0.1
+  port: 19090
+tenants:
+  root: /workspace/baoluo-lab/gateway-data/tenants
+  template: ''
+backends:
+  basePort: 14100
+  portSpan: 32
+  startupTimeoutSeconds: 180
+  idleTimeoutMinutes: 0
+  maxActive: 2
+harness:
+  repoRoot: /workspace/baoluo-lab/runtime
+  cli: node_modules/@deepseek-ai/dsh/lib/bin.js
+  nodeExecutable: ''
+  patches:
+    - bundle/product-pipeline.cordis.yml
+    - tenant.cordis.patch.yml
+  rolePatches:
+    admin:
+      - roles/admin.cordis.patch.yml
+    member:
+      - roles/member.cordis.patch.yml
+  defaultRole: member
+session:
+  maxAgeHours: 1
+  loginLinkHours: 1
+admin:
+  roles:
+    - admin
+  overlayDir: /workspace/baoluo-lab/gateway-data/state/roles-generated
+internalAdmin:
+  host: 127.0.0.1
+  port: 19091
+  credentialFile: /workspace/baoluo-lab/gateway-data/config/lab-service-key
+  consoleUrl: http://127.0.0.1:18090/#/baoluo/users
+  publicUrl: http://127.0.0.1:19090

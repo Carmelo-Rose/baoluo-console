@@ -1,0 +1,7 @@
+fastapi>=0.115
+uvicorn[standard]>=0.32
+websockets>=13
+psutil>=6.1
+pyyaml>=6.0
+pydantic>=2.10
+httpx>=0.28,<1

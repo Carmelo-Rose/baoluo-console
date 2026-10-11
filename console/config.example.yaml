@@ -1,0 +1,19 @@
+server:
+  host: 127.0.0.1
+  port: 18090
+auth:
+  secure_cookie: false
+  public_origin: http://127.0.0.1:18090
+baoluo:
+  admin_url: http://127.0.0.1:19091/internal/admin/v1
+  credential_file: /workspace/baoluo-lab/gateway-data/config/lab-service-key
+  gateway_project_id: dsh-gateway
+  timeout_seconds: 15
+hosts:
+  cloud-lab:
+    agent_token: REPLACE_ME_TEST_ONLY
+database:
+  path: /workspace/baoluo-lab/console-data/console.db
+logging:
+  level: INFO
+  file: /workspace/baoluo-lab/console-data/console.log

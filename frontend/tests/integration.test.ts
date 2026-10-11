@@ -1,0 +1,130 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
+import { mount, flushPromises } from '@vue/test-utils';
+import { createRouter, createMemoryHistory } from 'vue-router';
+import ArcoVue from '@arco-design/web-vue';
+import { useConsole } from '../src/store';
+import { clearRevision, onUnauthorized } from '../src/api';
+import { canProjectAction, parseRoster } from '../src/domain';
+import Overview from '../src/views/Overview.vue';
+import Members from '../src/views/Members.vue';
+import Roles from '../src/views/Roles.vue';
+import Luopan from '../src/views/Luopan.vue';
+import LogDrawer from '../src/components/LogDrawer.vue';
+import type { Project, RolesData } from '../src/types';
+
+const project: Project = { id:'gateway',name:'Baoluo Gateway',host:'ailab',cwd:'D:/test',tags:[],host_online:true,status:'running',external:false,manage:'own',port:9090 };
+const data: RolesData = { users:[{name:'member',displayName:'测试成员',role:'member',running:false,stale:false}], roles:[{name:'member',holders:1,isProtected:true,isAdmin:false,featureStates:{search:{enabled:true}},entitlementSources:{effective:{allow:{},dailyLimits:{}},allowSources:{},dailyLimitSources:{}}}], features:[{id:'search',name:'搜索工具',description:'允许成员搜索',kind:'tool'}],defaultRole:'member',adminRoles:[],writable:true,catalogReady:true,catalog:{keys:[{key:'image.size',module:'image',moduleNameZh:'出图',axisNameZh:'尺寸',values:['2K','4K']}]} };
+beforeEach(() => { setActivePinia(createPinia()); clearRevision(); onUnauthorized(() => {}); });
+afterEach(() => { useConsole().reset(); vi.restoreAllMocks(); });
+it('keeps project operations available when every Gateway API is unavailable', async () => {
+  vi.spyOn(globalThis,'fetch').mockImplementation(async input => {
+    const path=String(input);
+    if(path.startsWith('/api/baoluo/'))return new Response('{"detail":"网关不可用"}',{status:503});
+    return new Response(JSON.stringify(path==='/api/projects' ? [project] : path==='/api/hosts' ? [{id:'ailab',name:'服务机',online:true}] : []));
+  });
+  const store=useConsole();await store.refresh();
+  expect(store.projects[0].name).toBe('Baoluo Gateway');
+  expect(store.roles).toBeNull();
+  expect(store.errors.gateway).toBe('网关不可用');
+  expect(canProjectAction(store.projects[0],'restart')).toBe(true);
+});
+it('ignores a delayed response after logout, so prior account data cannot reappear', async () => {
+  let resolve!: (response:Response)=>void;
+  vi.spyOn(globalThis,'fetch').mockImplementation(input=>String(input)==='/api/projects' ? new Promise(done=>{resolve=done;}) : Promise.resolve(new Response('[]')));
+  const store=useConsole();const request=store.refreshConsole();store.reset();
+  resolve(new Response(JSON.stringify([project])));await request;
+  expect(store.projects).toEqual([]);
+});
+it('updates stale host and task state when the agent disconnects and prevents observe-mode writes', () => {
+  const store=useConsole();store.hosts=[{id:'ailab',name:'服务机',online:true}];store.projects=[project];
+  store.tasks=[{Name:'task',Path:'/',host:'ailab',host_online:true,State:'Ready'}];
+  store.applyMessage({type:'host_status',host_id:'ailab',online:false});
+  expect(canProjectAction(store.projects[0],'start')).toBe(false);
+  expect(store.tasks[0].host_online).toBe(false);
+  expect(canProjectAction({...project,host_online:true,manage:'observe'},'restart')).toBe(false);
+});
+it('parses Excel-style member imports without losing non-ASCII display names', () => {
+  expect(parseRoster('# 注释\nAlice\t张三\tmember\nbob，李四\n\n')).toEqual([{name:'alice',displayName:'张三',role:'member'},{name:'bob',displayName:'李四'}]);
+});
+async function render(component:any) {
+  const pinia=createPinia();setActivePinia(pinia);
+  const store=useConsole();store.username='operator';store.projects=[{...project}];store.hosts=[{id:'ailab',name:'服务机',online:true}];store.roles=structuredClone(data);store.gateway={tenants:[],gateway:{maxActive:5,uptime:'1 小时',idleTimeout:'30 分钟',listen:':9090',tenantRoot:'D:/test'}};
+  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component}]});
+  await router.push('/');await router.isReady();
+  const wrapper=mount(component,{global:{plugins:[pinia,router,ArcoVue]}});
+  await flushPromises();return {wrapper,store};
+}
+it('renders real Arco table columns and actual service rows in the overview', async () => {
+  const {wrapper}=await render(Overview);
+  expect(wrapper.findAll('th').map(node=>node.text())).toContain('服务');
+  expect(wrapper.findAll('td').map(node=>node.text()).join(' ')).toContain('Baoluo Gateway');
+  expect(wrapper.text()).not.toContain('示意数据');
+  wrapper.unmount();
+});
+it('filters members by login name and preserves the library table and action controls', async () => {
+  const {wrapper}=await render(Members);
+  expect(wrapper.findAll('td').map(node=>node.text()).join(' ')).toContain('测试成员');
+  await wrapper.find('input[aria-label="搜索成员"]').setValue('does-not-exist');
+  await flushPromises();
+  expect(wrapper.findAll('td').map(node=>node.text()).join(' ')).not.toContain('测试成员');
+  wrapper.unmount();
+});
+it('stages permission edits until explicit save, then sends the full role feature map with If-Match', async () => {
+  const {wrapper,store}=await render(Roles);
+  const fetcher=vi.spyOn(globalThis,'fetch').mockImplementation(async (input,opts)=>{
+    const path=String(input);
+    if(opts?.method==='PUT')return new Response('{}',{headers:{etag:'"after"'}});
+    return new Response(JSON.stringify(path.endsWith('/roles') ? data : path.endsWith('/settings') ? {template:{path:''},luopan:{enabled:false,lanes:[]},users:[],runtime:{}} : path.endsWith('/status') ? {tenants:[],gateway:{}} : []),{headers:{etag:'"before"'}});
+  });
+  await import('../src/api').then(({api})=>api('/api/baoluo/roles'));
+  await wrapper.find('[role="switch"]').trigger('click');
+  expect(wrapper.text()).toContain('未保存');
+  expect(fetcher.mock.calls.filter(([,opts])=>opts?.method==='PUT')).toHaveLength(0);
+  const save=wrapper.findAll('button').find(button=>button.text()==='保存权限')!;
+  await save.trigger('click');await flushPromises();
+  const write=fetcher.mock.calls.find(([,opts])=>opts?.method==='PUT')!;
+  expect(write[0]).toBe('/api/baoluo/roles/member/features');
+  expect(JSON.parse(String(write[1]?.body))).toEqual({features:{search:false}});
+  expect(new Headers(write[1]?.headers).get('if-match')).toBe('"before"');
+  store.reset();wrapper.unmount();
+});
+it('preserves the Gateway default-workspace semantics when saving a Luopan recipient', async () => {
+  const {wrapper,store}=await render(Luopan);
+  const settings={template:{path:'',source:'config',configPath:''},luopan:{enabled:true,lanes:[{name:'main',scopePrefixes:['reports'],recipients:[{user:'member',workspaceName:'Reports'}]}]},users:data.users,runtime:{}};
+  store.settings=structuredClone(settings);
+  await flushPromises();
+  const fetcher=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,options)=>{
+    if(options?.method==='PUT')return new Response('{"restart":[]}');
+    const path=String(input);
+    return new Response(JSON.stringify(path.endsWith('/roles') ? data : path.endsWith('/settings') ? settings : path.endsWith('/status') ? {tenants:[],gateway:{}} : []));
+  });
+  await wrapper.find('input[aria-label="main 工作区 1"]').setValue('');
+  await wrapper.findAll('button').find(button=>button.text()==='保存收件人')!.trigger('click');
+  await flushPromises();
+  const write=fetcher.mock.calls.find(([,options])=>options?.method==='PUT')!;
+  expect(write[0]).toBe('/api/baoluo/settings/luopan/main');
+  expect(JSON.parse(String(write[1]?.body))).toEqual({recipients:[{user:'member',workspaceName:''}]});
+  wrapper.unmount();
+});
+it('closes SSE log streams on drawer close and ignores stale errors after switching tenants', async () => {
+  const original=globalThis.EventSource;
+  const streams:any[]=[];
+  class Source {
+    onmessage:any=null; onerror:any=null; close=vi.fn();
+    constructor(public url:string){streams.push(this);}
+  }
+  vi.stubGlobal('EventSource',Source);
+  const {wrapper,store}=await render(LogDrawer);
+  store.log={kind:'tenant',id:'first',title:'first'};
+  await flushPromises();
+  const oldError=streams[0].onerror;
+  store.log={kind:'tenant',id:'second',title:'second'};
+  await flushPromises();
+  expect(streams[0].close).toHaveBeenCalledOnce();
+  oldError();
+  expect(streams[1].close).not.toHaveBeenCalled();
+  store.log=null;await flushPromises();
+  expect(streams[1].close).toHaveBeenCalledOnce();
+  wrapper.unmount();vi.stubGlobal('EventSource',original);
+});

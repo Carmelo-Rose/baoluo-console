@@ -1,0 +1,28 @@
+{
+  "name": "baoluo-arco-console",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vue-tsc --noEmit && vite build && node scripts/publish-static.mjs",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@arco-design/web-vue": "2.58.0",
+    "pinia": "4.0.3",
+    "vue": "3.5.43",
+    "vue-router": "^4.6.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.0.9",
+    "@vue/test-utils": "^2.4.6",
+    "@types/node": "^24.12.0",
+    "jsdom": "^26.1.0",
+    "typescript": "6.0.3",
+    "vite": "8.3.1",
+    "vitest": "5.0.3",
+    "vue-tsc": "3.3.11"
+  }
+}
