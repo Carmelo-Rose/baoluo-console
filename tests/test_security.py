@@ -46,6 +46,42 @@ def test_template_statistics_bridge_requires_login_and_signs_the_administrator(t
         assert len(calls) == 1
 
 
+def test_feedback_bridge_signs_reads_and_triage_writes(tmp_path, monkeypatch):
+    import httpx
+    from app.routes import baoluo_routes
+
+    admin_accounts.create_admin("operator", "fixture-password", "<bootstrap>")
+    credential = tmp_path / "service-key"
+    credential.write_text("fixture-key-with-at-least-thirty-two-characters", encoding="utf-8")
+    monkeypatch.setattr(get_config().baoluo, "credential_file", str(credential))
+    monkeypatch.setattr(get_config().baoluo, "admin_url", "http://127.0.0.1:9091/internal/admin/v1")
+    calls = []
+
+    def upstream(request):
+        calls.append(request)
+        assert request.headers["x-baoluo-actor"] == "operator"
+        if request.method == "PUT":
+            assert request.url.path == "/internal/admin/v1/feedback/triage"
+            assert request.headers["if-match"] == '"rev"'
+            return httpx.Response(200, json={"ok": True})
+        assert request.url.path == "/internal/admin/v1/feedback/export"
+        assert request.url.query == b"rating=negative"
+        return httpx.Response(200, json={"items": []}, headers={"etag": '"rev"'})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(baoluo_routes.httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(upstream), **kwargs))
+    with TestClient(app) as client:
+        assert client.get("/api/baoluo/feedback/export?rating=negative").status_code == 401
+        assert client.post("/api/auth/login", headers={"origin": "http://testserver"},
+                           json={"username": "operator", "password": "fixture-password"}).status_code == 200
+        exported = client.get("/api/baoluo/feedback/export?rating=negative")
+        assert exported.status_code == 200 and exported.headers["etag"] == '"rev"'
+        saved = client.put("/api/baoluo/feedback/triage", headers={"origin": "http://testserver", "if-match": '"rev"'},
+                           json={"key": "alice/m:s1:a", "status": "confirmed", "tags": [], "remark": "", "expected": None})
+        assert saved.status_code == 200
+        assert len(calls) == 2
+
+
 @pytest.fixture(autouse=True)
 def local_database(tmp_path):
     for module in (authdb, db):

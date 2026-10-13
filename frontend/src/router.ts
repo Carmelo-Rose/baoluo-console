@@ -7,6 +7,7 @@ const Members = () => import('./views/Members.vue');
 const Roles = () => import('./views/Roles.vue');
 const Tenants = () => import('./views/Tenants.vue');
 const ProductTemplates = () => import('./views/ProductTemplates.vue');
+const Feedback = () => import('./views/Feedback.vue');
 const Luopan = () => import('./views/Luopan.vue');
 const Settings = () => import('./views/Settings.vue');
 const Projects = () => import('./views/Projects.vue');
@@ -23,6 +24,7 @@ export const router = createRouter({
     { path: '/baoluo/users', component: Members, meta: { title: '成员管理', group: 'Baoluo' } },
     { path: '/baoluo/roles', component: Roles, meta: { title: '角色与权限', group: 'Baoluo' } },
     { path: '/baoluo/product-templates', component: ProductTemplates, meta: { title: '商品模板统计', group: 'Baoluo' } },
+    { path: '/baoluo/feedback', component: Feedback, meta: { title: '反馈与评价', group: 'Baoluo' } },
     { path: '/baoluo/luopan', component: Luopan, meta: { title: '罗盘报告', group: 'Baoluo' } },
     { path: '/baoluo/settings', component: Settings, meta: { title: '系统设置', group: 'Baoluo' } },
     { path: '/projects', component: Projects, meta: { title: '项目服务', group: '运维' } },
@@ -49,3 +51,4 @@ onUnauthorized(() => {
   useConsole().reset();
   void router.replace({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } });
 });
+

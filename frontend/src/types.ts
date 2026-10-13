@@ -39,3 +39,26 @@ export interface ProductTemplateUsageReport {
   generatedAt: number; catalogError?: string; templates: ProductTemplateUsage[];
   tenants: { user: string; displayName: string; recorded: boolean; error?: string }[];
 }
+export type FeedbackStatus = 'new' | 'confirmed' | 'planned' | 'resolved' | 'ignored';
+export interface FeedbackTriage {
+  status: FeedbackStatus; tags: string[]; remark: string; updatedBy?: string; updatedAt?: number; revision: string | null;
+}
+export interface FeedbackItem {
+  key: string; tenant: string; tenantName: string; kind: 'message' | 'session'; rating?: 'positive' | 'negative';
+  category?: string; note?: string; sessionId: string; messageId?: string; seq?: number; createdAt: number; updatedAt: number;
+  prompt?: string; promptTruncated?: boolean; response?: string; responseTruncated?: boolean;
+  provider?: string; model?: string; tools?: string[]; sessionTitle?: string; cwd?: string; triage: FeedbackTriage;
+}
+export interface FeedbackTally { positive: number; negative: number; session: number }
+export interface FeedbackStats extends FeedbackTally {
+  total: number; positiveRate: number | null; byStatus: Record<FeedbackStatus, number>;
+  byCategory: ({ category: string } & FeedbackTally)[];
+  byTenant: ({ user: string; displayName: string } & FeedbackTally)[];
+  byModel: ({ model: string } & FeedbackTally)[];
+  daily: ({ date: string } & FeedbackTally)[];
+}
+export interface FeedbackReport {
+  generatedAt: number; total: number; offset: number; limit: number; items: FeedbackItem[]; stats: FeedbackStats;
+  tenants: { user: string; displayName: string; recorded: boolean; entries: number; invalidLines: number; error?: string }[];
+  tags: string[]; models: string[];
+}

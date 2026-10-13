@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useRouter, useRoute } from 'vue-router';
-import { IconDashboard, IconUserGroup, IconSafe, IconCompass, IconThunderbolt, IconSettings, IconDesktop, IconCalendar, IconFile, IconUser } from '@arco-design/web-vue/es/icon';
+import { IconDashboard, IconUserGroup, IconSafe, IconCompass, IconThunderbolt, IconSettings, IconDesktop, IconCalendar, IconFile, IconUser, IconMessage } from '@arco-design/web-vue/es/icon';
 import { useConsole } from '../store';
 defineProps<{ collapsed?: boolean }>();
 const emit = defineEmits<{ navigate: [] }>();
@@ -18,6 +18,7 @@ function navigate(path: string) { void router.push(path); emit('navigate'); }
       <a-menu-item key="/baoluo/roles"><template #icon><IconSafe /></template>角色与权限</a-menu-item>
       <a-menu-item v-if="store.settings?.luopan.enabled" key="/baoluo/luopan"><template #icon><IconCompass /></template>罗盘报告</a-menu-item>
       <a-menu-item key="/baoluo/product-templates"><template #icon><IconFile /></template>商品模板统计</a-menu-item>
+      <a-menu-item key="/baoluo/feedback"><template #icon><IconMessage /></template>反馈与评价</a-menu-item>
       <a-menu-item key="/baoluo/settings"><template #icon><IconSettings /></template>系统设置</a-menu-item>
     </a-menu-item-group>
     <a-menu-item-group title="运维">
