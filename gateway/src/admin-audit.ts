@@ -45,6 +45,8 @@ export type AuditAction =
   | 'settings.luopan'
   /** A tenant backend was stopped so a change would take effect. */
   | 'tenant.restart'
+  /** A feedback entry's triage status, tags, or remark changed in the console. */
+  | 'feedback.triage'
 
 /** One recorded change. */
 export interface AuditEntry {

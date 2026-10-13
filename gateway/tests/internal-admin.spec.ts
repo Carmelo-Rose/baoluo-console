@@ -27,6 +27,7 @@ beforeEach(async () => {
   cfg.usersFile = join(root,'users.yaml'); cfg.consoleStateFile = join(root,'state.yaml')
   cfg.consoleSettingsFile = join(root,'settings.yaml'); cfg.loginLinksFile = join(root,'links.json')
   cfg.auditFile = join(root,'audit.jsonl'); cfg.consoleOverlayDir = ''
+  cfg.feedbackTriageFile = join(root,'feedback-triage.json')
   cfg.internalAdmin!.port = 0
   writeFileSync(cfg.usersFile,'users:\n  - name: member\n    role: member\n')
   mkdirSync(cfg.tenantRoot,{recursive:true})
@@ -37,6 +38,23 @@ beforeEach(async () => {
 })
 afterEach(() => {server.close();supervisor.shutdown();rmSync(root,{recursive:true,force:true})})
 describe('signed independent management API', () => {
+  it('serves tenant feedback and records triage only through signed administrator requests', async () => {
+    mkdirSync(join(root,'tenants','member','storages'),{recursive:true})
+    writeFileSync(join(root,'tenants','member','storages','feedback_ledger.jsonl'), JSON.stringify({
+      v:1, op:'put', kind:'message', id:'m:s1:a', at:1000, sessionId:'s1', messageId:'a', rating:'negative', createdAt:1000, updatedAt:1000,
+    })+'\n')
+    expect((await fetch(base+'/feedback')).status).toBe(401)
+    const listed = await fetch(base+'/feedback', { headers: signed('GET','/feedback') })
+    expect(listed.status).toBe(200)
+    expect(await listed.json()).toMatchObject({ total:1, items:[{ key:'member/m:s1:a', triage:{ status:'new', revision:null } }] })
+    const revision = listed.headers.get('etag') ?? ''
+    const body = JSON.stringify({ key:'member/m:s1:a', status:'confirmed', tags:['套图'], remark:'', expected:null })
+    const put = await fetch(base+'/feedback/triage', { method:'PUT', body, headers: signed('PUT','/feedback/triage',body,revision) })
+    expect(put.status).toBe(200)
+    const stale = await fetch(base+'/feedback/triage', { method:'PUT', body, headers: signed('PUT','/feedback/triage',body,revision) })
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toMatchObject({ triage:{ status:'confirmed', tags:['套图'] } })
+  })
   it('serves template statistics only through signed administrator requests', async () => {
     const path = '/product-template-usage'
     expect((await fetch(base + path)).status).toBe(401)

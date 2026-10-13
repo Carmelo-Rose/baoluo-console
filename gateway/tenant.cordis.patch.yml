@@ -42,6 +42,12 @@
     - id: ui-luopan-report
       name: '@deepseek-ai/dsh-experimental-ui-luopan-report'
 
+    # 反馈台账：好评/差评与 /feedback 连同被评价那一轮问答写入
+    # <租户 home>/storages/feedback_ledger.jsonl，Gateway 管理接口跨租户读取，
+    # 管理台「反馈与评价」页处理与导出。首次启动导入已有会话里的历史反馈。
+    - id: feedback-ledger
+      name: '@deepseek-ai/dsh-experimental-feedback-ledger'
+
     # Option-level entitlements. The TIGHT set lives here rather than in each
     # role file on purpose: a role overlay added later that forgets to mention
     # entitlements inherits this narrowing instead of silently inheriting every
@@ -122,3 +128,9 @@
     dbPath: !!js process.env.LUOPAN_DB_PATH || 'D:/hyk_sort/apps/luopan/data/compass.db'
     allowedScopePrefixes: !!js JSON.parse(process.env.DSH_LUOPAN_SCOPE_PREFIXES || '[]')
     defaultScopePrefix: !!js JSON.parse(process.env.DSH_LUOPAN_SCOPE_PREFIXES || '[]')[0] || 'video'
+
+# 反馈只留在本机：关闭 DSH base 默认的会话遥测上报。默认 FEEDBACK_ONLY 会在用户
+# 提交评价或 /feedback 时把整段会话发往上游 dsh-otel-collector.deepseeksvc.com；
+# 本部署改由上面的 feedback-ledger 在本地记录，由管理台查看。
+- id: session-telemetry-otel
+  disabled: true

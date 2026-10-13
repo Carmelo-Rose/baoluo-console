@@ -122,6 +122,8 @@ export interface GatewayConfig {
   consoleSettingsFile: string
   /** Absolute path of the append-only admin audit log. */
   auditFile: string
+  /** Absolute path of the Console-owned triage state of tenant feedback (feedback-ledger.ts). */
+  feedbackTriageFile: string
   /** Absolute path of the generated entitlement catalog the console renders from. */
   entitlementCatalogFile: string
   /** Absolute path of the per-role business feature catalog (admin-features.ts). */
@@ -318,6 +320,7 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
     consoleStateFile: resolve(stateDir, 'console-state.yaml'),
     consoleSettingsFile: resolve(stateDir, 'console-settings.yaml'),
     auditFile: resolve(stateDir, 'audit.jsonl'),
+    feedbackTriageFile: resolve(stateDir, 'feedback-triage.json'),
     entitlementCatalogFile: resolve(GATEWAY_DIR, 'catalog', 'entitlement-catalog.json'),
     featureCatalogFile: resolve(GATEWAY_DIR, 'features.yaml'),
     luopan: {

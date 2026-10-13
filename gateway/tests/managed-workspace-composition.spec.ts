@@ -35,8 +35,11 @@ describe('LAN managed Workspace composition', () => {
       '@deepseek-ai/dsh-client-ui-gateway-account',
       '@deepseek-ai/dsh-experimental-luopan-report',
       '@deepseek-ai/dsh-experimental-ui-luopan-report',
+      '@deepseek-ai/dsh-experimental-feedback-ledger',
       '@deepseek-ai/dsh-entitlement-policy',
     ])
+    // Feedback stays on this machine: the upstream session upload row is off.
+    expect(rows).toContainEqual({ id: 'session-telemetry-otel', disabled: true })
     expect(inserted.some(row => row.name?.includes('directory-picker') === true)).toBe(false)
 
     const managed = inserted[0]

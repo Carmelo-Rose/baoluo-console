@@ -38,6 +38,7 @@ import { deleteTenantHome, describeTemplate } from './tenant-template.ts'
 import { ensureUser, isValidUsername, loadUsers, upsertUser } from './users.ts'
 import { readProductTemplateUsage } from './product-template-usage.ts'
 import { setTemplateCreator } from './product-template-metadata.ts'
+import { exportFeedback, FeedbackConflictError, listFeedback, parseFeedbackFilter, parseTriageRequest, putFeedbackTriage, readFeedbackItem } from './feedback-ledger.ts'
 
 /** Path prefix this module owns. */
 export const ADMIN_PATH = '/__gw/admin'
@@ -763,6 +764,34 @@ export async function handleAdminRequest(
     if (path === `${ADMIN_PATH}/api/status` && method === 'GET') {
       sendJson(res, 200, statusPayload(context))
       return
+    }
+
+    if (path.startsWith(`${ADMIN_PATH}/api/feedback`)) {
+      const params = new URL(req.url ?? '/', 'http://gateway.invalid').searchParams
+      if (path === `${ADMIN_PATH}/api/feedback` && method === 'GET') {
+        const offset = Number(params.get('offset') ?? '0')
+        const limit = Number(params.get('limit') ?? '50')
+        sendJson(res, 200, await listFeedback(config, context.user, parseFeedbackFilter(params), offset, limit))
+        return
+      }
+      if (path === `${ADMIN_PATH}/api/feedback/item` && method === 'GET') {
+        sendJson(res, 200, await readFeedbackItem(config, context.user, params.get('key') ?? ''))
+        return
+      }
+      if (path === `${ADMIN_PATH}/api/feedback/export` && method === 'GET') {
+        sendJson(res, 200, await exportFeedback(config, context.user, parseFeedbackFilter(params)))
+        return
+      }
+      if (path === `${ADMIN_PATH}/api/feedback/triage` && method === 'PUT') {
+        const request = parseTriageRequest(await readJson(req))
+        try {
+          sendJson(res, 200, { ok: true, triage: await putFeedbackTriage(config, context.user, request) })
+        } catch (error) {
+          if (!(error instanceof FeedbackConflictError)) throw error
+          sendJson(res, 409, { error: error.message, triage: error.current })
+        }
+        return
+      }
     }
 
     if (path === `${ADMIN_PATH}/api/product-template-usage` && method === 'GET') {

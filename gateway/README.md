@@ -26,6 +26,21 @@
 
 `harness.productTemplatesDir` 可指定当前商品套图模板目录，默认是 `harness.repoRoot` 下的 `node_modules/@deepseek-ai/dsh-product-pipeline/templates`。使用自定义模板目录的部署须将此配置与商品套图服务的 `templatesDir` 对齐。该接口读取标准 JSON 存储位置；自定义存储后端或不同路径不在汇总范围。上线前同时发布带计数的 DSH 包、Gateway 统计接口、Console 转发及前端；已有使用量不回填。
 
+## 反馈与评价
+
+租户的好评／差评、反馈分类、备注和 `/feedback` 会话反馈只留在本机。`tenant.cordis.patch.yml` 关闭 DSH base 默认的 `session-telemetry-otel`（否则用户提交反馈时，整段会话会发往上游 `dsh-otel-collector.deepseeksvc.com`），并挂载 `@deepseek-ai/dsh-experimental-feedback-ledger`。该插件把每条反馈连同被评价那一轮的提问、回答、模型和工具名写入 `<tenantRoot>/<登录名>/storages/feedback_ledger.jsonl`，首次启动时导入已有会话中的历史反馈。
+
+签名管理接口均只读台账，不启动后端：
+
+| 接口 | 作用 |
+|---|---|
+| `GET /internal/admin/v1/feedback` | 按 `tenant`、`kind`(message／session)、`rating`、`category`(`none` 表示未分类)、`status`、`tag`、`model`、`from`／`to`(毫秒)、`q` 筛选，按最近更新倒序分页(`offset`、`limit` ≤ 200)；提问和回答截为预览。同时返回全部匹配项的统计(好评率、按处理状态／分类／租户／模型／北京时间日期)、各租户读取状态和标签、模型词表。 |
+| `GET /internal/admin/v1/feedback/item?key=<登录名>/<台账 id>` | 单条反馈的完整问答。 |
+| `GET /internal/admin/v1/feedback/export` | 与列表相同的筛选条件，返回全部匹配项的完整问答，供管理台导出 JSONL／CSV。 |
+| `PUT /internal/admin/v1/feedback/triage` | `{ key, status, tags, remark, expected }` 记录处理状态(new／confirmed／planned／resolved／ignored)、最多 10 个标签和处理说明；`expected` 为读到的 `triage.revision`(首次为 `null`)，不一致返回 409 和最新状态。写入审计 `feedback.triage`。 |
+
+处理状态保存在 `<data>/state/feedback-triage.json`，不计入管理配置的全局 ETag，因此处理反馈不会让其他管理页面需要刷新；并发保护由每条反馈自己的 `revision` 负责。台账中无法解析的行在租户状态的 `invalidLines` 中计数并跳过；文件不存在的租户标为未采集。
+
 私有服务凭据、账号、会话、审计和生成配置均不提交 Git。独立发布产物保存代码提交、依赖锁文件及文件摘要；业务数据目录与 release 程序分开维护。
 
 ## 源码来源（导入说明）
