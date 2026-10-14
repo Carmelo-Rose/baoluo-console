@@ -119,22 +119,27 @@ export function renderAccountPage(user: string, returnTo = '', reportDenied = fa
  * which the inline script sets from `localStorage` key `baoluo-theme`):
  * background #111827, word and dots #E5E7EB.
  * An explicit `data-theme="light"` keeps the light colors even when the OS is dark.
+ *
+ * `color-scheme` is `light` until a dark rule actually applies. Declaring
+ * `light dark` up front lets the browser paint a dark canvas while the
+ * authored `#1F2937` text and dots stay dark. Word, status, and each dot set
+ * their own color, so a dark background cannot leave `currentColor` behind.
+ * The bounce runs unless the user prefers reduced motion or a terminal status
+ * adds `.is-stopped`. Nothing pauses it by default.
  */
 const WAITING_STYLE = `
-  :root { color-scheme: light dark; }
+  :root { color-scheme: light; }
   html, body { background: #FFFFFF; color: #1F2937; }
-  @media (prefers-color-scheme: dark) {
-    html:not([data-theme="light"]), html:not([data-theme="light"]) body { background: #111827; color: #E5E7EB; }
-  }
-  html[data-theme="dark"], html[data-theme="dark"] body { background: #111827; color: #E5E7EB; }
+  .mark, .status, .detail, .actions, .actions a { color: #1F2937; }
   * { box-sizing: border-box; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center;
     font-family: system-ui, sans-serif; }
   .boot { display: flex; flex-direction: column; align-items: center; }
   .mark { margin: 0; font-size: 24px; font-weight: 600; line-height: 1; }
   .dots { display: flex; gap: 6px; margin-top: 16px; height: 10px; align-items: center; }
-  .dots span { width: 10px; height: 10px; border-radius: 50%; background: currentColor; display: block;
-    animation: baoluo-three-bounce 1.4s ease-in-out infinite both; }
+  .dots span { width: 10px; height: 10px; border-radius: 50%; background-color: #1F2937; display: block;
+    animation: baoluo-three-bounce 1.4s ease-in-out infinite both;
+    animation-play-state: running; }
   .dots span:nth-child(1) { animation-delay: -0.32s; }
   .dots span:nth-child(2) { animation-delay: -0.16s; }
   .dots span:nth-child(3) { animation-delay: 0s; }
@@ -142,7 +147,33 @@ const WAITING_STYLE = `
   .status, .detail { margin: 12px 0 0; font-size: 14px; line-height: 1.4; opacity: 0.75; text-align: center; }
   .detail { max-width: 360px; }
   .actions { margin-top: 12px; font-size: 14px; text-align: center; }
-  .actions a { color: inherit; margin: 0 8px; }
+  .actions a { margin: 0 8px; }
+  @media (prefers-color-scheme: dark) {
+    html:not([data-theme="light"]) { color-scheme: dark; background: #111827; color: #E5E7EB; }
+    html:not([data-theme="light"]) body { background: #111827; color: #E5E7EB; }
+    html:not([data-theme="light"]) .mark,
+    html:not([data-theme="light"]) .status,
+    html:not([data-theme="light"]) .detail,
+    html:not([data-theme="light"]) .actions,
+    html:not([data-theme="light"]) .actions a { color: #E5E7EB; }
+    html:not([data-theme="light"]) .dots span { background-color: #E5E7EB; }
+  }
+  html[data-theme="dark"] { color-scheme: dark; background: #111827; color: #E5E7EB; }
+  html[data-theme="dark"] body { background: #111827; color: #E5E7EB; }
+  html[data-theme="dark"] .mark,
+  html[data-theme="dark"] .status,
+  html[data-theme="dark"] .detail,
+  html[data-theme="dark"] .actions,
+  html[data-theme="dark"] .actions a { color: #E5E7EB; }
+  html[data-theme="dark"] .dots span { background-color: #E5E7EB; }
+  html[data-theme="light"] { color-scheme: light; background: #FFFFFF; color: #1F2937; }
+  html[data-theme="light"] body { background: #FFFFFF; color: #1F2937; }
+  html[data-theme="light"] .mark,
+  html[data-theme="light"] .status,
+  html[data-theme="light"] .detail,
+  html[data-theme="light"] .actions,
+  html[data-theme="light"] .actions a { color: #1F2937; }
+  html[data-theme="light"] .dots span { background-color: #1F2937; }
   @media (prefers-reduced-motion: reduce) {
     .dots span { animation: none; opacity: 0.6; }
   }
