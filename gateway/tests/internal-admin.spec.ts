@@ -1,0 +1,79 @@
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { AddressInfo } from 'node:net'
+import { beforeEach, afterEach, describe, it, expect } from 'vitest'
+import { loadGatewayConfig } from '../src/config.ts'
+import { InternalAdmin } from '../src/internal-admin.ts'
+import { Supervisor } from '../src/supervisor.ts'
+
+let root: string, server: InternalAdmin, supervisor: Supervisor, base: string
+const key = 'service-test-key-that-is-long-enough-for-signing'
+function signed(method: string, path: string, body = '', revision = '', actor = 'operator') {
+  const timestamp = String(Date.now()), nonce = randomBytes(16).toString('hex')
+  const uri = '/internal/admin/v1' + path
+  const message = [method, uri, actor, timestamp, nonce, createHash('sha256').update(body).digest('hex'), revision].join('\n')
+  return {authorization:`Bearer ${key}`, 'x-baoluo-actor':actor, 'x-baoluo-timestamp':timestamp,
+    'x-baoluo-nonce':nonce, 'x-baoluo-signature':createHmac('sha256',key).update(message).digest('hex'), 'if-match':revision}
+}
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(),'baoluo-internal-'))
+  const file = join(root,'config.yaml'), token = join(root,'key')
+  writeFileSync(token,key)
+  writeFileSync(file, `tenants:\n  root: '${root.replaceAll('\\','/')}/tenants'\ninternalAdmin:\n  credentialFile: '${token.replaceAll('\\','/')}'\n`)
+  const cfg = loadGatewayConfig(file)
+  cfg.usersFile = join(root,'users.yaml'); cfg.consoleStateFile = join(root,'state.yaml')
+  cfg.consoleSettingsFile = join(root,'settings.yaml'); cfg.loginLinksFile = join(root,'links.json')
+  cfg.auditFile = join(root,'audit.jsonl'); cfg.consoleOverlayDir = ''
+  cfg.internalAdmin!.port = 0
+  writeFileSync(cfg.usersFile,'users:\n  - name: member\n    role: member\n')
+  mkdirSync(cfg.tenantRoot,{recursive:true})
+  supervisor = new Supervisor(cfg)
+  server = new InternalAdmin(cfg,supervisor)
+  await server.listen()
+  base = `http://127.0.0.1:${(server.server.address() as AddressInfo).port}/internal/admin/v1`
+})
+afterEach(() => {server.close();supervisor.shutdown();rmSync(root,{recursive:true,force:true})})
+describe('signed independent management API', () => {
+  it('serves template statistics only through signed administrator requests', async () => {
+    const path = '/product-template-usage'
+    expect((await fetch(base + path)).status).toBe(401)
+    const response = await fetch(base + path, { headers: signed('GET', path) })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ templates: [], tenants: [{ user: 'member', recorded: false }] })
+    const traversal = path + '?tenant=..%2Fkey'
+    expect((await fetch(base + traversal, { headers: signed('GET', traversal) })).status).toBe(400)
+  })
+  it('requires service authentication and a signed identity independent of business roles', async () => {
+    expect((await fetch(base+'/status')).status).toBe(401)
+    expect((await fetch(base+'/status',{headers:{authorization:`Bearer ${key}`,'x-baoluo-actor':'operator'}})).status).toBe(401)
+    expect((await fetch(base+'/status',{headers:signed('GET','/status')})).status).toBe(200)
+  })
+  it('rejects a forged actor, tampered body, incorrect service key, and replay',async () => {
+    const forged = signed('GET','/status'); forged['x-baoluo-actor']='pretend-admin'
+    expect((await fetch(base+'/status',{headers:forged})).status).toBe(401)
+    const wrong = signed('GET','/status'); wrong.authorization = 'Bearer wrong'
+    expect((await fetch(base+'/status',{headers:wrong})).status).toBe(401)
+    expect((await fetch(base+'/users/member',{method:'PUT',headers:signed('PUT','/users/member','{}'),body:'{"displayName":"tampered"}'})).status).toBe(401)
+    const replay = signed('GET','/status')
+    expect((await fetch(base+'/status',{headers:replay})).status).toBe(200)
+    expect((await fetch(base+'/status',{headers:replay})).status).toBe(401)
+  })
+  it('serializes conflicting writes and rejects a stale configuration revision', async () => {
+    const read = await fetch(base+'/status',{headers:signed('GET','/status')})
+    const revision = read.headers.get('etag')!
+    const bodyA='{"displayName":"A"}', bodyB='{"displayName":"B"}'
+    expect((await fetch(base+'/users/member',{method:'PUT',headers:signed('PUT','/users/member',bodyA),body:bodyA})).status).toBe(428)
+    const results = await Promise.all([bodyA,bodyB].map(body=>fetch(base+'/users/member',{method:'PUT',headers:signed('PUT','/users/member',body,revision),body})))
+    expect(results.map(r=>r.status).sort()).toEqual([200,409])
+    expect(results.find(r=>r.status===200)!.headers.get('etag')).not.toBe(revision)
+  })
+  it('rejects log traversal and a second listener on the same port', async () => {
+    const path='/logs/..%2Fkey'
+    expect((await fetch(base+path,{headers:signed('GET',path)})).status).toBe(400)
+    const blocker = new InternalAdmin({...loadGatewayConfig(join(root,'config.yaml')), internalAdmin:{port:(server.server.address() as AddressInfo).port, credentialFile:join(root,'key'),consoleUrl:'http://localhost:8090',publicUrl:'http://localhost:9090'}},supervisor)
+    await expect(blocker.listen()).rejects.toThrow(/EADDRINUSE/)
+    blocker.close()
+  })
+})

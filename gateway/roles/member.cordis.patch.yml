@@ -1,0 +1,30 @@
+# Role overlay: `member` — the ordinary tenant.
+#
+# Applied by gateway/src/supervisor.ts AFTER gateway/tenant.cordis.patch.yml,
+# so a row here wins over the shared tenant hardening. Members take that
+# hardening as-is — workspace-write with the escalation ceiling pinned there,
+# and the tight entitlement baseline — and narrow it further only where a
+# member should get less than the baseline allows.
+#
+# Image generation is no longer switched off wholesale for this role. The three
+# rows that did that (tool-generate-image / image2-mode / ui-image2) are gone:
+# option-level entitlements express the same intent without removing the
+# feature, so a member keeps the composer and gets the cheap models under a
+# lower daily ceiling.
+
+# A patch replaces the targeted row's whole `config` rather than merging into
+# it, so every key the baseline set is restated here, not just the ones that
+# differ. The allow set is the baseline's; only the daily ceilings are lower.
+- id: entitlement-policy
+  name: '@deepseek-ai/dsh-entitlement-policy'
+  config:
+    resetTimezone: Asia/Shanghai
+    allow:
+      image2.model: ['gpt-image-2.5']
+      image2.hdSize: []
+      image2.variants: [1, 2]
+    dailyLimits:
+      image2.model:
+        gpt-image-2.5: 40
+      generateImage.images:
+        default: 20

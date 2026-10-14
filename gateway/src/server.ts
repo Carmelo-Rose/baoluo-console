@@ -1,0 +1,325 @@
+/**
+ * Route assembly: the login pages the gateway owns, and the proxy for
+ * everything else.
+ *
+ *   GET  /__gw/login    the login form, or the account page when already signed in
+ *   POST /__gw/login    check users.yaml, mint `dsh-gw`, redirect to /
+ *   POST /__gw/logout   clear `dsh-gw` and return to the login form
+ *   GET  /__gw/link     confirm page for a one-time login link
+ *   POST /__gw/link     consume the link, mint `dsh-gw`, redirect to /
+ *   GET  /__gw/status   identify a Gateway deployment without exposing identity
+ *   GET  /__gw/whoami   the signed-in user as JSON, for the tenant's sidebar account menu
+ *   /__gw/admin*        the admin console, for holders of an `admin.roles` role
+ *   *                   require `dsh-gw`, then proxy to that user's backend
+ *
+ * The admin console is mounted here, in the gateway, rather than in a tenant
+ * backend for two reasons: this is the only process outside every tenant's
+ * trust domain, and it is the only one that can see or stop the others.
+ */
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
+import { handleAdminRequest, isAdminPath, shouldOfferConsole } from './admin-routes.ts'
+import type { GatewayConfig } from './config.ts'
+import { effectiveLuopan } from './console-settings.ts'
+import { readBody } from './http-body.ts'
+import { InternalAdmin } from './internal-admin.ts'
+import { consumeLoginLink, LOGIN_LINK_PATH, peekLoginLink } from './login-links.ts'
+import { renderAccountPage, renderLinkConfirmPage, renderLoginPage, renderStatusPage } from './login-page.ts'
+import { handleLuopanDelivery, LUOPAN_DELIVERIES_PATH } from './luopan-deliveries.ts'
+import { reportDestination, signReportReturn, verifyReportReturn } from './report-return.ts'
+import { proxyHttp, proxyUpgrade } from './proxy.ts'
+import {
+  clearedSessionCookie, GATEWAY_COOKIE, mintSession, readCookie, serializeSessionCookie, verifySession,
+} from './session-cookie.ts'
+import { BackendsBusyError, Supervisor } from './supervisor.ts'
+import { labelOf, loadUsers, verifyPassword } from './users.ts'
+
+/** Cap on the login form body; anything larger is not a login. */
+const MAX_BODY_BYTES = 8192
+
+const LOGIN_PATH = '/__gw/login'
+const LOGOUT_PATH = '/__gw/logout'
+const STATUS_PATH = '/__gw/status'
+const WHOAMI_PATH = '/__gw/whoami'
+
+function sendHtml(res: ServerResponse, status: number, html: string, extra: Record<string, string> = {}): void {
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    ...extra,
+  })
+  res.end(html)
+}
+
+function redirect(res: ServerResponse, location: string, extra: Record<string, string> = {}): void {
+  res.writeHead(302, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...extra })
+  res.end()
+}
+
+/** One live gateway: the public listener plus the backend pool behind it. */
+export class Gateway {
+  private readonly server: Server
+  private readonly supervisor: Supervisor
+  private readonly internal?: InternalAdmin
+
+  constructor(private readonly config: GatewayConfig, private readonly secret: Buffer) {
+    this.supervisor = new Supervisor(config)
+    if (config.internalAdmin !== undefined) this.internal = new InternalAdmin(config, this.supervisor)
+    this.server = createServer((req, res) => {
+      this.handle(req, res).catch((error: unknown) => {
+        this.fail(res, error)
+      })
+    })
+    this.server.on('upgrade', (req, socket, head) => {
+      socket.on('error', () => { socket.destroy() })
+      this.handleUpgrade(req, socket, head).catch(() => { socket.destroy() })
+    })
+    // Streaming responses hold connections open far longer than the default.
+    this.server.headersTimeout = 60_000
+    this.server.requestTimeout = 0
+    this.server.timeout = 0
+  }
+
+  /** Start listening. */
+  async listen(): Promise<void> {
+    await this.internal?.listen()
+    try { await new Promise<void>((settle, fail) => {
+      this.server.once('error', fail)
+      this.server.listen(this.config.listenPort, this.config.listenHost, () => {
+        this.server.off('error', fail)
+        settle()
+      })
+    }) } catch (error) { this.close(); throw error }
+  }
+
+  /** Close the listener and stop every backend. */
+  close(): void {
+    this.supervisor.shutdown()
+    this.internal?.close()
+    this.server.closeAllConnections()
+    this.server.close()
+  }
+
+  /** The subject of a valid cookie; a response renews a shorter issued lifetime. */
+  private sessionUser(req: IncomingMessage, res?: ServerResponse): string | undefined {
+    const value = readCookie(req.headers.cookie, GATEWAY_COOKIE)
+    if (value === undefined) return undefined
+    const session = verifySession(this.secret, value, this.config.sessionMaxAgeMs)
+    if (session === undefined) return undefined
+    if (!loadUsers(this.config.usersFile).has(session.user)) return undefined
+    if (res !== undefined && session.expiresAt - session.issuedAt < this.config.sessionMaxAgeMs) {
+      res.setHeader('set-cookie', serializeSessionCookie(mintSession(this.secret, session.user, this.config.sessionMaxAgeMs)))
+    }
+    return session.user
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const requestUrl = new URL(req.url ?? '/', 'http://gateway.invalid')
+    const path = requestUrl.pathname
+    if (isAdminPath(path) && this.config.internalAdmin !== undefined) {
+      if (req.method === 'GET' && (path === '/__gw/admin' || path === '/__gw/admin/')) {
+        redirect(res, this.config.internalAdmin.consoleUrl)
+      } else { res.writeHead(404); res.end() }
+      return
+    }
+    if (path.startsWith('/internal/admin/')) { res.writeHead(404); res.end(); return }
+    const returnValue = requestUrl.searchParams.get('returnTo')
+    const returnTo = verifyReportReturn(this.secret, returnValue) === undefined ? '' : returnValue!
+    if (path === LOGIN_PATH) {
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        const current = this.sessionUser(req, res)
+        if (current !== undefined) {
+          sendHtml(res, 200, renderAccountPage(labelOf(loadUsers(this.config.usersFile), current), returnTo))
+          return
+        }
+        sendHtml(res, 200, renderLoginPage(undefined, returnTo))
+        return
+      }
+      if (req.method === 'POST') {
+        await this.login(req, res)
+        return
+      }
+      res.writeHead(405, { allow: 'GET, POST' })
+      res.end()
+      return
+    }
+    if (path === LOGIN_LINK_PATH) {
+      await this.loginLink(req, res, requestUrl)
+      return
+    }
+    if (path === LOGOUT_PATH) {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { allow: 'POST' })
+        res.end()
+        return
+      }
+      redirect(res, returnTo === '' ? LOGIN_PATH : `${LOGIN_PATH}?${new URLSearchParams({ returnTo })}`, { 'set-cookie': clearedSessionCookie() })
+      return
+    }
+    if (path === STATUS_PATH) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { allow: 'GET, HEAD' })
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ gateway: true }))
+      return
+    }
+    // The collector's delivery route answers before the login cookie check:
+    // it carries its own loopback-plus-token authentication. Everything else
+    // on this listener requires a signed-in user.
+    if (path === LUOPAN_DELIVERIES_PATH) {
+      await handleLuopanDelivery(req, res, { config: this.config, supervisor: this.supervisor })
+      return
+    }
+    const user = this.sessionUser(req, res)
+    if (user === undefined) {
+      this.refuse(req, res, path)
+      return
+    }
+    if (path === WHOAMI_PATH) {
+      // Re-read per request, like the console entry used to be: a role or
+      // display-name change reaches the next page load, not the next sign-in.
+      const displayName = loadUsers(this.config.usersFile).get(user)?.displayName ?? ''
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ name: user, displayName, console: shouldOfferConsole(this.config, user) }))
+      return
+    }
+    // Before the proxy fallback: `/__gw/admin` is the gateway's own surface and
+    // must never be forwarded to a tenant backend.
+    if (isAdminPath(path)) {
+      await handleAdminRequest(req, res, { config: this.config, supervisor: this.supervisor, user })
+      return
+    }
+    const destination = reportDestination(req.url ?? '/')
+    if (destination !== undefined) {
+      const session = new URL(destination, 'http://gateway.invalid').searchParams.get('session')!
+      const laneName = session.slice('luopan-'.length, -11)
+      if (effectiveLuopan(this.config)?.lanes[laneName]?.recipients.some(recipient => recipient.user === user) !== true) {
+        const signed = signReportReturn(this.secret, destination, this.config.sessionMaxAgeMs)
+        sendHtml(res, 403, renderAccountPage(labelOf(loadUsers(this.config.usersFile), user), signed, true))
+        return
+      }
+    }
+    await this.forward(req, res, user)
+  }
+
+  private async login(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === undefined) {
+      sendHtml(res, 400, renderLoginPage('请求无效，请重试。'))
+      return
+    }
+    const form = new URLSearchParams(body)
+    const returnValue = form.get('returnTo')
+    const destination = verifyReportReturn(this.secret, returnValue)
+    const returnTo = destination === undefined ? '' : returnValue!
+    const name = (form.get('user') ?? '').trim()
+    const password = form.get('password') ?? ''
+    // Reloaded per attempt, so `adduser` takes effect without a restart.
+    const users = loadUsers(this.config.usersFile)
+    const record = users.get(name)
+    const ok = record !== undefined && await verifyPassword(password, record.password)
+    if (!ok) {
+      console.log(`gateway: failed login for ${JSON.stringify(name)} from ${req.socket.remoteAddress ?? 'unknown'}`)
+      sendHtml(res, 401, renderLoginPage('用户名或密码不正确。', returnTo))
+      return
+    }
+    console.log(`gateway: ${name} signed in from ${req.socket.remoteAddress ?? 'unknown'}`)
+    const session = mintSession(this.secret, name, this.config.sessionMaxAgeMs)
+    redirect(res, destination ?? '/', { 'set-cookie': serializeSessionCookie(session) })
+  }
+
+  /** `GET /__gw/link` shows who the link signs in as; `POST` consumes it. */
+  private async loginLink(req: IncomingMessage, res: ServerResponse, requestUrl: URL): Promise<void> {
+    const expired = (): void => {
+      sendHtml(res, 410, renderStatusPage('链接已失效', '这条登录链接已经用过、已过期，或被新链接替换。请找管理员重新生成一条。'))
+    }
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const token = requestUrl.searchParams.get('t')
+      const user = peekLoginLink(this.config, token)
+      if (user === undefined || token === null) {
+        expired()
+        return
+      }
+      const users = loadUsers(this.config.usersFile)
+      const current = this.sessionUser(req, res)
+      sendHtml(res, 200, renderLinkConfirmPage(
+        labelOf(users, user), token, current === undefined || current === user ? undefined : labelOf(users, current),
+      ))
+      return
+    }
+    if (req.method !== 'POST') {
+      res.writeHead(405, { allow: 'GET, POST' })
+      res.end()
+      return
+    }
+    const body = await readBody(req, MAX_BODY_BYTES)
+    const user = consumeLoginLink(this.config, body === undefined ? undefined : new URLSearchParams(body).get('t'))
+    // A link issued for somebody later removed from users.yaml signs nobody in.
+    if (user === undefined || !loadUsers(this.config.usersFile).has(user)) {
+      expired()
+      return
+    }
+    console.log(`gateway: ${user} signed in with a login link from ${req.socket.remoteAddress ?? 'unknown'}`)
+    const session = mintSession(this.secret, user, this.config.sessionMaxAgeMs)
+    redirect(res, '/', { 'set-cookie': serializeSessionCookie(session) })
+  }
+
+  /** Turn away an unauthenticated request without letting it reach a backend. */
+  private refuse(req: IncomingMessage, res: ServerResponse, path: string): void {
+    const navigational = (req.method === 'GET' || req.method === 'HEAD') && !path.startsWith('/api')
+    if (navigational) {
+      const destination = reportDestination(req.url ?? '/')
+      const returnTo = destination === undefined ? undefined : signReportReturn(this.secret, destination, this.config.sessionMaxAgeMs)
+      redirect(res, returnTo === undefined ? LOGIN_PATH : `${LOGIN_PATH}?${new URLSearchParams({ returnTo })}`)
+      return
+    }
+    res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+    res.end('gateway: sign in at /__gw/login\n')
+  }
+
+  private async forward(req: IncomingMessage, res: ServerResponse, user: string): Promise<void> {
+    let backend
+    try {
+      backend = await this.supervisor.ensureReady(user)
+    } catch (error) {
+      this.fail(res, error)
+      return
+    }
+    proxyHttp(req, res, backend, this.supervisor)
+  }
+
+  private fail(res: ServerResponse, error: unknown): void {
+    const busy = error instanceof BackendsBusyError
+    const message = error instanceof Error ? error.message : String(error)
+    if (!busy) console.error(`gateway: ${message}`)
+    if (res.headersSent) {
+      res.end()
+      return
+    }
+    sendHtml(res, busy ? 503 : 502, busy
+      ? renderStatusPage('服务器繁忙', '当前同时在线的会话已达上限，请稍后重试，或让暂时不用的同事关掉页面。')
+      : renderStatusPage('后端启动失败', message), busy ? { 'retry-after': '30' } : {})
+  }
+
+  private async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    const user = this.sessionUser(req)
+    if (user === undefined) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n')
+      return
+    }
+    let backend
+    try {
+      backend = await this.supervisor.ensureReady(user)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      socket.end(`HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n${message}\n`)
+      return
+    }
+    proxyUpgrade(req, socket, head, backend, this.supervisor)
+  }
+}

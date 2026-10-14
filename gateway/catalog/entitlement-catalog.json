@@ -1,0 +1,94 @@
+{
+  "$generatedBy": "scripts/gen-entitlement-catalog.ts",
+  "$doNotEdit": "Run `pnpm run gen-entitlement-catalog`; verified by `pnpm run verify-entitlement-catalog`.",
+  "keys": [
+    {
+      "key": "generateImage.images",
+      "group": "media",
+      "groupName": "Media",
+      "groupNameZh": "媒体",
+      "module": "generateImage",
+      "moduleName": "generate_image tool",
+      "moduleNameZh": "generate_image 工具",
+      "axisName": "Usage routes",
+      "axisNameZh": "计量通道",
+      "valueKind": "string",
+      "values": [
+        "default"
+      ]
+    },
+    {
+      "key": "image2.hdSize",
+      "group": "media",
+      "groupName": "Media",
+      "groupNameZh": "媒体",
+      "module": "image2",
+      "moduleName": "Image workbench",
+      "moduleNameZh": "图片工作台",
+      "axisName": "HD sizes",
+      "axisNameZh": "高清尺寸",
+      "valueKind": "string",
+      "values": [
+        "2K",
+        "4K"
+      ]
+    },
+    {
+      "key": "image2.model",
+      "group": "media",
+      "groupName": "Media",
+      "groupNameZh": "媒体",
+      "module": "image2",
+      "moduleName": "Image workbench",
+      "moduleNameZh": "图片工作台",
+      "axisName": "Models",
+      "axisNameZh": "可用模型",
+      "valueKind": "string",
+      "values": [
+        "gpt-image-2",
+        "gpt-image-2.5",
+        "gpt-image-2.5-sunburst",
+        "nano-banana-2.1"
+      ]
+    },
+    {
+      "key": "image2.referenceModel",
+      "group": "media",
+      "groupName": "Media",
+      "groupNameZh": "媒体",
+      "module": "image2",
+      "moduleName": "Image workbench",
+      "moduleNameZh": "图片工作台",
+      "axisName": "Reference models",
+      "axisNameZh": "参考模型",
+      "valueKind": "string",
+      "values": [
+        "gpt-image-2",
+        "gpt-image-2.5",
+        "nano-banana-fast",
+        "nano-banana-2-lite",
+        "nano-banana-2",
+        "nano-banana-2.1"
+      ]
+    },
+    {
+      "key": "image2.variants",
+      "group": "media",
+      "groupName": "Media",
+      "groupNameZh": "媒体",
+      "module": "image2",
+      "moduleName": "Image workbench",
+      "moduleNameZh": "图片工作台",
+      "axisName": "Variant counts",
+      "axisNameZh": "出图张数",
+      "valueKind": "number",
+      "values": [
+        1,
+        2,
+        4,
+        6,
+        8
+      ]
+    }
+  ]
+}

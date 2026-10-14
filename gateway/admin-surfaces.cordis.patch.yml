@@ -1,0 +1,40 @@
+# Settings surfaces only Gateway administrators see.
+#
+# Same gate as model-selection-policy.cordis.patch.yml: the supervisor publishes
+# DSH_GATEWAY_ADMIN from isAdminIn and appends this file after every role
+# layer, so a console-created role copied from an administrator cannot inherit
+# these rows. Tenants keep the General section; the deployment decides models,
+# agent presets, and plugins for them.
+
+# Models section (provider cards, API keys) and its DeepSeek onboarding dialog.
+- id: ui-settings-models
+  disabled: !!js process.env.DSH_GATEWAY_ADMIN !== 'true'
+
+# Agent-preset section, hero chip, and session-header label: tenants run the
+# roster's default preset.
+- id: ui-agent-preset
+  disabled: !!js process.env.DSH_GATEWAY_ADMIN !== 'true'
+
+# Built-in plugins section and its read-only inventory tab.
+- id: ui-settings-plugins
+  disabled: !!js process.env.DSH_GATEWAY_ADMIN !== 'true'
+
+- id: ui-settings-plugin-inventory
+  disabled: !!js process.env.DSH_GATEWAY_ADMIN !== 'true'
+
+# Sidebar plugin manager: installs packages and runs pnpm on the tenant backend.
+- id: ui-plugin-manager
+  disabled: !!js process.env.DSH_GATEWAY_ADMIN !== 'true'
+
+# The official configuration pages that register into the plugin manager.
+- id: ui-settings-shell
+  disabled: !!js process.env.DSH_GATEWAY_ADMIN !== 'true'
+
+- id: ui-settings-agent-loop
+  disabled: !!js process.env.DSH_GATEWAY_ADMIN !== 'true'
+
+- id: ui-settings-subagent
+  disabled: !!js process.env.DSH_GATEWAY_ADMIN !== 'true'
+
+- id: ui-settings-web-search
+  disabled: !!js process.env.DSH_GATEWAY_ADMIN !== 'true'

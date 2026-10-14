@@ -1,0 +1,12 @@
+node_modules/
+dist/
+runtime/
+lab-data/
+.env
+.env.*
+gateway.config.yaml
+users.yaml
+*.log
+*.db
+.admin-service-key
+.secret

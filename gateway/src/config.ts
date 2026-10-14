@@ -1,0 +1,330 @@
+/**
+ * Gateway deployment configuration: load gateway.config.yaml, validate every
+ * field, and resolve it into absolute paths and milliseconds so nothing
+ * downstream has to re-interpret raw YAML.
+ */
+
+import { readFileSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import yaml from 'js-yaml'
+import { isValidRole } from './users.ts'
+
+/** Absolute path of the `gateway/` directory holding this source tree. */
+export const GATEWAY_DIR = resolve(fileURLToPath(import.meta.url), '../..')
+
+/** Absolute path of the repository the gateway ships inside. */
+export const REPO_ROOT = GATEWAY_DIR
+
+/**
+ * Deployment data root from `DSH_GATEWAY_DATA`, or '' when unset. When set,
+ * everything the deployment owns lives under it instead of beside the source:
+ * `config/` (gateway.config.yaml, users.yaml, .secret), `state/` (console
+ * state, audit log), `tenants/` (default tenant root) and `tmp/<user>/`.
+ */
+export const DATA_DIR = process.env.DSH_GATEWAY_DATA ? resolve(process.env.DSH_GATEWAY_DATA) : ''
+
+const configDir = DATA_DIR === '' ? GATEWAY_DIR : resolve(DATA_DIR, 'config')
+const stateDir = DATA_DIR === '' ? GATEWAY_DIR : resolve(DATA_DIR, 'state')
+
+/** One tenant receiving a lane's reports. */
+export interface LuopanRecipientConfig {
+  /** Login name of the receiving tenant. */
+  user: string
+  /** Workspace (id or registered path) the daily report Session is restored into; '' leaves the choice to the host plugin. */
+  workspace: string
+}
+
+/** One luopan delivery lane: the only recipient mapping a collector may select. */
+export interface LuopanLaneConfig {
+  /** Tenants receiving this lane's reports, each into its own daily Session; delivered in order. */
+  recipients: readonly LuopanRecipientConfig[]
+  /** compass.db scope prefixes this lane covers; injected into every forwarded delivery. */
+  scopePrefixes: readonly string[]
+}
+
+/** Collector-facing luopan delivery settings. Absent entirely = endpoint disabled. */
+export interface LuopanConfig {
+  /** Absolute path of the shared internal token file; '' disables the endpoint. */
+  tokenFile: string
+  /** Lane name → recipient and scope. A collector can never name a user directly. */
+  lanes: Readonly<Record<string, LuopanLaneConfig>>
+}
+
+/** Fully resolved deployment settings. */
+export interface GatewayConfig {
+  /** Bind address of the public listener. */
+  listenHost: string
+  /** Bind port of the public listener. */
+  listenPort: number
+  /** Directory holding one DSH_HOME per user. */
+  tenantRoot: string
+  /**
+   * Directory copied into a tenant's DSH_HOME the first time their backend
+   * starts; '' starts every new tenant empty. `records` in its
+   * `.credentials.yaml` are dropped on copy (see tenant-template.ts).
+   */
+  tenantTemplate: string
+  /** Parent of each tenant's TEMP directory; '' leaves the inherited TEMP alone. */
+  tempRoot: string
+  /** Lowest backend port the supervisor may hand out. */
+  basePort: number
+  /** How many consecutive ports above `basePort` may be probed. */
+  portSpan: number
+  /** Deadline for a backend's readiness line, in milliseconds. */
+  startupTimeoutMs: number
+  /** Idle reaping threshold in milliseconds; 0 disables reaping. */
+  idleTimeoutMs: number
+  /** Cap on simultaneously running backends. */
+  maxActiveBackends: number
+  /** Working directory (and module anchor) for every spawned backend. */
+  repoRoot: string
+  /** Product template directory used by management statistics; omitted selects the installed package. */
+  productTemplatesDir?: string
+  /** Installed DSH CLI JavaScript entry, launched with plain Node. */
+  dshCli?: string
+  /** Baoluo-owned policy directory, independent of the DSH installation. */
+  policyRoot?: string
+  /** Installed base and web composition files used to validate feature rows. */
+  baseCompositionFiles?: string[]
+  /** Authenticated management listener. Always bound to 127.0.0.1. */
+  internalAdmin?: { port: number; credentialFile: string; consoleUrl: string; publicUrl: string }
+  /** Node binary used to spawn backends. */
+  nodeExecutable: string
+  /** Absolute `--patch` overlay paths, in application order. */
+  patches: string[]
+  /** Absolute `--patch` overlay paths per role, appended after {@link patches}. */
+  rolePatches: Record<string, string[]>
+  /** Role assumed for a user row without an explicit `role`. */
+  defaultRole: string
+  /** Business roles offered administrative tenant features and the Console link. Console authenticates independently. */
+  adminRoles: readonly string[]
+  /** Gateway login-cookie lifetime in milliseconds. */
+  sessionMaxAgeMs: number
+  /** How long an unused one-time login link stays valid, in milliseconds. */
+  loginLinkTtlMs: number
+  /** Absolute path of the outstanding login-link table (token hashes only). */
+  loginLinksFile: string
+  /** Absolute path of the user table. */
+  usersFile: string
+  /** Absolute path of the cookie-signing secret. */
+  secretFile: string
+  /**
+   * Directory the admin console writes generated role overlays into. Empty
+   * disables console writes entirely, which is the default: a deployment that
+   * has not opted in gets a read-only console rather than a surface that can
+   * silently start rewriting what tenants may do.
+   */
+  consoleOverlayDir: string
+  /** Absolute path of the console's own state (role list, bases, drafts). */
+  consoleStateFile: string
+  /** Absolute path of the console-owned settings layered over this file (console-settings.ts). */
+  consoleSettingsFile: string
+  /** Absolute path of the append-only admin audit log. */
+  auditFile: string
+  /** Absolute path of the generated entitlement catalog the console renders from. */
+  entitlementCatalogFile: string
+  /** Absolute path of the per-role business feature catalog (admin-features.ts). */
+  featureCatalogFile: string
+  /**
+   * Luopan report delivery settings. Optional: a deployment without a
+   * `luopan:` section serves no `/__gw/internal/luopan-deliveries` route at
+   * all, which is the right default for a gateway that has no collector.
+   */
+  luopan?: LuopanConfig
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function section(root: Record<string, unknown>, key: string): Record<string, unknown> {
+  const value = root[key]
+  if (value === undefined) return {}
+  if (!isRecord(value)) throw new Error(`gateway config: "${key}" must be a mapping`)
+  return value
+}
+
+function readString(source: Record<string, unknown>, key: string, fallback: string): string {
+  const value = source[key]
+  if (value === undefined) return fallback
+  if (typeof value !== 'string') throw new Error(`gateway config: "${key}" must be a string`)
+  return value
+}
+
+function readNumber(source: Record<string, unknown>, key: string, fallback: number, min: number, max: number): number {
+  const value = source[key]
+  if (value === undefined) return fallback
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`gateway config: "${key}" must be a number`)
+  }
+  if (value < min || value > max) {
+    throw new Error(`gateway config: "${key}" must be between ${String(min)} and ${String(max)}, got ${String(value)}`)
+  }
+  return value
+}
+
+function readStringList(source: Record<string, unknown>, key: string, fallback: string[]): string[] {
+  const value = source[key]
+  if (value === undefined) return fallback
+  if (!Array.isArray(value) || value.some(entry => typeof entry !== 'string')) {
+    throw new Error(`gateway config: "${key}" must be a list of strings`)
+  }
+  return value as string[]
+}
+
+function readStringListMap(source: Record<string, unknown>, key: string): Record<string, string[]> {
+  const value = source[key]
+  if (value === undefined) return {}
+  if (!isRecord(value)) throw new Error(`gateway config: "${key}" must be a mapping of role name to a list of strings`)
+  const map: Record<string, string[]> = {}
+  for (const [role, entry] of Object.entries(value)) {
+    if (!Array.isArray(entry) || entry.some(item => typeof item !== 'string')) {
+      throw new Error(`gateway config: "${key}.${role}" must be a list of strings`)
+    }
+    map[role] = entry as string[]
+  }
+  return map
+}
+
+const LANE_NAME = /^[a-z0-9-]{1,64}$/
+
+function readLanes(source: Record<string, unknown>, key: string): Record<string, LuopanLaneConfig> {
+  const value = source[key]
+  if (value === undefined) return {}
+  if (!isRecord(value)) throw new Error(`gateway config: "${key}" must be a mapping of lane name to its recipient`)
+  const lanes: Record<string, LuopanLaneConfig> = {}
+  for (const [lane, entry] of Object.entries(value)) {
+    if (!LANE_NAME.test(lane)) {
+      throw new Error(`gateway config: "${key}" lane name ${JSON.stringify(lane)} must match ${LANE_NAME.source}`)
+    }
+    if (!isRecord(entry)) throw new Error(`gateway config: "${key}.${lane}" must be a mapping`)
+    lanes[lane] = {
+      recipients: readRecipients(entry, `${key}.${lane}`),
+      scopePrefixes: readStringList(entry, 'scopePrefixes', []),
+    }
+  }
+  return lanes
+}
+
+/**
+ * A lane names its tenants as a `recipients` list, or as one inline `user` +
+ * `workspace`. Neither (or an empty list) is a lane whose recipients are set in
+ * the admin console; with none there either, its deliveries are dropped.
+ */
+function readRecipients(entry: Record<string, unknown>, where: string): LuopanRecipientConfig[] {
+  const list = entry.recipients
+  const raw: unknown[] = list === undefined ? (entry.user === undefined ? [] : [entry]) : Array.isArray(list) ? list : []
+  if (list !== undefined && !Array.isArray(list)) throw new Error(`gateway config: "${where}.recipients" must be a list`)
+  const recipients: LuopanRecipientConfig[] = []
+  for (const [index, item] of raw.entries()) {
+    const at = list === undefined ? where : `${where}.recipients[${String(index)}]`
+    if (!isRecord(item)) throw new Error(`gateway config: "${at}" must be a mapping`)
+    const user = readString(item, 'user', '')
+    if (user === '') throw new Error(`gateway config: "${at}.user" must name the recipient tenant`)
+    if (recipients.some(recipient => recipient.user === user)) throw new Error(`gateway config: "${where}" names ${JSON.stringify(user)} twice`)
+    recipients.push({ user, workspace: readString(item, 'workspace', '') })
+  }
+  return recipients
+}
+
+/**
+ * Read and validate the deployment configuration.
+ * @param file - config path; defaults to `gateway/gateway.config.yaml`.
+ * @returns the resolved settings.
+ */
+export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml')): GatewayConfig {
+  let parsed: unknown
+  try {
+    parsed = yaml.load(readFileSync(file, 'utf8'))
+  } catch (error) {
+    throw new Error(`gateway config: cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (parsed === undefined || parsed === null) parsed = {}
+  if (!isRecord(parsed)) throw new Error(`gateway config: ${file} must contain a mapping`)
+
+  const listen = section(parsed, 'listen')
+  const tenants = section(parsed, 'tenants')
+  const backends = section(parsed, 'backends')
+  const harness = section(parsed, 'harness')
+  const sessionSection = section(parsed, 'session')
+  const admin = section(parsed, 'admin')
+  const luopan = section(parsed, 'luopan')
+  const internal = section(parsed, 'internalAdmin')
+  if (internal.host !== undefined && internal.host !== '127.0.0.1') throw new Error('internalAdmin.host must be 127.0.0.1')
+
+  // Validate business role names before tenant policy composition.
+  const adminRoles = readStringList(admin, 'roles', ['admin'])
+  if (adminRoles.length === 0) {
+    throw new Error('gateway config: "admin.roles" must list at least one business administrator role')
+  }
+  for (const role of adminRoles) {
+    if (!isValidRole(role)) {
+      throw new Error(`gateway config: "admin.roles" entry ${JSON.stringify(role)} is not a valid role name`)
+    }
+  }
+
+  const configuredRepoRoot = readString(harness, 'repoRoot', '')
+  const repoRoot = configuredRepoRoot === '' ? resolve(GATEWAY_DIR, 'runtime') : resolve(configuredRepoRoot)
+  const tenantRoot = resolve(readString(tenants, 'root', resolve(DATA_DIR === '' ? GATEWAY_DIR : DATA_DIR, 'tenants')))
+  const resolvePatch = (entry: string): string => (isAbsolute(entry) ? entry : resolve(GATEWAY_DIR, entry))
+  const patches = readStringList(harness, 'patches', []).map(resolvePatch)
+  const rolePatches = Object.fromEntries(
+    Object.entries(readStringListMap(harness, 'rolePatches'))
+      .map(([role, entries]) => [role, entries.map(resolvePatch)]),
+  )
+  const basePort = readNumber(backends, 'basePort', 4100, 1024, 65_000)
+  const portSpan = readNumber(backends, 'portSpan', 512, 1, 65_535 - basePort)
+
+  return {
+    listenHost: readString(listen, 'host', '0.0.0.0'),
+    listenPort: readNumber(listen, 'port', 9090, 1, 65_535),
+    tenantRoot,
+    tenantTemplate: readString(tenants, 'template', '') === '' ? '' : resolve(readString(tenants, 'template', '')),
+    tempRoot: DATA_DIR === '' ? '' : resolve(DATA_DIR, 'tmp'),
+    basePort,
+    portSpan,
+    startupTimeoutMs: readNumber(backends, 'startupTimeoutSeconds', 180, 5, 3600) * 1000,
+    idleTimeoutMs: readNumber(backends, 'idleTimeoutMinutes', 30, 0, 10_080) * 60_000,
+    maxActiveBackends: readNumber(backends, 'maxActive', 8, 1, 64),
+    repoRoot,
+    productTemplatesDir: resolve(readString(harness, 'productTemplatesDir',
+      resolve(repoRoot, 'node_modules/@deepseek-ai/dsh-product-pipeline/templates'))),
+    dshCli: resolve(repoRoot, readString(harness, 'cli', 'node_modules/@deepseek-ai/dsh/lib/bin.js')),
+    policyRoot: GATEWAY_DIR,
+    baseCompositionFiles: [
+      resolve(repoRoot, 'node_modules/@deepseek-ai/dsh-base/cordis.patch.yml'),
+      resolve(repoRoot, 'node_modules/@deepseek-ai/dsh-web-app/cordis.patch.yml'),
+    ],
+    internalAdmin: {
+      port: readNumber(internal, 'port', 9091, 1, 65_535),
+      credentialFile: resolve(readString(internal, 'credentialFile', resolve(configDir, '.admin-service-key'))),
+      consoleUrl: readString(internal, 'consoleUrl', 'http://localhost:8090/#/baoluo/users'),
+      publicUrl: readString(internal, 'publicUrl', 'http://localhost:9090'),
+    },
+    nodeExecutable: readString(harness, 'nodeExecutable', '') || process.execPath,
+    patches,
+    rolePatches,
+    defaultRole: readString(harness, 'defaultRole', 'member'),
+    adminRoles,
+    sessionMaxAgeMs: readNumber(sessionSection, 'maxAgeHours', 168, 1, 8760) * 3_600_000,
+    loginLinkTtlMs: readNumber(sessionSection, 'loginLinkHours', 72, 1, 720) * 3_600_000,
+    loginLinksFile: resolve(stateDir, 'login-links.json'),
+    usersFile: resolve(configDir, 'users.yaml'),
+    secretFile: resolve(configDir, '.secret'),
+    consoleOverlayDir: readString(admin, 'overlayDir', '') === ''
+      ? ''
+      : resolvePatch(readString(admin, 'overlayDir', '')),
+    consoleStateFile: resolve(stateDir, 'console-state.yaml'),
+    consoleSettingsFile: resolve(stateDir, 'console-settings.yaml'),
+    auditFile: resolve(stateDir, 'audit.jsonl'),
+    entitlementCatalogFile: resolve(GATEWAY_DIR, 'catalog', 'entitlement-catalog.json'),
+    featureCatalogFile: resolve(GATEWAY_DIR, 'features.yaml'),
+    luopan: {
+      tokenFile: readString(luopan, 'tokenFile', '') === ''
+        ? ''
+        : resolvePatch(readString(luopan, 'tokenFile', '')),
+      lanes: readLanes(luopan, 'lanes'),
+    },
+  }
+}

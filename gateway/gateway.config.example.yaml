@@ -1,0 +1,149 @@
+# DSH LAN multi-tenant gateway, deployment configuration.
+#
+# With DSH_GATEWAY_DATA set, the gateway reads <data>/config/gateway.config.yaml
+# instead of this file; see README.md.
+#
+# The gateway listens on the LAN, authenticates against users.yaml, and routes
+# each logged-in user to their OWN `dsh web` backend process, each with its own
+# DSH_HOME. Sessions, workspaces, settings and attachments are isolated because
+# the processes are.
+#
+# This is convenience isolation, NOT a security boundary: every backend runs as
+# the same Windows account, so an agent can still READ another tenant's files.
+# See README.md for the full caveat list.
+
+listen:
+  # 0.0.0.0 so the LAN can reach it. Backends always bind 127.0.0.1.
+  host: 0.0.0.0
+  port: 9090
+
+tenants:
+  # One directory per user: <root>\<user> becomes that user's DSH_HOME, and
+  # its workspaces, scratch, and retired-workspaces children are handed to the
+  # managed provider; workspaces is also the agentless sandbox fallback. This
+  # partitions product state but does not enforce ACL isolation.
+  root: D:\path\to\dsh-tenants
+  # Optional directory copied into a tenant's home on its first backend start
+  # (the admin console's Settings page can override it without a restart)
+  # (settings.yaml, profiles/, a .credentials.yaml with shared API key refs).
+  # `records` in the copied .credentials.yaml are dropped: they are
+  # per-backend secrets. Empty = new tenants start empty.
+  template: ''
+
+backends:
+  # Backend ports are picked deterministically from this base, so a given user
+  # normally lands on the same port across gateway restarts.
+  basePort: 4100
+  # How many consecutive ports above basePort may be probed.
+  portSpan: 512
+  # How long to wait for a backend's `dsh web: <url>` readiness line.
+  startupTimeoutSeconds: 180
+  # Reap a backend with no WebSocket and no HTTP traffic for this long. 0 disables reaping.
+  # NOTE: reaping interrupts unattended long-running agent work. Sessions are
+  # persisted (jsonl) and resume, but an in-flight loop is cut.
+  idleTimeoutMinutes: 30
+  # Cap on simultaneously running backends. Over the cap the gateway reaps the
+  # least-recently-used idle backend; if every backend is busy the request gets a 503.
+  maxActive: 8
+
+harness:
+  # Empty = runtime/ below this independent Gateway project.
+  repoRoot: ''
+  # Empty = the Node binary running the gateway.
+  nodeExecutable: ''
+  # Applied in order; a later --patch overrides an earlier one per row id.
+  patches:
+    - bundle/product-pipeline.cordis.yml
+    - tenant.cordis.patch.yml
+  # Per-role overlays, appended AFTER `patches` for the logged-in user's role,
+  # so a role row wins over the shared tenant hardening it targets. The role
+  # comes from that user's `role:` in users.yaml. A role with no entry here is
+  # a hard startup failure for that tenant's backend, never a silent downgrade;
+  # omit the whole `rolePatches` mapping to run every tenant identically.
+  rolePatches:
+    admin:
+      - roles/admin.cordis.patch.yml
+    member:
+      - roles/member.cordis.patch.yml
+  # Role for a users.yaml row that declares none.
+  defaultRole: member
+
+session:
+  # Gateway login cookie lifetime. Up to 8760 (one year); a person signed in
+  # with a login link stays signed in this long unless they sign out.
+  maxAgeHours: 168
+  # How long an unused one-time login link stays valid (1-720).
+  loginLinkHours: 72
+
+admin:
+  # Business roles used for tenant policy and the account menu's management link.
+  # Console administrator accounts are separate and are initialized in Console.
+  roles:
+    - admin
+
+  # Where the console writes its generated role overlays. EMPTY (the default)
+  # means the console is READ-ONLY: it will show who holds what and what each
+  # role may do, but refuse every write. Set it to opt in.
+  #
+  # The console never edits roles/*.cordis.patch.yml. Those files carry
+  # comments explaining why each row narrows what it narrows, and a YAML
+  # round-trip eats every one of them. Instead it owns one extra layer applied
+  # AFTER the hand-written overlay; `--patch` merges per row id with the last
+  # writer winning, so the generated file overrides the hand-written one while
+  # leaving it byte-for-byte intact.
+  #
+  # Generated overlays are gitignored: they describe one deployment's quotas.
+  overlayDir: roles/generated
+
+# Luopan scheduled-report delivery, from the Windows collector on this host.
+# OMIT THIS ENTIRE SECTION on a gateway with no collector: the
+# /__gw/internal/luopan-deliveries route then does not exist at all.
+#
+# The route is loopback-only and demands the shared token from tokenFile in an
+# `x-dsh-luopan-token` header — a credential browsers can never relay, because
+# the proxy strips that header (and `authorization`) from every forwarded
+# request. The collector submits only `{version, lane, batchId}`; the lane
+# table below owns the lane → recipients (user + workspace) → scope prefixes
+# mapping, so even a stolen token cannot aim a report at an arbitrary tenant.
+# Generate the token with:  node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+# and keep the file readable only by the gateway's Windows account.
+#
+# Recipients here are defaults: the admin console's Luopan reports page can replace a
+# lane's list (state/console-settings.yaml), and a lane may list none here.
+# Every recipient gets its own daily report Session, delivered to all of a
+# lane's recipients concurrently; a batch counts as delivered only once all of
+# a lane's registered recipients hold it, and one failing recipient does not
+# stop the others from receiving it. A recipient not yet in users.yaml is
+# skipped (no backend is started for them); a lane with no registered
+# recipient drops the batch: it answers 200 with placeholder ids
+# (`skipped: true`) so the collector marks it published and does not replay it
+# later. `workspace` is a workspace id or an absolute directory path in that
+# tenant; a path nobody registered yet is created and registered on the first
+# delivery. One inline `user:` + `workspace:` pair still works for a
+# single-recipient lane.
+luopan:
+  # Shared internal token. Relative paths resolve against harness.repoRoot.
+  tokenFile: gateway/.luopan-internal-token
+  lanes:
+    # 大盘: compass.db scope video_order. Temporary recipients until the
+    # dedicated tenant is set up.
+    main:
+      scopePrefixes: [video_order]
+      recipients:
+        - user: admin
+          workspace: D:\path\to\dsh-tenants\admin\workspaces\罗盘报告
+        - user: example-user
+          workspace: D:\path\to\dsh-tenants\example-user\workspaces\罗盘报告
+    # 服配: compass.db scope video_acc.
+    acc:
+      scopePrefixes: [video_acc]
+      recipients:
+        - user: admin
+          workspace: D:\path\to\dsh-tenants\admin\workspaces\罗盘报告
+
+internalAdmin:
+  host: 127.0.0.1
+  port: 9091
+  # credentialFile defaults to <data>/config/.admin-service-key; provision first.
+  consoleUrl: http://localhost:8090/#/baoluo/users
+  publicUrl: http://localhost:9090

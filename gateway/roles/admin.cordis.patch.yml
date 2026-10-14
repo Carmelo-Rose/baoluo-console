@@ -1,0 +1,51 @@
+# Role overlay: `admin` — the operator-trusted tenant.
+#
+# Applied by gateway/src/supervisor.ts AFTER gateway/tenant.cordis.patch.yml,
+# so these rows override the shared tenant hardening. A patch replaces the
+# targeted row's whole `config`, so each row below restates every key it owns —
+# the same rule the tenant overlay follows.
+
+# Lift the escalation ceiling the tenant overlay pins to workspace-write, so an
+# admin's agent can still ask for danger-full-access and the admin can grant it
+# once, per call. `mode` and `workspaceRoot` are restated because config is
+# replaced wholesale, not merged.
+- id: sandbox-policy
+  name: '@deepseek-ai/dsh-sandbox-policy'
+  config:
+    mode: workspace-write
+    workspaceRoot: !!js process.env.DSH_TENANT_ROOT ?? process.cwd()
+    maxEscalation: danger-full-access
+
+# Put the standing danger-full-access preset back in the UI selector the tenant
+# overlay trimmed. `presets` is a schemastery dict with a default, so this table
+# is the complete list this role sees.
+- id: permission
+  name: '@deepseek-ai/dsh-permission-presets'
+  config:
+    defaultPreset: workspace-write
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never
+
+# Open every paid option this build offers, and meter none of them. `allow`
+# restates the full vocabularies rather than omitting the key, so the file
+# states what an admin gets instead of leaving it to be inferred from absence;
+# omitting `dailyLimits` entirely is what makes admin usage unmetered, since an
+# unlisted value writes no usage row at all.
+- id: entitlement-policy
+  name: '@deepseek-ai/dsh-entitlement-policy'
+  config:
+    resetTimezone: Asia/Shanghai
+    allow:
+      image2.model:
+        - gpt-image-2.5
+        - gpt-image-2.5-sunburst
+      image2.hdSize: ['2K', '4K']
+      image2.variants: [1, 2, 4, 6, 8]

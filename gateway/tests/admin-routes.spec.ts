@@ -1,0 +1,695 @@
+/**
+ * Tests for the admin console's HTTP surface.
+ *
+ * The two properties that matter most here are negative ones: a non-admin must
+ * get a response indistinguishable from any unserved path, and a state change
+ * whose origin cannot be proven must not happen. Both are asserted on the
+ * response a caller actually receives, not on an internal call.
+ */
+
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { IncomingMessage, ServerResponse, type OutgoingHttpHeader, type OutgoingHttpHeaders } from 'node:http'
+import { Socket } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { handleAdminRequest, isAdminPath } from '../src/admin-routes.ts'
+import { effectiveLuopan, effectiveTenantTemplate } from '../src/console-settings.ts'
+import { consumeLoginLink, issueLoginLink } from '../src/login-links.ts'
+import { loadUsers } from '../src/users.ts'
+import type { GatewayConfig } from '../src/config.ts'
+import { Supervisor, type TenantBackend } from '../src/supervisor.ts'
+
+const roots: string[] = []
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+const HOST = 'lan.example:9090'
+
+const CATALOG = {
+  keys: [{
+    key: 'image2.model',
+    group: 'media',
+    groupName: 'Media',
+    groupNameZh: '媒体',
+    module: 'image2',
+    moduleName: 'Image workbench',
+    moduleNameZh: '图片工作台',
+    axisName: 'Models',
+    axisNameZh: '可用模型',
+    valueKind: 'string',
+    values: ['gpt-image-2.5'],
+  }],
+}
+
+function deployment(users: string): GatewayConfig {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-gw-routes-'))
+  roots.push(root)
+  mkdirSync(join(root, 'generated'), { recursive: true })
+
+  const usersFile = join(root, 'users.yaml')
+  writeFileSync(usersFile, users)
+  const catalogFile = join(root, 'entitlement-catalog.json')
+  writeFileSync(catalogFile, JSON.stringify(CATALOG))
+
+  const shared = join(root, 'shared.cordis.patch.yml')
+  writeFileSync(shared, [
+    '- id: entitlement-policy',
+    "  name: '@deepseek-ai/dsh-entitlement-policy'",
+    '  config:',
+    '    allow:',
+    "      image2.model: ['gpt-image-2.5']",
+    '',
+  ].join('\n'))
+
+  const memberOverlay = join(root, 'member.cordis.patch.yml')
+  writeFileSync(memberOverlay, [
+    '- id: entitlement-policy',
+    "  name: '@deepseek-ai/dsh-entitlement-policy'",
+    '  config:',
+    '    allow:',
+    "      image2.model: ['gpt-image-2.5']",
+    '',
+  ].join('\n'))
+  const adminOverlay = join(root, 'admin.cordis.patch.yml')
+  writeFileSync(adminOverlay, '[]\n')
+
+  return {
+    usersFile,
+    entitlementCatalogFile: catalogFile,
+    consoleStateFile: join(root, 'console-state.yaml'),
+    auditFile: join(root, 'audit.jsonl'),
+    loginLinksFile: join(root, 'login-links.json'),
+    consoleSettingsFile: join(root, 'console-settings.yaml'),
+    tenantTemplate: '',
+    luopan: {
+      tokenFile: join(root, 'token'),
+      lanes: { main: { recipients: [{ user: 'bob', workspace: '' }], scopePrefixes: ['video_order'] } },
+    },
+    loginLinkTtlMs: 3_600_000,
+    consoleOverlayDir: join(root, 'generated'),
+    featureCatalogFile: join(root, 'features.yaml'),
+    patches: [shared],
+    rolePatches: { admin: [adminOverlay], member: [memberOverlay] },
+    defaultRole: 'member',
+    adminRoles: ['admin'],
+    listenHost: '0.0.0.0',
+    listenPort: 9090,
+    tenantRoot: join(root, 'tenants'),
+    tempRoot: '',
+    basePort: 31000,
+    portSpan: 16,
+    startupTimeoutMs: 30_000,
+    idleTimeoutMs: 0,
+    maxActiveBackends: 8,
+    repoRoot: root,
+    nodeExecutable: process.execPath,
+    sessionMaxAgeMs: 7 * 24 * 60 * 60 * 1000,
+    secretFile: join(root, '.secret'),
+  } as GatewayConfig
+}
+
+const ADMIN_AND_MEMBER = 'users:\n  - name: ann\n    password: x\n    role: admin\n'
+  + '  - name: bob\n    password: x\n    role: member\n'
+
+function request(method: string, url: string, options: { origin?: string; body?: unknown } = {}): IncomingMessage {
+  const req = new IncomingMessage(new Socket())
+  req.method = method
+  req.url = url
+  req.headers = {
+    host: HOST,
+    ...options.origin === undefined ? {} : { origin: options.origin },
+  }
+  if (options.body !== undefined) req.push(Buffer.from(JSON.stringify(options.body)))
+  req.push(null)
+  return req
+}
+
+/**
+ * A real `ServerResponse` over an unconnected socket, with the writes recorded
+ * rather than serialized, so nothing reaches a wire.
+ */
+class Recorder extends ServerResponse {
+  status = 0
+  override headersSent = false
+  headers: Record<string, string> = {}
+  body = ''
+
+  constructor() {
+    super(new IncomingMessage(new Socket()))
+  }
+
+  override writeHead(
+    status: number,
+    reasonOrHeaders?: string | OutgoingHttpHeaders | OutgoingHttpHeader[],
+    headers?: OutgoingHttpHeaders | OutgoingHttpHeader[],
+  ): this {
+    this.status = status
+    this.headersSent = true
+    const record = typeof reasonOrHeaders === 'string' ? headers : reasonOrHeaders
+    if (record !== undefined) Object.assign(this.headers, record)
+    return this
+  }
+
+  override write(chunk: unknown): boolean {
+    this.body += String(chunk)
+    return true
+  }
+
+  override end(chunk?: unknown): this {
+    if (chunk !== undefined) this.body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
+    return this
+  }
+
+  json(): Record<string, unknown> {
+    return JSON.parse(this.body) as Record<string, unknown>
+  }
+}
+
+/**
+ * A `Supervisor` whose pool is what the case names: nothing spawns, and a
+ * restart only records the tenant it was asked to stop.
+ */
+class FakeSupervisor extends Supervisor {
+  constructor(config: GatewayConfig, private readonly pool: readonly TenantBackend[], private readonly restarts: string[]) {
+    super(config)
+  }
+
+  override get running(): readonly TenantBackend[] {
+    return this.pool
+  }
+
+  override stopTenant(user: string): boolean {
+    this.restarts.push(user)
+    return true
+  }
+}
+
+function supervisor(config: GatewayConfig, running: TenantBackend[] = [], stopped: string[] = []): Supervisor {
+  return new FakeSupervisor(config, running, stopped)
+}
+
+async function call(
+  config: GatewayConfig,
+  user: string,
+  req: IncomingMessage,
+  pool: Supervisor = supervisor(config),
+): Promise<Recorder> {
+  const res = new Recorder()
+  await handleAdminRequest(req, res, { config, supervisor: pool, user })
+  return res
+}
+
+describe('path ownership', () => {
+  it('claims the console and everything under it, and nothing else', () => {
+    expect(isAdminPath('/__gw/admin')).toBe(true)
+    expect(isAdminPath('/__gw/admin/api/roles')).toBe(true)
+    expect(isAdminPath('/__gw/adminsomething')).toBe(false)
+    expect(isAdminPath('/__gw/login')).toBe(false)
+    expect(isAdminPath('/')).toBe(false)
+  })
+})
+
+describe('a caller who is not an admin', () => {
+  it('gets a 404 that does not mention the console', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'bob', request('GET', '/__gw/admin'))
+    expect(res.status).toBe(404)
+    expect(res.body).not.toMatch(/管理台/u)
+    expect(res.body).not.toMatch(/admin/iu)
+  })
+
+  it('gets the same 404 from the API, not a JSON error that confirms it exists', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'bob', request('GET', '/__gw/admin/api/roles'))
+    expect(res.status).toBe(404)
+    expect(res.headers['content-type']).toMatch(/text\/html/u)
+  })
+
+  it('cannot write either', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'bob', request('POST', '/__gw/admin/api/roles', {
+      origin: `http://${HOST}`,
+      body: { name: 'intern', copyFrom: 'member' },
+    }))
+    expect(res.status).toBe(404)
+    expect(() => readFileSync(config.consoleStateFile, 'utf8')).toThrow()
+  })
+})
+
+describe('the admin check is re-read per request', () => {
+  it('lets a promotion take effect without a new sign-in', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    expect((await call(config, 'bob', request('GET', '/__gw/admin'))).status).toBe(404)
+
+    writeFileSync(config.usersFile, 'users:\n  - name: ann\n    password: x\n    role: admin\n'
+      + '  - name: bob\n    password: x\n    role: admin\n')
+
+    const res = await call(config, 'bob', request('GET', '/__gw/admin'))
+    expect(res.status).toBe(200)
+    expect(res.body).toMatch(/Baoluo 管理台/u)
+  })
+})
+
+describe('the same-origin check', () => {
+  it('refuses a state change from another origin', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('POST', '/__gw/admin/api/roles', {
+      origin: 'http://evil.example',
+      body: { name: 'intern', copyFrom: 'member' },
+    }))
+    expect(res.status).toBe(403)
+    expect(() => readFileSync(config.consoleStateFile, 'utf8')).toThrow()
+  })
+
+  it('refuses a state change with no origin at all', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('POST', '/__gw/admin/api/roles', {
+      body: { name: 'intern', copyFrom: 'member' },
+    }))
+    expect(res.status).toBe(403)
+  })
+
+  it('does not require an origin on a read', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    expect((await call(config, 'ann', request('GET', '/__gw/admin/api/status'))).status).toBe(200)
+  })
+})
+
+describe('GET /api/roles', () => {
+  it('returns the catalog and the data in one round trip', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()
+    expect((payload.catalog as { keys: unknown[] }).keys).toHaveLength(1)
+    expect((payload.roles as { name: string }[]).map(role => role.name)).toEqual(['admin', 'member'])
+    expect((payload.users as { name: string }[]).map(user => user.name)).toEqual(['ann', 'bob'])
+    expect(payload.writable).toBe(true)
+  })
+
+  it('includes the shared tenant overlay in the per-key sources, not only the role layers', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()
+    const member = (payload.roles as { name: string; layers: { layer: string }[] }[])
+      .find(role => role.name === 'member')
+    expect(member?.layers.map(layer => layer.layer)).toEqual(['shared', 'role'])
+  })
+
+  it('reports the console as read-only when no overlay directory is configured', async () => {
+    const config = { ...deployment(ADMIN_AND_MEMBER), consoleOverlayDir: '' }
+    const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()
+    expect(payload.writable).toBe(false)
+  })
+
+  it('counts how many people hold each role', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()
+    const roles = payload.roles as { name: string; holders: number }[]
+    expect(roles.find(role => role.name === 'admin')?.holders).toBe(1)
+    expect(roles.find(role => role.name === 'member')?.holders).toBe(1)
+  })
+})
+
+describe('changing a user', () => {
+  it('writes a role change and names what it affects', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/users/bob', {
+      origin: `http://${HOST}`,
+      body: { role: 'admin' },
+    }))
+    expect(res.status).toBe(200)
+    expect(readFileSync(config.usersFile, 'utf8')).toMatch(/name: bob\n\s+password: x\n\s+role: admin/u)
+  })
+
+  it('refuses the last admin demoting themselves, and writes nothing', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const before = readFileSync(config.usersFile, 'utf8')
+    const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/users/ann', {
+      origin: `http://${HOST}`,
+      body: { role: 'member' },
+    }))
+    expect(res.status).toBe(409)
+    expect(String(res.json().error)).toMatch(/cannot drop their own admin role/u)
+    expect(readFileSync(config.usersFile, 'utf8')).toBe(before)
+  })
+
+  it('records a password reset as not having revoked anything', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/users/bob', {
+      origin: `http://${HOST}`,
+      body: { password: 'correct horse battery staple' },
+    }))
+    expect(res.status).toBe(200)
+    expect(readFileSync(config.auditFile, 'utf8')).toMatch(/existing sessions were NOT revoked/u)
+  })
+
+  it('refuses a body that changes nothing', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/users/bob', {
+      origin: `http://${HOST}`,
+      body: {},
+    }))
+    expect(res.status).toBe(400)
+  })
+
+  it('assigns a role the console created by copying another one', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const created = await call(config, 'ann', request('POST', '/__gw/admin/api/roles', {
+      origin: `http://${HOST}`,
+      body: { name: 'designer', copyFrom: 'member' },
+    }))
+    expect(created.status).toBe(200)
+
+    const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/users/bob', {
+      origin: `http://${HOST}`,
+      body: { role: 'designer' },
+    }))
+    expect(res.status).toBe(200)
+    expect(readFileSync(config.usersFile, 'utf8')).toMatch(/name: bob\n\s+password: x\n\s+role: designer/u)
+  })
+})
+
+describe('deleting a user', () => {
+  it('removes the row, stops any running backend, and erases the tenant directory', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const home = join(config.tenantRoot, 'bob')
+    mkdirSync(join(home, 'workspaces'), { recursive: true })
+    writeFileSync(join(home, 'workspaces', 'note.txt'), 'hi')
+    const stopped: string[] = []
+    const res = await call(
+      config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }),
+      supervisor(config, [], stopped),
+    )
+    expect(res.status).toBe(200)
+    expect(loadUsers(config.usersFile).has('bob')).toBe(false)
+    expect(stopped).toEqual(['bob'])
+    expect(existsSync(home)).toBe(false)
+    expect((res.json().done as string[])).toContain('租户目录已删除')
+  })
+
+  it('revokes any outstanding login link for the deleted user', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const { token } = issueLoginLink(config, 'bob')
+    const res = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
+    expect(res.status).toBe(200)
+    expect(consumeLoginLink(config, token)).toBeUndefined()
+  })
+
+  it('drops the deleted user from console-owned luopan recipients', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/luopan/main', {
+      origin: `http://${HOST}`,
+      body: { recipients: [{ user: 'bob', workspaceName: '' }] },
+    }))
+    expect(effectiveLuopan(config)?.lanes.main?.recipients.map(recipient => recipient.user)).toEqual(['bob'])
+    const res = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
+    expect(res.status).toBe(200)
+    expect(effectiveLuopan(config)?.lanes.main?.recipients.map(recipient => recipient.user)).toEqual([])
+  })
+
+  it('refuses the last admin deleting themselves, and writes nothing', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const before = readFileSync(config.usersFile, 'utf8')
+    const res = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/ann', { origin: `http://${HOST}` }))
+    expect(res.status).toBe(409)
+    expect(String(res.json().error)).toMatch(/cannot drop their own admin role/u)
+    expect(readFileSync(config.usersFile, 'utf8')).toBe(before)
+  })
+
+  it('refuses a non-admin actor as 404, same as any unserved path', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'bob', request('DELETE', '/__gw/admin/api/users/ann', { origin: `http://${HOST}` }))
+    expect(res.status).toBe(404)
+  })
+})
+
+describe('writing entitlements through the API', () => {
+  it('writes the overlay and lists who has to be restarted', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/roles/member', {
+      origin: `http://${HOST}`,
+      body: { allow: { 'image2.model': ['gpt-image-2.5'] }, dailyLimits: {} },
+    }))
+    expect(res.status).toBe(200)
+    expect(res.json().affected).toEqual(['bob'])
+    expect(readFileSync(join(config.consoleOverlayDir, 'member.cordis.patch.yml'), 'utf8'))
+      .toMatch(/entitlement-policy/u)
+  })
+
+  it('surfaces a validation failure as a 400 naming the field', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/roles/member', {
+      origin: `http://${HOST}`,
+      body: { allow: { 'image2.model': ['gpt-image-9.0'] }, dailyLimits: {} },
+    }))
+    expect(res.status).toBe(400)
+    expect(String(res.json().error)).toMatch(/allow\.image2\.model/u)
+  })
+
+  it('refuses a body whose fields are not the draft shape, and writes nothing', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    for (const body of [
+      { allow: 'gpt-image-2.5', dailyLimits: {} },
+      { allow: { 'image2.model': 'gpt-image-2.5' }, dailyLimits: {} },
+      { allow: { 'image2.model': [null] }, dailyLimits: {} },
+      { dailyLimits: {} },
+      { allow: {}, dailyLimits: { 'image2.model': { 'gpt-image-2.5': '5' } } },
+      { allow: {}, dailyLimits: {}, resetTimezone: 480 },
+    ]) {
+      const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/roles/member', {
+        origin: `http://${HOST}`,
+        body,
+      }))
+      expect(res.status).toBe(400)
+      expect(String(res.json().error)).toMatch(/a draft needs "allow"/u)
+    }
+    expect(() => readFileSync(join(config.consoleOverlayDir, 'member.cordis.patch.yml'), 'utf8')).toThrow()
+  })
+
+  it('refuses a role write that carries no body', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/roles/member', {
+      origin: `http://${HOST}`,
+    }))
+    expect(res.status).toBe(400)
+    expect(String(res.json().error)).toMatch(/a JSON body is required/u)
+  })
+})
+
+describe('importing a roster and issuing login links', () => {
+  it('adds every good row and reports the bad ones without stopping', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('POST', '/__gw/admin/api/users', {
+      origin: `http://${HOST}`,
+      body: {
+        users: [
+          { name: 'zhangsan', displayName: '张三', role: 'admin' },
+          { name: 'bob' },
+          { name: 'carol', role: 'nope' },
+          { name: '李四' },
+          { name: 'lisi', displayName: '李四' },
+        ],
+      },
+    }))
+    expect(res.status).toBe(200)
+    expect((res.json().results as { name: string; ok: boolean }[]).map(result => [result.name, result.ok])).toEqual([
+      ['zhangsan', true], ['bob', false], ['carol', false], ['李四', false], ['lisi', true],
+    ])
+    const users = loadUsers(config.usersFile)
+    expect(users.get('zhangsan')).toEqual({ name: 'zhangsan', displayName: '张三', role: 'admin' })
+    expect(users.get('lisi')).toEqual({ name: 'lisi', displayName: '李四' })
+    // A refused role never leaves a half-added row behind.
+    expect(users.has('carol')).toBe(false)
+    expect(readFileSync(config.auditFile, 'utf8')).toMatch(/user\.create/u)
+  })
+
+  it('returns one link per person on the Host the admin used, each signing in once', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('POST', '/__gw/admin/api/login-links', {
+      origin: `http://${HOST}`,
+      body: { names: ['bob', 'ann', 'bob'] },
+    }))
+    expect(res.status).toBe(200)
+    const links = res.json().links as { name: string; url: string }[]
+    expect(links.map(link => link.name)).toEqual(['bob', 'ann'])
+    for (const link of links) {
+      const url = new URL(link.url)
+      expect(url.host).toBe(HOST)
+      expect(url.pathname).toBe('/__gw/link')
+      expect(consumeLoginLink(config, url.searchParams.get('t'))).toBe(link.name)
+    }
+    expect(readFileSync(config.auditFile, 'utf8')).toMatch(/user\.link/u)
+  })
+
+  it('issues nothing when any name is unknown', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('POST', '/__gw/admin/api/login-links', {
+      origin: `http://${HOST}`,
+      body: { names: ['bob', 'ghost'] },
+    }))
+    expect(res.status).toBe(400)
+    expect(String(res.json().error)).toContain('ghost')
+  })
+
+  it('is not available to a non-admin', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'bob', request('POST', '/__gw/admin/api/login-links', {
+      origin: `http://${HOST}`,
+      body: { names: ['bob'] },
+    }))
+    expect(res.status).toBe(404)
+  })
+})
+
+describe('console-owned settings', () => {
+  it('reports each value and where it comes from', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('GET', '/__gw/admin/api/settings'))
+    expect(res.status).toBe(200)
+    const body = res.json() as { template: { path: string; source: string }; luopan: { enabled: boolean; lanes: { name: string; source: string; recipients: { user: string }[] }[] } }
+    expect(body.template).toMatchObject({ path: '', source: 'config' })
+    expect(body.luopan.enabled).toBe(true)
+    expect(body.luopan.lanes[0]).toMatchObject({ name: 'main', source: 'config', recipients: [{ user: 'bob' }] })
+  })
+
+  it('sets a template directory, refuses a missing one, and reverts to the config file', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const template = join(config.repoRoot, '_template')
+    mkdirSync(template)
+    writeFileSync(join(template, 'settings.yaml'), 'a: 1\n')
+    const missing = await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/template', {
+      origin: `http://${HOST}`, body: { path: join(config.repoRoot, 'nope') },
+    }))
+    expect(missing.status).toBe(400)
+    const saved = await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/template', {
+      origin: `http://${HOST}`, body: { path: template },
+    }))
+    expect(saved.status).toBe(200)
+    expect(effectiveTenantTemplate(config)).toBe(template)
+    const shown = (await call(config, 'ann', request('GET', '/__gw/admin/api/settings'))).json() as { template: { source: string; summary: { copied: string[] } } }
+    expect(shown.template.source).toBe('console')
+    expect(shown.template.summary.copied).toEqual(['settings.yaml'])
+    await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/template', { origin: `http://${HOST}`, body: { path: null } }))
+    expect(effectiveTenantTemplate(config)).toBe('')
+    expect(readFileSync(config.auditFile, 'utf8')).toMatch(/settings\.template/u)
+  })
+
+  it('sets a lane\u2019s recipients with workspace folder names, refuses unknown people, and reverts', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const refused = await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/luopan/main', {
+      origin: `http://${HOST}`, body: { recipients: [{ user: 'ghost', workspaceName: '罗盘报告' }] },
+    }))
+    expect(refused.status).toBe(400)
+    const badName = await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/luopan/main', {
+      origin: `http://${HOST}`, body: { recipients: [{ user: 'ann', workspaceName: '../x' }] },
+    }))
+    expect(badName.status).toBe(400)
+    const saved = await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/luopan/main', {
+      origin: `http://${HOST}`, body: { recipients: [{ user: 'ann', workspaceName: '罗盘报告' }, { user: 'bob', workspaceName: '' }] },
+    }))
+    expect(saved.status).toBe(200)
+    expect(effectiveLuopan(config)?.lanes.main?.recipients).toEqual([
+      { user: 'ann', workspace: join(config.tenantRoot, 'ann', 'workspaces', '罗盘报告') },
+      { user: 'bob', workspace: '' },
+    ])
+    const shown = (await call(config, 'ann', request('GET', '/__gw/admin/api/settings'))).json() as { luopan: { lanes: { source: string; recipients: { workspaceName: string }[] }[] } }
+    expect(shown.luopan.lanes[0]?.source).toBe('console')
+    expect(shown.luopan.lanes[0]?.recipients.map(recipient => recipient.workspaceName)).toEqual(['罗盘报告', ''])
+    await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/luopan/main', { origin: `http://${HOST}`, body: { recipients: null } }))
+    expect(effectiveLuopan(config)?.lanes.main?.recipients).toEqual([{ user: 'bob', workspace: '' }])
+    expect(readFileSync(config.auditFile, 'utf8')).toMatch(/settings\.luopan/u)
+  })
+
+  it('refuses an unknown lane, and hides everything from a non-admin', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const unknown = await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/luopan/nope', {
+      origin: `http://${HOST}`, body: { recipients: [] },
+    }))
+    expect(unknown.status).toBe(400)
+    expect((await call(config, 'bob', request('GET', '/__gw/admin/api/settings'))).status).toBe(404)
+  })
+})
+
+describe('restarting a tenant', () => {
+  it('stops the backend and records why', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const stopped: string[] = []
+    const res = await call(config, 'ann', request('POST', '/__gw/admin/api/restart/bob', {
+      origin: `http://${HOST}`,
+    }), supervisor(config, [], stopped))
+    expect(res.status).toBe(200)
+    expect(stopped).toEqual(['bob'])
+    expect(readFileSync(config.auditFile, 'utf8')).toMatch(/tenant\.restart/u)
+  })
+
+  it('stops several backends in one request, each audited', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const stopped: string[] = []
+    const res = await call(config, 'ann', request('POST', '/__gw/admin/api/restart', {
+      origin: `http://${HOST}`,
+      body: { names: ['bob', 'ann', 'bob'] },
+    }), supervisor(config, [], stopped))
+    expect(res.status).toBe(200)
+    expect(stopped).toEqual(['bob', 'ann'])
+    expect(readFileSync(config.auditFile, 'utf8').match(/tenant\.restart/gu)).toHaveLength(2)
+  })
+
+  it('refuses a batch without names', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'ann', request('POST', '/__gw/admin/api/restart', {
+      origin: `http://${HOST}`,
+      body: { names: [] },
+    }))
+    expect(res.status).toBe(400)
+  })
+})
+
+describe('switching role features through the API', () => {
+  function withFeatures(): GatewayConfig {
+    const config = deployment(ADMIN_AND_MEMBER)
+    writeFileSync(config.featureCatalogFile, 'features:\n  - id: image2\n    kind: chip\n    name: Image2\n    rows: [ui-image2]\n')
+    return config
+  }
+
+  it('writes the switch and reports it back in the roles payload', async () => {
+    const config = withFeatures()
+    const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/roles/member/features', {
+      origin: `http://${HOST}`,
+      body: { features: { image2: false } },
+    }))
+    expect(res.status).toBe(200)
+    expect(res.json().affected).toEqual(['bob'])
+    const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()
+    expect((payload.features as { id: string }[]).map(feature => feature.id)).toEqual(['image2'])
+    const roles = payload.roles as { name: string; featureStates: Record<string, { enabled: boolean }> }[]
+    expect(roles.find(role => role.name === 'member')?.featureStates.image2?.enabled).toBe(false)
+    expect(roles.find(role => role.name === 'admin')?.featureStates.image2?.enabled).toBe(true)
+    expect(readFileSync(config.auditFile, 'utf8')).toMatch(/role\.features/u)
+  })
+
+  it('refuses a body that is not a boolean map', async () => {
+    const config = withFeatures()
+    const res = await call(config, 'ann', request('PUT', '/__gw/admin/api/roles/member/features', {
+      origin: `http://${HOST}`,
+      body: { features: { image2: 'off' } },
+    }))
+    expect(res.status).toBe(400)
+  })
+
+  it('is invisible to a member', async () => {
+    const config = withFeatures()
+    const res = await call(config, 'bob', request('PUT', '/__gw/admin/api/roles/member/features', {
+      origin: `http://${HOST}`,
+      body: { features: { image2: true } },
+    }))
+    expect(res.status).toBe(404)
+  })
+})
+
+describe('an unserved admin subpath', () => {
+  it('is a 404 like any other', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    expect((await call(config, 'ann', request('GET', '/__gw/admin/api/nope'))).status).toBe(404)
+  })
+})

@@ -1,0 +1,124 @@
+# Tenant hardening overlay, shared by every gateway-launched `dsh web` backend.
+#
+# One file serves all tenants: gateway/src/supervisor.ts supplies the three
+# DSH_TENANT_*_ROOT values in each child's spawn environment. Reading
+# process.env from a `!!js` scalar is the established idiom (see
+# packages/bundle/base/cordis.patch.yml).
+#
+# Apply AFTER examples/web-cordis/product-pipeline.cordis.yml so these rows win.
+
+# The gateway owns Workspace creation and adoption. A loopback tenant backend
+# must not let directory-picker-auto infer that an OS chooser can represent the
+# browser user's filesystem intent.
+- id: directory-picker
+  disabled: true
+
+- insert:
+    - id: managed-workspaces
+      name: '@deepseek-ai/dsh-managed-workspaces-local'
+      config:
+        workspacesRoot: !!js process.env.DSH_TENANT_WORKSPACES_ROOT
+        scratchRoot: !!js process.env.DSH_TENANT_SCRATCH_ROOT
+        retiredRoot: !!js process.env.DSH_TENANT_RETIRED_ROOT
+
+    - id: ui-workspace-managed
+      name: '@deepseek-ai/dsh-client-ui-workspace-managed'
+
+    # Sidebar Settings-seat account launcher (avatar + name / 管理台 / 退出登录), fed by
+    # the gateway's /__gw/whoami. Replaces the old floating buttons the proxy injected.
+    - id: ui-gateway-account
+      name: '@deepseek-ai/dsh-client-ui-gateway-account'
+
+    # 罗盘报告投递：接收 gateway 转来的采集端批次，折叠进本租户的每日报告
+    # 任务（无模型执行）。token 文件默认 gateway/.luopan-internal-token
+    # （按后端 cwd=仓库根解析，与 gateway 的 luopan.tokenFile 同源）；
+    # 缺该文件时端点返回 404，等同于不存在。
+    - id: luopan-report
+      name: '@deepseek-ai/dsh-experimental-luopan-report'
+      config:
+        tokenFile: !!js process.env.DSH_LUOPAN_TOKEN_FILE || 'gateway/.luopan-internal-token'
+        dbPath: !!js process.env.LUOPAN_DB_PATH || 'D:/hyk_sort/apps/luopan/data/compass.db'
+
+    - id: ui-luopan-report
+      name: '@deepseek-ai/dsh-experimental-ui-luopan-report'
+
+    # Option-level entitlements. The TIGHT set lives here rather than in each
+    # role file on purpose: a role overlay added later that forgets to mention
+    # entitlements inherits this narrowing instead of silently inheriting every
+    # paid option. `admin` widens it explicitly.
+    #
+    # The service is composed ONLY for gateway tenants. Every other profile
+    # leaves it unmounted, which is what makes "no entitlement policy" mean
+    # "unrestricted" for headless, CLI, SDK, and the ordinary web app — no
+    # composition of theirs changes, and no usage domain is opened.
+    - id: entitlement-policy
+      name: '@deepseek-ai/dsh-entitlement-policy'
+      config:
+        # No default exists for this: "per day" is not a determinate span until
+        # the deployment names the zone whose midnight ends it.
+        resetTimezone: Asia/Shanghai
+        allow:
+          image2.model: ['gpt-image-2.5']
+          # Empty permits no high-definition route at all; a tenant that may
+          # run HD gets the sizes listed by its own role overlay.
+          image2.hdSize: []
+          image2.variants: [1, 2]
+        dailyLimits:
+          image2.model:
+            gpt-image-2.5: 100
+          # The model-driven tool takes no model argument, so it is metered
+          # rather than narrowed: without this row the agent loop would spend
+          # the same vendor budget through a channel no limit counts.
+          generateImage.images:
+            default: 50
+
+# Point the workspace-write fallback root at the tenant's active Workspace
+# tree instead of process.cwd(), which for a gateway-launched backend is the
+# repository itself.
+# Caveat: an ordinary agent call resolves its root from the SESSION cwd, so this
+# only governs agentless calls and sessions without a cwd. Keeping every tenant
+# Workspace under its managed root is what makes the normal product path
+# tenant-specific; the managed provider separately owns scratch directories.
+#
+# `maxEscalation` closes the one-shot escalation route that bypasses the
+# permission presets below: without it a tenant agent could ask for
+# danger-full-access and a browser user could grant it, running the command
+# outside the sandbox entirely. The admin role overlay raises this back.
+- id: sandbox-policy
+  name: '@deepseek-ai/dsh-sandbox-policy'
+  config:
+    mode: workspace-write
+    workspaceRoot: !!js process.env.DSH_TENANT_ROOT ?? process.cwd()
+    maxEscalation: workspace-write
+
+# `presets` is a schemastery dict with a default, so configuring it REPLACES the
+# whole table rather than merging. Omitting danger-full-access therefore removes
+# it from the UI's permission selector for every tenant session.
+- id: permission
+  name: '@deepseek-ai/dsh-permission-presets'
+  config:
+    defaultPreset: workspace-write
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+
+# Keep the HTTP carrier large enough for the default 500 MiB image batch after
+# base64 expansion. Restate trustedHosts: a patch replaces the whole config.
+- id: connection
+  name: '@deepseek-ai/dsh-client-connection'
+  inject: [webRuntime]
+  config:
+    trustedHosts: !!js ctx.webRuntime.trustedHosts
+    maxRequestBodyBytes: 805306368
+
+# Model queries use the same recipient scopes as report delivery.
+- id: tool-luopan
+  name: '@deepseek-ai/dsh-experimental-tool-luopan'
+  config:
+    dbPath: !!js process.env.LUOPAN_DB_PATH || 'D:/hyk_sort/apps/luopan/data/compass.db'
+    allowedScopePrefixes: !!js JSON.parse(process.env.DSH_LUOPAN_SCOPE_PREFIXES || '[]')
+    defaultScopePrefix: !!js JSON.parse(process.env.DSH_LUOPAN_SCOPE_PREFIXES || '[]')[0] || 'video'

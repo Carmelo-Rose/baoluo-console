@@ -1,0 +1,105 @@
+# Explicit opt-in product-pipeline Web overlay. The release web-app bundle remains
+# independent of experimental packages; this file adds them only through --patch.
+#
+# Web disables host `tool-jobs` so presets opt in. `product_set` starts background
+# work through `ctx.jobs` and needs a controller for the owning agent — re-enable
+# the host row here so every session on this overlay can start product-set jobs.
+#
+# Model-facing media tools are not on the shared web-app host plane. This
+# overlay inserts the reverse-prompt tools (with product-tuned endpoints) and
+# generate_image; apply media-tools.cordis.yml as well when the model also
+# needs generate_video.
+- id: tool-jobs
+  name: '@deepseek-ai/dsh-tool-jobs'
+  disabled: false
+
+- insert:
+    - id: tool-generate-image
+      name: '@deepseek-ai/dsh-tool-generate-image'
+
+    # Reverse-prompting wants the strongest reasoning model and tolerates its
+    # latency. Angle classification is a six-way label under a per-frame budget,
+    # so it reads its own variable below; the two must not share one override.
+    - id: tool-image-to-prompt
+      name: '@deepseek-ai/dsh-tool-image-to-prompt'
+      config:
+        apiKeyEnv: ARK_API_KEY
+        baseUrl: !!js process.env.PRODUCT_ANGLE_VISION_BASE_URL || 'https://ark.cn-beijing.volces.com/api/plan/v3'
+        model: !!js process.env.PRODUCT_PROMPT_VISION_MODEL || 'doubao-seed-evolving'
+
+    # 视频反推复用 agent-plan 端点与 ARK_API_KEY；模型用 agent-plan 套餐内的
+    # doubao-seed-2.0-lite（全模态视频理解）。套餐只开放 text/image 输入，
+    # video_url 是否放行以实测为准；若要换 mini 改下面 model 即可。
+    - id: tool-video-to-prompt
+      name: '@deepseek-ai/dsh-tool-video-to-prompt'
+      config:
+        apiKeyEnv: ARK_API_KEY
+        baseUrl: !!js process.env.PRODUCT_ANGLE_VISION_BASE_URL || 'https://ark.cn-beijing.volces.com/api/plan/v3'
+        model: doubao-seed-2.0-lite
+
+    - id: product-pipeline
+      name: '@deepseek-ai/dsh-product-pipeline'
+      config:
+        sourceRoot: !!js process.env.PRODUCT_SOURCE_ROOT
+        browseFolders:
+          - IT-GZO-品牌/【IT-挂件】
+          - IT-GZO-品牌/【IT-帽子】
+          - IT-GZO-品牌/【IT-袜子】
+          - IT-GZO-品牌/【IT-围巾、手套】
+          - 马克华菲-品牌/【原片-待制作】
+          - 名创优品-待审/【原图】
+          - 皮尔卡丹-品牌/【原片-待制作】
+          - 型麦-得物-品牌/【详情页】-待审
+          - 型麦-得物-品牌/【原图】-待制作
+        detailRoot: !!js process.env.PRODUCT_DETAIL_ROOT
+        outputFolderLayout: flat
+        comfyUrl: !!js process.env.COMFYUI_URL
+        gatewayUrl: !!js process.env.TOOLBOX_GATEWAY_URL
+        gatewayTokenEnv: TOOLBOX_TOKEN
+        paidSlotsEnabled: !!js process.env.PRODUCT_PAID_SLOTS_ENABLED !== 'false'
+        testMode: !!js process.env.PRODUCT_PIPELINE_TEST_MODE === 'true'
+        angleVisionEnabled: !!js process.env.PRODUCT_ANGLE_VISION_ENABLED !== 'false'
+        angleVisionBaseUrl: !!js process.env.PRODUCT_ANGLE_VISION_BASE_URL || 'https://ark.cn-beijing.volces.com/api/plan/v3'
+        angleVisionModel: !!js process.env.PRODUCT_ANGLE_VISION_MODEL || 'doubao-seed-2.0-lite'
+        angleVisionApiKeyEnv: ARK_API_KEY
+        angleVisionTimeoutMs: !!js Number(process.env.PRODUCT_ANGLE_VISION_TIMEOUT_MS || 90000)
+        angleReferenceRoot: !!js process.env.PRODUCT_ANGLE_REFERENCE_ROOT
+        anglePrototypeEnabled: !!js process.env.PRODUCT_ANGLE_PROTOTYPE_ENABLED !== 'false'
+        anglePrototypeMinMargin: !!js Number(process.env.PRODUCT_ANGLE_PROTOTYPE_MIN_MARGIN || 0.02)
+        anglePrototypeMinSimilarity: !!js Number(process.env.PRODUCT_ANGLE_PROTOTYPE_MIN_SIMILARITY || 0.75)
+    - id: tool-product-pipeline
+      name: '@deepseek-ai/dsh-tool-product-pipeline'
+    - id: ui-product-pipeline
+      name: '@deepseek-ai/dsh-ui-product-pipeline'
+    - id: ui-dewu-sourcing
+      name: '@deepseek-ai/dsh-experimental-ui-dewu-sourcing'
+    - id: tool-dewu-bridge
+      name: '@deepseek-ai/dsh-experimental-tool-dewu-bridge'
+      config:
+        # bridge.py 与手机同机部署；搬目录只改这一个环境变量。
+        bridgeRoot: !!js process.env.DEWU_BRIDGE_ROOT || 'D:\\hyk_sort\\workspace\\dewu-bridge'
+    # 批量筛款：1688 目录 → 逐个得物搜款 → 视觉判同款 → 报告落盘。
+    # catalog.mjs 附着服务机上人工登录的 Chrome，得物侧复用上面同一份 bridge.py。
+    # 多机并行：DEWU_SERIALS=serial1,serial2（adb devices 第一列）。留空则只用第一台在线手机。
+    - id: tool-dewu-sourcing
+      name: '@deepseek-ai/dsh-experimental-tool-dewu-sourcing'
+      config:
+        aliBridgeRoot: !!js process.env.ALI_BRIDGE_ROOT || 'D:\\hyk_sort\\workspace\\ali-bridge'
+        cdpEndpoint: !!js process.env.ALI_BRIDGE_CDP || 'http://127.0.0.1:9222'
+        # Host 跑在 session 0（没桌面），直接拉起的 Chrome 看不见、没法登录。
+        # 改走服务机上 /RU AILAB /IT 的交互式计划任务，Chrome 落到桌面。
+        chromeStartTask: !!js process.env.ALI_BRIDGE_CHROME_TASK ?? 'DSH Chrome 1688 CDP'
+        judgeApiKeyEnv: ARK_API_KEY
+        judgeBaseUrl: !!js process.env.DEWU_JUDGE_BASE_URL || 'https://ark.cn-beijing.volces.com/api/plan/v3'
+        judgeModel: !!js process.env.DEWU_JUDGE_MODEL || 'doubao-seed-evolving'
+        judgeTimeoutMs: !!js Number(process.env.DEWU_JUDGE_TIMEOUT_MS || 90000)
+        devices: !!js (process.env.DEWU_SERIALS || '').split(',').map(s => s.trim()).filter(Boolean)
+        dewu:
+          bridgeRoot: !!js process.env.DEWU_BRIDGE_ROOT || 'D:\\hyk_sort\\workspace\\dewu-bridge'
+    # 罗盘榜单看板：只读采集器的 compass.db，不碰采集、不写库。
+    - id: tool-luopan
+      name: '@deepseek-ai/dsh-experimental-tool-luopan'
+      config:
+        dbPath: !!js process.env.LUOPAN_DB_PATH || 'D:\\workspace\\claude\\code\\luopan\\data\\compass.db'
+    - id: ui-tool-luopan
+      name: '@deepseek-ai/dsh-experimental-ui-tool-luopan'

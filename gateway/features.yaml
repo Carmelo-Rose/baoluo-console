@@ -1,0 +1,90 @@
+# Business features the admin console can switch on or off per role.
+#
+# A feature is a set of Loader row ids that ship together. Switching it off for
+# a role makes the console's generated overlay (admin.overlayDir) write
+# `- id: <row>` + `disabled: true` for every row listed here, so the composer
+# chip disappears AND the host tool is never registered — the agent cannot call
+# it from chat either. `disabled` is the only key those rows set: every other
+# key (name, config) stays whatever the lower layers composed.
+#
+# Every row must exist in the tenant composition (packages/bundle/base,
+# packages/bundle/web-app, and harness.patches); the gateway refuses to start
+# otherwise, because a row the Loader cannot find is skipped with a warning and
+# the feature would silently stay on.
+#
+# Keep shared kernels OUT of these lists: `image-generation` backs both Image2
+# and product-pipeline, and `media-upload` backs video reverse prompting, so
+# disabling either as part of one feature would break another.
+#
+# kind: chip = a composer-row entry (conversation.input.left); tool = a
+# model-facing tool with only a result card; service = background delivery and its presentation.
+
+features:
+  - id: image2
+    kind: chip
+    name: Image2 出图
+    description: 对话框里的出图模式，以及 agent 可调用的 generate_image 工具。
+    rows: [ui-image2, image2-mode, tool-generate-image]
+
+  - id: image-to-prompt
+    kind: chip
+    name: 图片反推
+    description: 把一张图反推成文生图提示词（image_to_prompt，火山方舟）。
+    rows: [ui-image-to-prompt, tool-image-to-prompt]
+
+  - id: video-to-prompt
+    kind: chip
+    name: 视频反推
+    description: 把视频或抖音分享链接拆成分镜和视频生成提示词（video_to_prompt，DashScope）。
+    rows: [ui-video-to-prompt, tool-video-to-prompt]
+
+  - id: product-pipeline
+    kind: chip
+    name: 商品套图
+    description: 抠图、白底主图/SKU 图、付费详情页槽位和排版（product_set 后台任务）。
+    rows: [ui-product-pipeline, tool-product-pipeline, product-pipeline]
+
+  - id: dewu-sourcing
+    kind: chip
+    name: 得物筛款
+    description: 1688 目录逐款去得物搜同款并视觉判重，报告落盘（驱动服务机上的手机）。
+    rows: [ui-dewu-sourcing, tool-dewu-sourcing]
+
+  - id: generate-video
+    kind: tool
+    name: 视频生成
+    description: agent 可调用的 generate_video 工具（MiniMax H3，按次计费），没有 chip，只有结果卡片。
+    rows: [ui-generate-video, tool-generate-video]
+
+  - id: luopan
+    kind: tool
+    name: 罗盘榜单
+    description: 查询采集器保存的榜单并展示结果卡片。
+    rows: [tool-luopan, ui-tool-luopan]
+
+  - id: luopan-report
+    kind: service
+    name: 罗盘报告推送
+    description: 将采集报告送入指定成员的工作区，并在会话中展示。
+    rows: [luopan-report, ui-luopan-report]
+
+# Deployment rows that provide shared infrastructure rather than a business permission.
+unmanagedRows:
+  - id: tool-jobs
+    reason: Shared background-job controller used by product generation.
+  - id: tool-dewu-bridge
+    reason: Device transport shared by the Dewu sourcing feature.
+  - id: managed-workspaces
+    reason: Tenant workspace storage and directory isolation.
+  - id: ui-workspace-managed
+    reason: Required tenant workspace navigation.
+  - id: ui-gateway-account
+    reason: Tenant login account and logout controls.
+  - id: entitlement-policy
+    reason: Shared permission and daily-usage enforcement.
+  - id: sandbox-policy
+    reason: Shared tenant process confinement policy.
+  - id: permission
+    reason: Shared permission prompts and escalation limits.
+  - id: connection
+    reason: Shared browser connection to the tenant backend.
