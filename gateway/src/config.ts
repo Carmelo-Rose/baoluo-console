@@ -127,6 +127,13 @@ export interface GatewayConfig {
   /** Absolute path of the per-role business feature catalog (admin-features.ts). */
   featureCatalogFile: string
   /**
+   * Absolute path of the sealed management release descriptor.
+   * A normal gateway process leaves this unset; {@link verifyManagementRelease}
+   * requires it when checking an exported runtime. Not read from
+   * gateway.config.yaml, so serving a gateway needs no new setting.
+   */
+  managementReleaseFile?: string
+  /**
    * Luopan report delivery settings. Optional: a deployment without a
    * `luopan:` section serves no `/__gw/internal/luopan-deliveries` route at
    * all, which is the right default for a gateway that has no collector.

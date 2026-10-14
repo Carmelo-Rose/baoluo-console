@@ -303,6 +303,17 @@ export class Supervisor {
   }
 
   /**
+   * Whether this account's backend is already running and ready to proxy.
+   * Does not start a backend, and cannot see another account's process.
+   * @param user - login name.
+   * @returns true when a live child has finished its handshake.
+   */
+  isReady(user: string): boolean {
+    const existing = this.backends.get(user)
+    return existing?.ready === true && existing.child !== undefined
+  }
+
+  /**
    * Return this tenant's backend, starting it when needed. Concurrent callers
    * for the same tenant share one start.
    * @param user - login name.

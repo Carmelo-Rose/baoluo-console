@@ -10,7 +10,7 @@
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { loadCordisYaml } from '../src/cordis-yaml.ts'
 import {
@@ -18,7 +18,7 @@ import {
   writeRoleEntitlements, writeRoleFeatures,
 } from '../src/admin-entitlements.ts'
 import { assertFeaturesComposed, featureRowPatches, loadFeatureCatalog, toFeatureMap } from '../src/admin-features.ts'
-import { loadGatewayConfig, type GatewayConfig } from '../src/config.ts'
+import { REPO_ROOT, loadGatewayConfig, type GatewayConfig } from '../src/config.ts'
 import { launchSignature, resolveRolePatches } from '../src/supervisor.ts'
 
 const roots: string[] = []
@@ -155,7 +155,8 @@ describe('checking the catalog against the tenant composition', () => {
   })
 
   it('holds for the catalog and composition this repository ships', () => {
-    const shipped = loadGatewayConfig()
+    // The real gateway.config.yaml stays out of the repository.
+    const shipped = loadGatewayConfig(resolve(REPO_ROOT, 'gateway.config.example.yaml'))
     shipped.baseCompositionFiles = ['tests/fixtures/base.cordis.patch.yml', 'tests/fixtures/web.cordis.patch.yml']
     const catalog = loadFeatureCatalog(shipped)
     expect(catalog.features.length).toBeGreaterThan(0)
