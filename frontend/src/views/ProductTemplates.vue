@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import PageHead from '../components/PageHead.vue';
-import { api } from '../api';
-import type { ProductTemplateUsageReport } from '../types';
+import { api, ApiError, send } from '../api';
+import type { ProductTemplateUsage, ProductTemplateUsageReport } from '../types';
 
 const report = ref<ProductTemplateUsageReport | null>(null);
 const loading = ref(false);
@@ -10,7 +10,12 @@ const error = ref('');
 const keyword = ref('');
 const tenant = ref('');
 const useStatus = ref('all');
+const release = ref('all');
 const selectedId = ref<string | null>(null);
+const creatorOpen = ref(false);
+const creatorTarget = ref<ProductTemplateUsage | null>(null);
+const creatorDraft = ref('');
+const creatorError = ref('');
 let pending: AbortController | undefined;
 
 async function refresh() {
@@ -37,7 +42,7 @@ async function refresh() {
 onMounted(refresh);
 onBeforeUnmount(() => pending?.abort());
 
-const scoped = computed(() => (report.value?.templates || []).map(row => {
+const scoped = computed(() => (report.value?.templates || []).filter(row => release.value === 'all' || row.release === release.value).map(row => {
   if (!tenant.value) return row;
   const usage = row.tenants.find(item => item.user === tenant.value);
   return { ...row, useCount: usage?.useCount || 0, tenantCount: usage ? 1 : 0,
@@ -59,6 +64,27 @@ const issues = computed(() => (report.value?.tenants || []).filter(item => (!ten
 const unrecorded = computed(() => (report.value?.tenants || []).filter(item =>
   (!tenant.value || item.user === tenant.value) && !item.recorded && !item.error).length);
 const time = (value: number | null) => value === null ? '—' : new Date(value).toLocaleString('zh-CN', { hour12: false });
+const releaseLabel = (value: ProductTemplateUsage['release']) => value === 'stable' ? '正式' : value === 'beta' ? 'Beta 实验' : '—';
+
+function editCreator(row: ProductTemplateUsage) {
+  creatorTarget.value = row;
+  creatorDraft.value = row.creator || '';
+  creatorError.value = '';
+  creatorOpen.value = true;
+}
+async function saveCreator(): Promise<boolean> {
+  if (!creatorTarget.value) return false;
+  try {
+    await send('PUT', '/api/baoluo/product-template-usage/' + encodeURIComponent(creatorTarget.value.workflowId) + '/creator',
+      { creator: creatorDraft.value.trim() });
+    await refresh();
+    return true;
+  } catch (cause) {
+    creatorError.value = cause instanceof Error ? cause.message : '创建者保存失败';
+    if (cause instanceof ApiError && cause.status === 409) await refresh();
+    return false;
+  }
+}
 </script>
 
 <template>
@@ -75,6 +101,7 @@ const time = (value: number | null) => value === null ? '—' : new Date(value).
       实际启动详情图生成计 1 次，生成失败也计入；预览、仅主图/SKU、自动重试不计数。历史使用量未回填，零次使用不能单独作为下线依据。
     </a-alert>
     <a-alert v-if="report.catalogError" type="warning" class="section-alert" title="模板目录暂时不可用">{{ report.catalogError }}</a-alert>
+    <a-alert v-if="report.metadataError" type="warning" class="section-alert" title="模板创建者信息暂时不可用">{{ report.metadataError }}</a-alert>
     <a-alert v-if="issues.length" type="warning" class="section-alert" :title="issues.length + ' 个租户的统计读取失败'">
       {{ issues.map(item => (item.displayName || item.user) + '：' + item.error).join('；') }}。当前合计未包含这些租户。
     </a-alert>
@@ -94,14 +121,24 @@ const time = (value: number | null) => value === null ? '—' : new Date(value).
         <a-select v-model="useStatus" class="filter-input" aria-label="筛选使用状态">
           <a-option value="all">全部使用状态</a-option><a-option value="used">使用过</a-option><a-option value="unused">零次使用</a-option>
         </a-select>
+        <a-select v-model="release" class="filter-input" aria-label="筛选模板版本">
+          <a-option value="all">全部模板版本</a-option><a-option value="stable">正式</a-option><a-option value="beta">Beta 实验</a-option>
+        </a-select>
         <span class="toolbar-count">{{ filtered.length }} 个模板</span>
       </div>
-      <a-table :data="filtered" row-key="workflowId" :loading="loading" :bordered="false" :pagination="{pageSize:20}" :scroll="{x:1000}">
+      <a-table :data="filtered" row-key="workflowId" :loading="loading" :bordered="false" :pagination="{pageSize:20}" :scroll="{x:1300}">
         <template #columns>
           <a-table-column title="模板" :width="260"><template #cell="{record}">
             <div class="table-name">{{ record.name }}</div><div class="secondary small">{{ record.workflowId }}</div>
           </template></a-table-column>
           <a-table-column title="品牌 / 品类" :width="160"><template #cell="{record}">{{ [record.brand,record.category].filter(Boolean).join(' / ') || '—' }}</template></a-table-column>
+          <a-table-column title="版本" :width="110"><template #cell="{record}">
+            <a-tag v-if="record.release" :color="record.release === 'stable' ? 'green' : 'orange'">{{ releaseLabel(record.release) }}</a-tag><span v-else>—</span>
+          </template></a-table-column>
+          <a-table-column title="模板创建者" :width="170"><template #cell="{record}">
+            <div>{{ record.creator || '—' }}</div>
+            <a-button type="text" size="small" :disabled="!!report.metadataError" @click="editCreator(record)">{{ record.creator ? '修改创建者' : '填写创建者' }}</a-button>
+          </template></a-table-column>
           <a-table-column title="使用次数" data-index="useCount" :width="110" :sortable="{sortDirections:['descend','ascend']}" />
           <a-table-column title="使用租户" data-index="tenantCount" :width="110" :sortable="{sortDirections:['descend','ascend']}" />
           <a-table-column title="最近使用" :width="190"><template #cell="{record}">{{ time(record.lastUsedAt) }}</template></a-table-column>
@@ -119,6 +156,8 @@ const time = (value: number | null) => value === null ? '—' : new Date(value).
     <template v-if="selected">
       <h3>{{ selected.name }}</h3><p class="secondary small">{{ selected.workflowId }}</p>
       <a-descriptions :column="1" :data="[
+        {label:'版本',value:releaseLabel(selected.release)},
+        {label:'模板创建者',value:selected.creator || '—'},
         {label:'累计使用',value:String(selected.useCount) + ' 次'},
         {label:'首次使用',value:time(selected.firstUsedAt)},
         {label:'最近使用',value:time(selected.lastUsedAt)},
@@ -133,4 +172,15 @@ const time = (value: number | null) => value === null ? '—' : new Date(value).
       </a-table>
     </template>
   </a-drawer>
+  <a-modal v-model:visible="creatorOpen" title="编辑模板创建者" :on-before-ok="saveCreator" ok-text="保存">
+    <template v-if="creatorTarget">
+      <p>{{ creatorTarget.name }} · {{ creatorTarget.workflowId }}</p>
+      <a-alert v-if="creatorError" type="error" :title="creatorError" class="section-alert" />
+      <a-form :model="{ creatorDraft }" layout="vertical">
+        <a-form-item label="模板创建者" help="自由填写姓名，不需要绑定账号；留空可清除。">
+          <a-input v-model="creatorDraft" :max-length="100" allow-clear :input-attrs="{ 'aria-label': '模板创建者姓名' }" />
+        </a-form-item>
+      </a-form>
+    </template>
+  </a-modal>
 </template>

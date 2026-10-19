@@ -10,10 +10,12 @@ const data: ProductTemplateUsageReport = {
   generatedAt: 1700000000000,
   templates: [
     { workflowId: 'cap-v2', name: '棒球帽模板', brand: '品牌甲', category: '棒球帽', available: true,
+      release: 'stable', creator: '小王',
       useCount: 9, tenantCount: 2, firstUsedAt: 1000, lastUsedAt: 4000,
       tenants: [{ user: 'alice', displayName: '小张', useCount: 5, firstUsedAt: 1000, lastUsedAt: 3000 },
         { user: 'bob', displayName: '小李', useCount: 4, firstUsedAt: 3000, lastUsedAt: 4000 }] },
     { workflowId: 'future-v1', name: '未来模板', brand: '品牌甲', category: '围巾', available: true,
+      release: 'beta', creator: '',
       useCount: 0, tenantCount: 0, firstUsedAt: null, lastUsedAt: null, tenants: [] },
   ],
   tenants: [{ user: 'alice', displayName: '小张', recorded: true }, { user: 'bob', displayName: '小李', recorded: true },
@@ -74,6 +76,30 @@ it('shows incomplete data and permits retry after a gateway failure', async () =
   expect(wrapper.text()).toContain('模板目录不可用');
   expect(wrapper.text()).toContain('1 个租户的统计读取失败');
   expect(wrapper.text()).toContain('当前合计未包含这些租户');
+});
+
+it('filters by template release and saves a trimmed creator with the current revision', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(data), { headers: { etag: '"r1"' } }));
+  const wrapper = await render();
+  expect(wrapper.text()).toContain('小王');
+  expect(wrapper.text()).toContain('Beta 实验');
+  const selects = wrapper.findAllComponents({ name: 'Select' });
+  await selects[2]!.vm.$emit('update:modelValue', 'stable');
+  await flushPromises();
+  expect(wrapper.text()).toContain('棒球帽模板');
+  expect(wrapper.text()).not.toContain('未来模板');
+  await wrapper.findAll('button').find(button => button.text() === '修改创建者')!.trigger('click');
+  await flushPromises();
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="模板创建者姓名"]')!;
+  input.value = '  小李 ';
+  input.dispatchEvent(new Event('input'));
+  await flushPromises();
+  [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === '保存')!.click();
+  await flushPromises();
+  const put = fetcher.mock.calls.find(([, init]) => init?.method === 'PUT')!;
+  expect(put[0]).toBe('/api/baoluo/product-template-usage/cap-v2/creator');
+  expect(JSON.parse(String(put[1]!.body))).toEqual({ creator: '小李' });
+  expect(new Headers(put[1]!.headers).get('if-match')).toBe('"r1"');
 });
 
 it('cancels outstanding reads when leaving the page', async () => {

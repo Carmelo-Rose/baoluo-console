@@ -31,12 +31,14 @@ export interface Admin { username: string; enabled: boolean }
 export interface TemplateTenantUsage {
   user: string; displayName: string; useCount: number; firstUsedAt: number; lastUsedAt: number;
 }
+export type TemplateRelease = 'stable' | 'beta';
 export interface ProductTemplateUsage {
   workflowId: string; name: string; brand: string; category: string; available: boolean | null;
+  release: TemplateRelease | null; creator: string;
   useCount: number; tenantCount: number; firstUsedAt: number | null; lastUsedAt: number | null; tenants: TemplateTenantUsage[];
 }
 export interface ProductTemplateUsageReport {
-  generatedAt: number; catalogError?: string; templates: ProductTemplateUsage[];
+  generatedAt: number; catalogError?: string; metadataError?: string; templates: ProductTemplateUsage[];
   tenants: { user: string; displayName: string; recorded: boolean; error?: string }[];
 }
 export type FeedbackStatus = 'new' | 'confirmed' | 'planned' | 'resolved' | 'ignored';
