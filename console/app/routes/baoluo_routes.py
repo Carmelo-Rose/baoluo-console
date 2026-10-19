@@ -33,7 +33,7 @@ async def bridge(path: str, request: Request, actor: str = Depends(auth.require_
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.path != "/internal/admin/v1":
         raise HTTPException(503, "Gateway 管理接口配置错误")
     if any(part in (".", "..", "") for part in path.split("/")) or path.split("/")[0] not in {
-        "roles", "users", "settings", "status", "audit", "logs", "restart", "login-links", "product-template-usage", "feedback"}:
+        "roles", "users", "settings", "status", "audit", "logs", "restart", "login-links", "product-template-usage", "feedback", "product-template-names"}:
         raise HTTPException(404, "未知管理操作")
     chunks = []
     size = 0

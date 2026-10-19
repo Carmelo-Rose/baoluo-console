@@ -62,3 +62,9 @@ export interface FeedbackReport {
   tenants: { user: string; displayName: string; recorded: boolean; entries: number; invalidLines: number; error?: string }[];
   tags: string[]; models: string[];
 }
+
+export interface TemplateNameRow { workflowId: string; original: string; name: string | null }
+export interface ShelfNameRow {
+  key: string; brandId: string; categoryId: string; original: string; name: string | null; templates: TemplateNameRow[];
+}
+export interface ProductTemplateNamesReport { catalogError?: string; shelves: ShelfNameRow[] }
