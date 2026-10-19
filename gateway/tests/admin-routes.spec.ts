@@ -83,6 +83,7 @@ function deployment(users: string): GatewayConfig {
     auditFile: join(root, 'audit.jsonl'),
     loginLinksFile: join(root, 'login-links.json'),
     consoleSettingsFile: join(root, 'console-settings.yaml'),
+    publishedDir: join(root, 'published'),
     tenantTemplate: '',
     luopan: {
       tokenFile: join(root, 'token'),

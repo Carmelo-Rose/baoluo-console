@@ -47,6 +47,10 @@ export type AuditAction =
   | 'tenant.restart'
   /** A feedback entry's triage status, tags, or remark changed in the console. */
   | 'feedback.triage'
+  /** A product template's display name was set or restored. */
+  | 'content.template-name'
+  /** A product template shelf's heading was set or restored. */
+  | 'content.shelf-name'
 
 /** One recorded change. */
 export interface AuditEntry {

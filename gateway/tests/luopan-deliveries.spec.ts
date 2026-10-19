@@ -45,6 +45,7 @@ function deployment(options: { lanes?: GatewayConfig['luopan'] extends infer T ?
   return {
     usersFile,
     consoleSettingsFile: join(root, 'console-settings.yaml'),
+    publishedDir: join(root, 'published'),
     tenantRoot: join(root, 'tenants'),
     tempRoot: '',
     luopan: options.noTokenFile === true

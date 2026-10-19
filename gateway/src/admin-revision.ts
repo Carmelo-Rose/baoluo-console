@@ -13,6 +13,9 @@ export function adminRevision(config: GatewayConfig): string {
   if (config.consoleOverlayDir !== '' && existsSync(config.consoleOverlayDir)) {
     files.push(...readdirSync(config.consoleOverlayDir).sort().map(file => join(config.consoleOverlayDir, file)))
   }
+  if (existsSync(config.publishedDir)) {
+    files.push(...readdirSync(config.publishedDir).filter(file => file.endsWith('.json')).sort().map(file => join(config.publishedDir, file)))
+  }
   const hash = createHash('sha256')
   for (const file of files) hash.update(file).update('\0').update(existsSync(file) ? readFileSync(file) : '<missing>').update('\0')
   return `"${hash.digest('hex')}"`

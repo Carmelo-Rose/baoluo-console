@@ -120,6 +120,8 @@ export interface GatewayConfig {
   consoleStateFile: string
   /** Absolute path of the console-owned settings layered over this file (console-settings.ts). */
   consoleSettingsFile: string
+  /** Absolute directory of Console-published documents every tenant reads (published-documents.ts). */
+  publishedDir: string
   /** Absolute path of the append-only admin audit log. */
   auditFile: string
   /** Absolute path of the Console-owned triage state of tenant feedback (feedback-ledger.ts). */
@@ -319,6 +321,7 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
       : resolvePatch(readString(admin, 'overlayDir', '')),
     consoleStateFile: resolve(stateDir, 'console-state.yaml'),
     consoleSettingsFile: resolve(stateDir, 'console-settings.yaml'),
+    publishedDir: resolve(stateDir, 'published'),
     auditFile: resolve(stateDir, 'audit.jsonl'),
     feedbackTriageFile: resolve(stateDir, 'feedback-triage.json'),
     entitlementCatalogFile: resolve(GATEWAY_DIR, 'catalog', 'entitlement-catalog.json'),

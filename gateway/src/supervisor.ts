@@ -180,6 +180,7 @@ export function tenantLaunch(
     ...process.env,
     DSH_HOME: record.home,
     DSH_GATEWAY_ADMIN: String(composition.isAdmin),
+    DSH_GATEWAY_PUBLISHED_DIR: config.publishedDir,
     DSH_LUOPAN_TOKEN_FILE: config.luopan?.tokenFile ?? '',
     DSH_LUOPAN_SCOPE_PREFIXES: JSON.stringify([...new Set(Object.values(config.luopan?.lanes ?? {}).filter(lane => lane.recipients.some(recipient => recipient.user === record.user)).flatMap(lane => lane.scopePrefixes))]),
     DSH_TENANT_ROOT: managed.workspacesRoot,
@@ -224,6 +225,7 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv)
     hash.update('\0')
   }
   hash.update(env.DSH_GATEWAY_ADMIN ?? '').update('\0').update(env.DSH_LUOPAN_SCOPE_PREFIXES ?? '')
+    .update('\0').update(env.DSH_GATEWAY_PUBLISHED_DIR ?? '')
   return hash.digest('hex')
 }
 

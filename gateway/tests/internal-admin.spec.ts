@@ -28,6 +28,9 @@ beforeEach(async () => {
   cfg.consoleSettingsFile = join(root,'settings.yaml'); cfg.loginLinksFile = join(root,'links.json')
   cfg.auditFile = join(root,'audit.jsonl'); cfg.consoleOverlayDir = ''
   cfg.feedbackTriageFile = join(root,'feedback-triage.json')
+  cfg.publishedDir = join(root,'published'); cfg.productTemplatesDir = join(root,'templates')
+  mkdirSync(join(cfg.productTemplatesDir,'cap-v1'),{recursive:true})
+  writeFileSync(join(cfg.productTemplatesDir,'cap-v1','template.json'), JSON.stringify({version:'cap-v1',detail:{name:{zh:'棒球帽'},taxonomy:{brand:{id:'acme',zh:'甲'},category:{id:'cap',zh:'帽'}}}}))
   cfg.internalAdmin!.port = 0
   writeFileSync(cfg.usersFile,'users:\n  - name: member\n    role: member\n')
   mkdirSync(cfg.tenantRoot,{recursive:true})
@@ -60,7 +63,7 @@ describe('signed independent management API', () => {
     expect((await fetch(base + path)).status).toBe(401)
     const response = await fetch(base + path, { headers: signed('GET', path) })
     expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ templates: [], tenants: [{ user: 'member', recorded: false }] })
+    expect(await response.json()).toMatchObject({ templates: [{ workflowId: 'cap-v1', useCount: 0 }], tenants: [{ user: 'member', recorded: false }] })
     const traversal = path + '?tenant=..%2Fkey'
     expect((await fetch(base + traversal, { headers: signed('GET', traversal) })).status).toBe(400)
   })
@@ -80,6 +83,20 @@ describe('signed independent management API', () => {
     expect(await repeated.json()).toMatchObject({links:[{name:'member',initialPassword:null}]})
     expect(loadUsers(join(root,'users.yaml')).get('member')?.password).toBe(password)
     expect(readFileSync(join(root,'audit.jsonl'),'utf8')).not.toContain('11111111')
+  })
+  it('publishes template display names under the configuration revision', async () => {
+    const read = await fetch(base+'/product-template-names', {headers:signed('GET','/product-template-names')})
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({shelves:[{key:'acme/cap',original:'甲-帽',name:null,templates:[{workflowId:'cap-v1',name:null}]}]})
+    const revision = read.headers.get('etag')!
+    const body = JSON.stringify({name:'新名字'})
+    expect((await fetch(base+'/product-template-names/templates/cap-v1',{method:'PUT',headers:signed('PUT','/product-template-names/templates/cap-v1',body),body})).status).toBe(428)
+    const written = await fetch(base+'/product-template-names/templates/cap-v1',{method:'PUT',headers:signed('PUT','/product-template-names/templates/cap-v1',body,revision),body})
+    expect(written.status).toBe(200)
+    expect(written.headers.get('etag')).not.toBe(revision)
+    expect(JSON.parse(readFileSync(join(root,'published','product-template-names.json'),'utf8'))).toEqual({version:1,templates:{'cap-v1':{zh:'新名字'}},shelves:{}})
+    const stale = await fetch(base+'/product-template-names/shelves/acme/cap',{method:'PUT',headers:signed('PUT','/product-template-names/shelves/acme/cap',body,revision),body})
+    expect(stale.status).toBe(409)
   })
   it('requires service authentication and a signed identity independent of business roles', async () => {
     expect((await fetch(base+'/status')).status).toBe(401)

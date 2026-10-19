@@ -67,6 +67,9 @@
         anglePrototypeEnabled: !!js process.env.PRODUCT_ANGLE_PROTOTYPE_ENABLED !== 'false'
         anglePrototypeMinMargin: !!js Number(process.env.PRODUCT_ANGLE_PROTOTYPE_MIN_MARGIN || 0.02)
         anglePrototypeMinSimilarity: !!js Number(process.env.PRODUCT_ANGLE_PROTOTYPE_MIN_SIMILARITY || 0.75)
+        # 管理台改的模板 / 模板组显示名（gateway src/product-template-names.ts 写入）；
+        # 每次列模板时重读，改名不需要重启租户。非 gateway 启动时不设置。
+        templateNamesFile: !!js process.env.DSH_GATEWAY_PUBLISHED_DIR ? process.env.DSH_GATEWAY_PUBLISHED_DIR + '/product-template-names.json' : undefined
     - id: tool-product-pipeline
       name: '@deepseek-ai/dsh-tool-product-pipeline'
     - id: ui-product-pipeline

@@ -35,6 +35,7 @@ function deployment(): { readonly config: GatewayConfig; readonly root: string }
       usersFile: join(root, 'users.yaml'),
       consoleStateFile: join(root, 'console-state.yaml'),
       consoleSettingsFile: join(root, 'console-settings.yaml'),
+      publishedDir: join(root, 'published'),
       tenantTemplate: '',
       patches: [],
       rolePatches: {},

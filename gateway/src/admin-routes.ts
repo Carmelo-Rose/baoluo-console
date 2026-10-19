@@ -36,6 +36,7 @@ import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './logi
 import { resolveRolePatches, resolveTenantManagedRoots, type Supervisor } from './supervisor.ts'
 import { deleteTenantHome, describeTemplate } from './tenant-template.ts'
 import { ensureUser, isValidUsername, loadUsers, upsertUser } from './users.ts'
+import { readProductTemplateNames, setProductShelfName, setProductTemplateName } from './product-template-names.ts'
 import { readProductTemplateUsage } from './product-template-usage.ts'
 import { setTemplateCreator } from './product-template-metadata.ts'
 import { exportFeedback, FeedbackConflictError, listFeedback, parseFeedbackFilter, parseTriageRequest, putFeedbackTriage, readFeedbackItem } from './feedback-ledger.ts'
@@ -809,6 +810,28 @@ export async function handleAdminRequest(
       const creator = setTemplateCreator(config, workflowId, body.creator)
       appendAudit(config, { actor: context.user, action: 'template.creator', target: workflowId, summary: creator === '' ? 'cleared template creator' : `creator set to ${creator}` })
       sendJson(res, 200, { ok: true, workflowId, creator })
+      return
+    }
+
+    if (path === `${ADMIN_PATH}/api/product-template-names` && method === 'GET') {
+      sendJson(res, 200, await readProductTemplateNames(config, context.user))
+      return
+    }
+
+    const templateNameMatch = /^\/__gw\/admin\/api\/product-template-names\/templates\/([^/]+)$/u.exec(path)
+    const shelfNameMatch = /^\/__gw\/admin\/api\/product-template-names\/shelves\/([^/]+)\/([^/]+)$/u.exec(path)
+    if ((templateNameMatch !== null || shelfNameMatch !== null) && method === 'PUT') {
+      const body = await readJson(req)
+      if (body === undefined || !('name' in body)) {
+        sendJson(res, 400, { error: 'gateway admin: a body of { "name": string | null } is required' })
+        return
+      }
+      if (templateNameMatch?.[1] !== undefined) {
+        await setProductTemplateName(config, context.user, decodeURIComponent(templateNameMatch[1]), body.name)
+      } else if (shelfNameMatch?.[1] !== undefined && shelfNameMatch[2] !== undefined) {
+        await setProductShelfName(config, context.user, decodeURIComponent(shelfNameMatch[1]), decodeURIComponent(shelfNameMatch[2]), body.name)
+      }
+      sendJson(res, 200, { ok: true })
       return
     }
 

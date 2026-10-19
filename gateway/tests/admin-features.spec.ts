@@ -104,6 +104,7 @@ function deployment(features = FEATURES): GatewayConfig {
     loginLinksFile: join(root, 'login-links.json'),
     secretFile: join(root, '.secret'),
     consoleSettingsFile: join(root, 'console-settings.yaml'),
+    publishedDir: join(root, 'published'),
   } as GatewayConfig
 }
 
