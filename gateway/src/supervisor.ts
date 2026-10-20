@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { consoleRoleBases, loadConsoleState } from './admin-entitlements.ts'
 import { isAdminIn } from './admin-authorization.ts'
 import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
-import { effectiveLuopan, effectiveTenantTemplate } from './console-settings.ts'
+import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, type ReasoningEffort } from './console-settings.ts'
 import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
 import { provisionTenantHome } from './tenant-template.ts'
 import { ensureTenantProfile } from './tenant-profile.ts'
@@ -145,6 +145,8 @@ export interface TenantComposition {
   readonly rolePatches: readonly string[]
   /** Whether the effective role is in `harness.admin.roles`. */
   readonly isAdmin: boolean
+  /** The console's thinking effort for non-administrators; undefined keeps DeepSeek's default. */
+  readonly reasoningEffort?: ReasoningEffort
 }
 
 /**
@@ -198,6 +200,13 @@ export function tenantLaunch(
   // this variable; the operator's shell must not be able to hand every tenant
   // a never-ask agent.
   delete env.DSH_PERMISSION_MODE
+  // The console is the only source of the tenant thinking effort: an operator's
+  // shell or runtime.env must not reach any tenant, and an administrator keeps
+  // whatever their own profile selects.
+  delete env.DEEPSEEK_REASONING_EFFORT
+  if (!composition.isAdmin && composition.reasoningEffort !== undefined) {
+    env.DEEPSEEK_REASONING_EFFORT = composition.reasoningEffort
+  }
   return { args, env }
 }
 
@@ -226,6 +235,7 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv)
   }
   hash.update(env.DSH_GATEWAY_ADMIN ?? '').update('\0').update(env.DSH_LUOPAN_SCOPE_PREFIXES ?? '')
     .update('\0').update(env.DSH_GATEWAY_PUBLISHED_DIR ?? '')
+    .update('\0').update(env.DEEPSEEK_REASONING_EFFORT ?? '')
   return hash.digest('hex')
 }
 
@@ -423,6 +433,8 @@ export class Supervisor {
       // console treats as an administrator cannot lose the model picker, and a
       // custom role cannot gain it.
       isAdmin: isAdminIn(this.config, users, user),
+      // Read per start, like roles: a saved effort needs one tenant restart, not a gateway restart.
+      reasoningEffort: effectiveReasoningEffort(this.config),
     }
   }
 

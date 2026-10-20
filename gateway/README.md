@@ -54,3 +54,11 @@
 管理台或 CLI `link` 生成一次性登录链接时，给尚未设置密码的注册账号设置初始密码 `11111111`，以独立随机盐的 scrypt 哈希写入用户表；已有密码保留。管理 API 的每条链接增加 `initialPassword` 字段：本次设置密码时返回初始密码，已有密码时返回 `null`。初始密码不写入审计，管理台复制内容包含账户名、初始密码或保留原密码说明、首页地址和一次性链接。只部署此功能不会批量补齐旧账号密码；需为无密码账号生成链接。
 
 密码登录接受稳定账户名或唯一显示姓名，两种输入签发的 Cookie 都使用稳定账户名，租户目录及权限不变。账户名优先于同文显示名；重复姓名拒绝登录并提示使用账户名，不根据密码选择重名账号。未知姓名及错误密码不签发 Cookie。已登录浏览器可直接打开首页；链接仍为一次性，重发替换旧链接。
+
+## 租户思考档位
+
+管理台「系统设置」的思考档位统一设定所有非管理员租户的 DeepSeek thinking 强度：`off`、`low`、`high`、`max`。签名接口 `PUT /internal/admin/v1/settings/reasoning` 接收 `{ effort }`，`null` 或 `high` 清除设置；`GET /internal/admin/v1/settings` 的 `reasoning` 返回当前档位、来源（`default`/`console`）与可选值。设置存于 `state/console-settings.yaml` 的 `reasoningEffort`，未设置即 DeepSeek 默认 `high`。
+
+Gateway 启动租户后端时，只给 `harness.admin.roles` 以外的租户设置环境变量 `DEEPSEEK_REASONING_EFFORT`；管理员租户及未设置时一律删除该变量，Gateway 自身进程环境中的同名变量不会传给任何租户。DSH 的 `llm-deepseek` 在条目未显式配置 `reasoningEffort` 时以该变量作为连接默认档位，`thinking: disabled` 的连接忽略它。默认档位按请求重新解析，未显式选过档位的会话（新会话与已有会话）都从下一次请求起跟随；租户 profile 或会话中的显式选择保持不变。需要包含此回退的 DSH runtime，旧 runtime 忽略该变量。
+
+档位纳入启动签名：保存后在线的非管理员租户显示「待重启」，重启后端后生效；离线及空闲回收的租户下次启动生效。Gateway 本身无需重启。

@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { handleAdminRequest, isAdminPath } from '../src/admin-routes.ts'
-import { effectiveLuopan, effectiveTenantTemplate } from '../src/console-settings.ts'
+import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate } from '../src/console-settings.ts'
 import { consumeLoginLink, issueLoginLink } from '../src/login-links.ts'
 import { loadUsers } from '../src/users.ts'
 import type { GatewayConfig } from '../src/config.ts'
@@ -574,6 +574,42 @@ describe('console-owned settings', () => {
     await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/template', { origin: `http://${HOST}`, body: { path: null } }))
     expect(effectiveTenantTemplate(config)).toBe('')
     expect(readFileSync(config.auditFile, 'utf8')).toMatch(/settings\.template/u)
+  })
+
+  it('sets the tenant thinking effort, stores nothing for high, refuses other values, and survives other edits', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const put = (effort: unknown) => call(config, 'ann', request('PUT', '/__gw/admin/api/settings/reasoning', {
+      origin: `http://${HOST}`, body: { effort },
+    }))
+    const shown = async () => ((await call(config, 'ann', request('GET', '/__gw/admin/api/settings'))).json() as { reasoning: { effort: string; source: string; choices: string[] } }).reasoning
+    expect(await shown()).toEqual({ effort: 'high', source: 'default', choices: ['off', 'low', 'high', 'max'] })
+
+    expect((await put('medium')).status).toBe(400)
+    expect((await put('low')).status).toBe(200)
+    expect(effectiveReasoningEffort(config)).toBe('low')
+    expect(await shown()).toMatchObject({ effort: 'low', source: 'console' })
+
+    // Every console-settings writer rewrites the whole file; a template or lane edit must keep the effort.
+    await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/template', { origin: `http://${HOST}`, body: { path: '' } }))
+    await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/luopan/main', { origin: `http://${HOST}`, body: { recipients: null } }))
+    expect(effectiveReasoningEffort(config)).toBe('low')
+
+    // Choosing DeepSeek's default clears the field instead of storing it, and keeps the other fields.
+    expect((await put('high')).status).toBe(200)
+    expect(effectiveReasoningEffort(config)).toBeUndefined()
+    expect(readFileSync(config.consoleSettingsFile, 'utf8')).not.toMatch(/reasoningEffort/u)
+    expect(readFileSync(config.consoleSettingsFile, 'utf8')).toMatch(/tenantTemplate/u)
+    expect((await put('max')).status).toBe(200)
+    expect((await put(null)).status).toBe(200)
+    expect(await shown()).toMatchObject({ effort: 'high', source: 'default' })
+    expect(readFileSync(config.auditFile, 'utf8')).toMatch(/settings\.reasoning.*low → high/u)
+  })
+
+  it('refuses a thinking-effort change from a non-administrator', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const res = await call(config, 'bob', request('PUT', '/__gw/admin/api/settings/reasoning', { origin: `http://${HOST}`, body: { effort: 'off' } }))
+    expect(res.status).toBe(404)
+    expect(effectiveReasoningEffort(config)).toBeUndefined()
   })
 
   it('sets a lane\u2019s recipients with workspace folder names, refuses unknown people, and reverts', async () => {

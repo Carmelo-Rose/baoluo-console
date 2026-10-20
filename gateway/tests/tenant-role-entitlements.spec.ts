@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 import { loadCordisYaml, type JsExpr } from '../src/cordis-yaml.ts'
 import { REPO_ROOT, loadGatewayConfig, type GatewayConfig } from '../src/config.ts'
-import { resolveRolePatches, tenantLaunch } from '../src/supervisor.ts'
+import { launchSignature, resolveRolePatches, tenantLaunch } from '../src/supervisor.ts'
 import { loadUsers } from '../src/users.ts'
 
 type LoaderRow = {
@@ -252,5 +252,26 @@ describe('the tenant launch plan', () => {
     expect(admin.env.DSH_GATEWAY_ADMIN).toBe('true')
     expect(member.env.DSH_GATEWAY_ADMIN).toBe('false')
     expect(admin.env.DSH_TENANT_ROOT).toBe(managed.workspacesRoot)
+  })
+
+  it('publishes the console thinking effort to non-administrators only, and nothing from the operator shell', () => {
+    const previous = process.env.DEEPSEEK_REASONING_EFFORT
+    process.env.DEEPSEEK_REASONING_EFFORT = 'max'
+    try {
+      const member = tenantLaunch(settings, record, managed, { rolePatches: [], isAdmin: false, reasoningEffort: 'low' })
+      const admin = tenantLaunch(settings, record, managed, { rolePatches: [], isAdmin: true, reasoningEffort: 'low' })
+      const unset = tenantLaunch(settings, record, managed, { rolePatches: [], isAdmin: false })
+      expect(member.env.DEEPSEEK_REASONING_EFFORT).toBe('low')
+      expect(admin.env).not.toHaveProperty('DEEPSEEK_REASONING_EFFORT')
+      expect(unset.env).not.toHaveProperty('DEEPSEEK_REASONING_EFFORT')
+      // A changed effort makes a running backend stale, so the console offers its restart.
+      expect(launchSignature(member.args, member.env)).not.toBe(launchSignature(unset.args, unset.env))
+      // An administrator's backend is never flagged by an effort change.
+      const adminDefault = tenantLaunch(settings, record, managed, { rolePatches: [], isAdmin: true })
+      expect(launchSignature(admin.args, admin.env)).toBe(launchSignature(adminDefault.args, adminDefault.env))
+    } finally {
+      if (previous === undefined) delete process.env.DEEPSEEK_REASONING_EFFORT
+      else process.env.DEEPSEEK_REASONING_EFFORT = previous
+    }
   })
 })
