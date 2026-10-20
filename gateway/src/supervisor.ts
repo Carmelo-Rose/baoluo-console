@@ -200,9 +200,11 @@ export function tenantLaunch(
   // this variable; the operator's shell must not be able to hand every tenant
   // a never-ask agent.
   delete env.DSH_PERMISSION_MODE
-  // The console is the only source of the tenant thinking effort: an operator's
-  // shell or runtime.env must not reach any tenant, and an administrator keeps
-  // whatever their own profile selects.
+  // The console is the only source of the tenant thinking effort: the variable
+  // is removed for every tenant, so an operator's shell or runtime.env never
+  // reaches one, and only a non-administrator gets the console value back.
+  // An administrator's backend therefore never sees the variable and runs on
+  // its profile's own effort, or DeepSeek's default when it sets none.
   delete env.DEEPSEEK_REASONING_EFFORT
   if (!composition.isAdmin && composition.reasoningEffort !== undefined) {
     env.DEEPSEEK_REASONING_EFFORT = composition.reasoningEffort

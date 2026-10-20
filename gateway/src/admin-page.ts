@@ -261,7 +261,7 @@ const ACTION_LABEL = {
   'user.create': '新增成员', 'user.role': '修改角色', 'user.password': '设置密码', 'user.profile': '修改姓名',
   'user.link': '生成登录链接', 'user.delete': '删除成员', 'role.create': '新建角色', 'role.delete': '删除角色',
   'role.entitlements': '修改额度', 'role.features': '修改功能权限', 'settings.template': '新员工模板',
-  'settings.luopan': '罗盘收件人', 'tenant.restart': '重启后端', 'feedback.triage': '处理反馈',
+  'settings.luopan': '罗盘收件人', 'settings.reasoning': '思考档位', 'tenant.restart': '重启后端', 'feedback.triage': '处理反馈',
 }
 const KIND_LABEL = {
   chip: '对话框工具（输入框左侧的 chip）',
