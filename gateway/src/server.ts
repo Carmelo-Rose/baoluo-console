@@ -19,6 +19,7 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
+import { effectiveRole } from './admin-authorization.ts'
 import { handleAdminRequest, isAdminPath, shouldOfferConsole } from './admin-routes.ts'
 import type { GatewayConfig } from './config.ts'
 import { effectiveLuopan } from './console-settings.ts'
@@ -183,9 +184,11 @@ export class Gateway {
     if (path === WHOAMI_PATH) {
       // Re-read per request, like the console entry used to be: a role or
       // display-name change reaches the next page load, not the next sign-in.
-      const displayName = loadUsers(this.config.usersFile).get(user)?.displayName ?? ''
+      const account = loadUsers(this.config.usersFile).get(user)
+      const displayName = account?.displayName ?? ''
+      const role = effectiveRole(this.config, account)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ name: user, displayName, console: shouldOfferConsole(this.config, user) }))
+      res.end(JSON.stringify({ name: user, displayName, role, console: shouldOfferConsole(this.config, user) }))
       return
     }
     // Before the proxy fallback: `/__gw/admin` is the gateway's own surface and
