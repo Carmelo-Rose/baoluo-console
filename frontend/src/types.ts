@@ -23,7 +23,10 @@ export interface Settings {
   template: { path: string; source: string; configPath: string; summary?: { exists: boolean; copied: string[]; skipped: string[]; dropsRecords: boolean } };
   luopan: { enabled: boolean; lanes: Lane[] }; users: Member[];
   runtime: Record<string, unknown>;
+  /** Absent from a Gateway older than the thinking-effort setting. */
+  reasoning?: { effort: ReasoningEffort; source: 'default' | 'console'; choices: ReasoningEffort[] };
 }
+export type ReasoningEffort = 'off' | 'low' | 'high' | 'max';
 export interface AuditEntry { ts: string; actor: string; action: string; target: string; summary: string }
 export interface Operation { ts: number; username: string; project_id: string; host_id: string; action: string; ok: boolean; message: string }
 export interface Admin { username: string; enabled: boolean }

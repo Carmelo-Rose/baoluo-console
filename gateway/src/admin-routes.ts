@@ -28,8 +28,9 @@ import { loadFeatureCatalog, toFeatureMap } from './admin-features.ts'
 import { renderAdminPage, renderNotFoundPage } from './admin-page.ts'
 import type { GatewayConfig, LuopanRecipientConfig } from './config.ts'
 import {
-  effectiveLuopan, effectiveTenantTemplate, loadConsoleSettings, removeLuopanRecipientEverywhere,
-  setLuopanRecipients, setTenantTemplate,
+  DEFAULT_REASONING_EFFORT, effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, isReasoningEffort,
+  loadConsoleSettings, REASONING_EFFORTS, removeLuopanRecipientEverywhere, setLuopanRecipients, setReasoningEffort,
+  setTenantTemplate,
 } from './console-settings.ts'
 import { readBody } from './http-body.ts'
 import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
@@ -429,8 +430,37 @@ function settingsPayload(config: GatewayConfig): Record<string, unknown> {
         })),
       })),
     },
+    reasoning: {
+      effort: effectiveReasoningEffort(config) ?? DEFAULT_REASONING_EFFORT,
+      source: effectiveReasoningEffort(config) === undefined ? 'default' : 'console',
+      choices: REASONING_EFFORTS,
+    },
     users: [...users.values()].map(user => ({ name: user.name, displayName: user.displayName ?? '' })),
   }
+}
+
+/**
+ * Apply `PUT /api/settings/reasoning` with `{ effort }`: one of off/low/high/max,
+ * or null for DeepSeek's default. Administrators are never affected.
+ * @returns running tenants whose backend still uses the previous effort until restarted.
+ */
+function putReasoning(context: AdminContext, body: Record<string, unknown>): string[] {
+  const { config, user: actor } = context
+  assertAdmin(config, actor)
+  const { effort } = body
+  if (effort !== null && !isReasoningEffort(effort)) {
+    throw new Error(`思考档位只能是 ${REASONING_EFFORTS.join(' / ')}，或 null 恢复默认`)
+  }
+  const before = effectiveReasoningEffort(config) ?? DEFAULT_REASONING_EFFORT
+  setReasoningEffort(config, effort ?? undefined)
+  const after = effectiveReasoningEffort(config) ?? DEFAULT_REASONING_EFFORT
+  appendAudit(config, {
+    actor,
+    action: 'settings.reasoning',
+    target: 'reasoning-effort',
+    summary: `non-administrator thinking effort ${before} → ${after}; takes effect when their backend restarts`,
+  })
+  return staleTenants(context)
 }
 
 /** Apply `PUT /api/settings/template` with `{ path }`: a directory, '' to disable, or null to fall back to the config file. */
@@ -721,6 +751,16 @@ export async function handleAdminRequest(
       }
       putTemplate(context, body)
       sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (path === `${ADMIN_PATH}/api/settings/reasoning` && method === 'PUT') {
+      const body = await readJson(req)
+      if (body === undefined) {
+        sendJson(res, 400, { error: 'gateway admin: a JSON body is required' })
+        return
+      }
+      sendJson(res, 200, { ok: true, restart: putReasoning(context, body) })
       return
     }
 

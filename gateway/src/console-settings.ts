@@ -17,6 +17,12 @@
  *   - `luopanRecipients`: per-lane recipient lists. The lanes themselves (their
  *     names and scope prefixes) and the shared token stay in the config file,
  *     because they are the contract with the collector.
+ *   - `reasoningEffort`: the DeepSeek thinking effort every non-administrator
+ *     tenant launches with (supervisor.ts publishes it as
+ *     DEEPSEEK_REASONING_EFFORT). Absent means DeepSeek's default, `high`.
+ *
+ * Every writer reads the whole file and replaces only its own field, so a
+ * field added here survives edits made through the others.
  */
 
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -30,6 +36,26 @@ export interface ConsoleSettings {
   readonly tenantTemplate?: string
   /** Lane name → recipients, replacing that lane's recipients from the config file. */
   readonly luopanRecipients?: Readonly<Record<string, readonly LuopanRecipientConfig[]>>
+  /** Thinking effort for non-administrator tenants; absent means DeepSeek's default (`high`). */
+  readonly reasoningEffort?: ReasoningEffort
+}
+
+/** DeepSeek's thinking efforts, in increasing order; the gateway accepts no other value. */
+export const REASONING_EFFORTS = ['off', 'low', 'high', 'max'] as const
+
+/** One DeepSeek thinking effort. */
+export type ReasoningEffort = typeof REASONING_EFFORTS[number]
+
+/** The effort DeepSeek applies when nothing is configured; storing it is the same as storing nothing. */
+export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'high'
+
+/**
+ * Whether a value is one of {@link REASONING_EFFORTS}.
+ * @param value - candidate from a request body or the settings file.
+ * @returns true for `off`, `low`, `high`, or `max`.
+ */
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -62,8 +88,9 @@ export function loadConsoleSettings(config: GatewayConfig): ConsoleSettings {
   }
   const parsed: unknown = yaml.load(content)
   if (!isRecord(parsed)) return {}
-  const settings: { tenantTemplate?: string; luopanRecipients?: Record<string, LuopanRecipientConfig[]> } = {}
+  const settings: { tenantTemplate?: string; luopanRecipients?: Record<string, LuopanRecipientConfig[]>; reasoningEffort?: ReasoningEffort } = {}
   if (typeof parsed.tenantTemplate === 'string') settings.tenantTemplate = parsed.tenantTemplate
+  if (isReasoningEffort(parsed.reasoningEffort)) settings.reasoningEffort = parsed.reasoningEffort
   if (isRecord(parsed.luopanRecipients)) {
     const lanes: Record<string, LuopanRecipientConfig[]> = {}
     for (const [lane, value] of Object.entries(parsed.luopanRecipients)) {
@@ -94,10 +121,10 @@ export function saveConsoleSettings(config: GatewayConfig, settings: ConsoleSett
  * @param template - the directory, '' to disable provisioning, or undefined to fall back to the config file.
  */
 export function setTenantTemplate(config: GatewayConfig, template: string | undefined): void {
-  const { luopanRecipients } = loadConsoleSettings(config)
+  const { tenantTemplate: _previous, ...rest } = loadConsoleSettings(config)
   saveConsoleSettings(config, {
+    ...rest,
     ...template === undefined ? {} : { tenantTemplate: template },
-    ...luopanRecipients === undefined ? {} : { luopanRecipients },
   })
 }
 
@@ -108,13 +135,10 @@ export function setTenantTemplate(config: GatewayConfig, template: string | unde
  * @param recipients - the list (may be empty: deliveries are then dropped), or undefined to fall back to the config file.
  */
 export function setLuopanRecipients(config: GatewayConfig, lane: string, recipients: readonly LuopanRecipientConfig[] | undefined): void {
-  const { tenantTemplate, luopanRecipients = {} } = loadConsoleSettings(config)
+  const { luopanRecipients = {}, ...rest } = loadConsoleSettings(config)
   const lanes = Object.fromEntries(Object.entries(luopanRecipients).filter(([name]) => name !== lane))
   if (recipients !== undefined) lanes[lane] = recipients
-  saveConsoleSettings(config, {
-    ...tenantTemplate === undefined ? {} : { tenantTemplate },
-    luopanRecipients: lanes,
-  })
+  saveConsoleSettings(config, { ...rest, luopanRecipients: lanes })
 }
 
 /**
@@ -130,7 +154,7 @@ export function setLuopanRecipients(config: GatewayConfig, lane: string, recipie
  * @returns console-owned lane names whose recipient list changed.
  */
 export function removeLuopanRecipientEverywhere(config: GatewayConfig, user: string): string[] {
-  const { tenantTemplate, luopanRecipients } = loadConsoleSettings(config)
+  const { luopanRecipients, ...rest } = loadConsoleSettings(config)
   if (luopanRecipients === undefined) return []
   const changed: string[] = []
   const lanes: Record<string, LuopanRecipientConfig[]> = {}
@@ -140,11 +164,35 @@ export function removeLuopanRecipientEverywhere(config: GatewayConfig, user: str
     if (next.length !== recipients.length) changed.push(lane)
   }
   if (changed.length === 0) return []
-  saveConsoleSettings(config, {
-    ...tenantTemplate === undefined ? {} : { tenantTemplate },
-    luopanRecipients: lanes,
-  })
+  saveConsoleSettings(config, { ...rest, luopanRecipients: lanes })
   return changed
+}
+
+/**
+ * Set or clear the thinking effort for every non-administrator tenant.
+ * `high` is DeepSeek's own default, so choosing it clears the setting: the
+ * launch then omits the variable, and tenants already on the default are not
+ * flagged for a restart that would change nothing.
+ * @param config - resolved deployment settings.
+ * @param effort - one of {@link REASONING_EFFORTS}, or undefined for the default.
+ */
+export function setReasoningEffort(config: GatewayConfig, effort: ReasoningEffort | undefined): void {
+  const { reasoningEffort: _previous, ...rest } = loadConsoleSettings(config)
+  saveConsoleSettings(config, {
+    ...rest,
+    ...effort === undefined || effort === DEFAULT_REASONING_EFFORT ? {} : { reasoningEffort: effort },
+  })
+}
+
+/**
+ * The thinking effort non-administrator tenants are launched with.
+ * @param config - resolved deployment settings.
+ * @returns the console value, or undefined when tenants keep DeepSeek's default (`high`).
+ */
+export function effectiveReasoningEffort(config: GatewayConfig): ReasoningEffort | undefined {
+  const { reasoningEffort } = loadConsoleSettings(config)
+  // A hand-written `high` means the same as no entry; normalizing it keeps the launch identical.
+  return reasoningEffort === DEFAULT_REASONING_EFFORT ? undefined : reasoningEffort
 }
 
 /**

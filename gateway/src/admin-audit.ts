@@ -43,6 +43,8 @@ export type AuditAction =
   | 'settings.template'
   /** A luopan lane's recipients were changed in the console. */
   | 'settings.luopan'
+  /** The non-administrator thinking effort was changed in the console. */
+  | 'settings.reasoning'
   /** A tenant backend was stopped so a change would take effect. */
   | 'tenant.restart'
   /** A feedback entry's triage status, tags, or remark changed in the console. */
