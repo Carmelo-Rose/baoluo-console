@@ -18,6 +18,8 @@ const width = computed(() => collapsed.value ? 64 : 224);
 function resize() { mobile.value = window.innerWidth < 860; }
 function applyTheme() {
   document.body.setAttribute('arco-theme', dark.value ? 'dark' : 'light');
+  // Arco's dark fills are translucent, so the page canvas must follow the toggle, not the OS.
+  document.documentElement.style.colorScheme = dark.value ? 'dark' : 'light';
   localStorage.setItem('baoluo-theme', dark.value ? 'dark' : 'light');
 }
 function toggleTheme() { dark.value = !dark.value; applyTheme(); }

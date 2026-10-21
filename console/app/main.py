@@ -17,6 +17,8 @@ from .routes.api import router as api_router
 from .routes.auth_routes import router as auth_router
 from .routes.baoluo_routes import router as baoluo_router
 from .routes.admin_routes import router as admin_router
+from .routes.usage_routes import router as usage_router
+from .usage import scanner as usage_scanner
 from .routes.ws import router as ws_router
 
 cfg = get_config()
@@ -66,12 +68,13 @@ async def _watch_registry_mtime() -> None:
 async def lifespan(app: FastAPI):
     reap_task = asyncio.create_task(hub.reap_stale_agents())
     watch_task = asyncio.create_task(_watch_registry_mtime())
+    usage_task = asyncio.create_task(usage_scanner.loop())
     try:
         yield
     finally:
-        for task in (reap_task, watch_task):
+        for task in (reap_task, watch_task, usage_task):
             task.cancel()
-        for task in (reap_task, watch_task):
+        for task in (reap_task, watch_task, usage_task):
             try:
                 await task
             except asyncio.CancelledError:
@@ -83,6 +86,7 @@ app.include_router(auth_router)
 app.include_router(api_router)
 app.include_router(baoluo_router)
 app.include_router(admin_router)
+app.include_router(usage_router)
 app.include_router(ws_router)
 
 

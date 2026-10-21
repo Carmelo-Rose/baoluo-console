@@ -73,3 +73,27 @@ export interface ShelfNameRow {
   key: string; brandId: string; categoryId: string; original: string; name: string | null; templates: TemplateNameRow[];
 }
 export interface ProductTemplateNamesReport { catalogError?: string; shelves: ShelfNameRow[] }
+
+/** `[category id, feature, count, errors]` from the tenant usage scanner. */
+export type UsageFeatureRow = [string, string, number, number];
+export interface UsageCounters {
+  sessions: number; forks: number; subagentSessions: number; userMessages: number; turns: number;
+  toolCalls: number; toolErrors: number; image2Jobs: number; image2Images: number; image2Failed: number;
+  productOk: number; productFailed: number; productOther: number; scriptCutTasks: number;
+}
+export interface UsageDay extends UsageCounters { date: string; active: boolean; features: UsageFeatureRow[] }
+export interface UsageTenant {
+  user: string;
+  totals: UsageCounters & { activeDays: number; firstActive: number | null; lastActive: number | null };
+  features: UsageFeatureRow[]; days: UsageDay[]; sessionLogVersions: Record<string, number>;
+}
+export interface UsageReportData {
+  version: 1; generatedAt: number; durationMs: number; timeZone: string; scanned: string;
+  since: number | null; until: number | null; categories: Record<string, string>;
+  tenants: UsageTenant[]; warningCount: number; warnings: string[];
+}
+export interface UsageStatus {
+  configured: boolean; running: boolean; generatedAt: number | null; lastAttemptAt: number | null;
+  error: string; intervalMinutes: number; days: number;
+}
+export interface UsageResponse { status: UsageStatus; report: UsageReportData | null }

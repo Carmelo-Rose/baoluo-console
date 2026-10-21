@@ -17,3 +17,9 @@ database:
 logging:
   level: INFO
   file: /workspace/baoluo-lab/console-data/console.log
+usage:
+  # 网关租户根目录（每个登录名一个 DSH_HOME），留空则“使用统计”页显示未配置
+  tenant_root: /workspace/baoluo-lab/gateway-data/tenants
+  node: node
+  days: 90
+  interval_minutes: 60

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useRouter, useRoute } from 'vue-router';
-import { IconDashboard, IconUserGroup, IconSafe, IconCompass, IconThunderbolt, IconSettings, IconDesktop, IconCalendar, IconFile, IconUser, IconMessage, IconEdit } from '@arco-design/web-vue/es/icon';
+import { IconDashboard, IconUserGroup, IconSafe, IconCompass, IconThunderbolt, IconSettings, IconDesktop, IconCalendar, IconFile, IconUser, IconMessage, IconEdit, IconBarChart } from '@arco-design/web-vue/es/icon';
 import { useConsole } from '../store';
 defineProps<{ collapsed?: boolean }>();
 const emit = defineEmits<{ navigate: [] }>();
@@ -14,6 +14,7 @@ function navigate(path: string) { void router.push(path); emit('navigate'); }
     <a-menu-item key="/overview"><template #icon><IconDashboard /></template>综合概览</a-menu-item>
     <a-menu-item-group title="Baoluo">
       <a-menu-item key="/baoluo/status"><template #icon><IconThunderbolt /></template>租户状态<a-tag v-if="store.stale.length && !collapsed" size="small" color="orange" class="nav-count">{{ store.stale.length }}</a-tag></a-menu-item>
+      <a-menu-item key="/baoluo/usage"><template #icon><IconBarChart /></template>使用统计</a-menu-item>
       <a-menu-item key="/baoluo/users"><template #icon><IconUserGroup /></template>成员管理</a-menu-item>
       <a-menu-item key="/baoluo/roles"><template #icon><IconSafe /></template>角色与权限</a-menu-item>
       <a-menu-item v-if="store.settings?.luopan.enabled" key="/baoluo/luopan"><template #icon><IconCompass /></template>罗盘报告</a-menu-item>

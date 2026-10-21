@@ -6,6 +6,7 @@ const Overview = () => import('./views/Overview.vue');
 const Members = () => import('./views/Members.vue');
 const Roles = () => import('./views/Roles.vue');
 const Tenants = () => import('./views/Tenants.vue');
+const Usage = () => import('./views/Usage.vue');
 const ProductTemplates = () => import('./views/ProductTemplates.vue');
 const Feedback = () => import('./views/Feedback.vue');
 const TemplateNames = () => import('./views/TemplateNames.vue');
@@ -22,6 +23,7 @@ export const router = createRouter({
     { path: '/', redirect: '/overview' },
     { path: '/overview', component: Overview, meta: { title: '综合概览' } },
     { path: '/baoluo/status', component: Tenants, meta: { title: '租户状态', group: 'Baoluo' } },
+    { path: '/baoluo/usage', component: Usage, meta: { title: '使用统计', group: 'Baoluo' } },
     { path: '/baoluo/users', component: Members, meta: { title: '成员管理', group: 'Baoluo' } },
     { path: '/baoluo/roles', component: Roles, meta: { title: '角色与权限', group: 'Baoluo' } },
     { path: '/baoluo/product-templates', component: ProductTemplates, meta: { title: '商品模板统计', group: 'Baoluo' } },

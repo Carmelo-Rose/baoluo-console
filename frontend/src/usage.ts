@@ -1,0 +1,184 @@
+// Range aggregation for the tenant usage page. The scanner reports per-day buckets
+// (Asia/Shanghai dates); everything here is a pure function of that report.
+import type { Member, UsageCounters, UsageReportData, UsageTenant } from './types';
+
+const DAY_MS = 86_400_000;
+const SHANGHAI_OFFSET_MS = 8 * 3_600_000;
+
+export interface FeatureInfo { label: string; biz?: boolean }
+/** Chinese names for known tool ids; `biz` marks the business features the team ships. */
+export const FEATURES: Record<string, FeatureInfo> = {
+  image2: { label: 'Image2 生图', biz: true },
+  product_set: { label: '商品套图', biz: true },
+  generate_video: { label: '视频生成', biz: true },
+  generate_image: { label: '对话生图', biz: true },
+  script_cut: { label: '文案剪辑', biz: true },
+  video_to_prompt: { label: '视频反推', biz: true },
+  image_to_prompt: { label: '图片反推', biz: true },
+  alibaba_catalog: { label: '1688 选品', biz: true },
+  dewu_sourcing_run: { label: '得物比价', biz: true },
+  dewu_image_search: { label: '得物以图搜款', biz: true },
+  luopan_events: { label: '罗盘·事件', biz: true },
+  luopan_product: { label: '罗盘·商品', biz: true },
+  luopan_runs: { label: '罗盘·采集记录', biz: true },
+  luopan_candidates: { label: '罗盘·候选', biz: true },
+  luopan_board: { label: '罗盘·看板', biz: true },
+  read: { label: '读文件' }, write: { label: '写文件' }, edit: { label: '改文件' },
+  glob: { label: '查找文件' }, grep: { label: '搜索内容' }, pwsh: { label: '执行命令' },
+  read_image: { label: '看图' }, web_search: { label: '联网搜索' }, web_fetch: { label: '读网页' },
+  ask_user_question: { label: '向用户提问' }, todo_write: { label: '待办清单' },
+  job_output: { label: '后台任务·输出' }, job_list: { label: '后台任务·列表' }, job_kill: { label: '后台任务·停止' },
+};
+export const featureLabel = (id: string) => FEATURES[id]?.label ?? id;
+
+export const COUNTER_KEYS: (keyof UsageCounters)[] = [
+  'sessions', 'forks', 'subagentSessions', 'userMessages', 'turns', 'toolCalls', 'toolErrors',
+  'image2Jobs', 'image2Images', 'image2Failed', 'productOk', 'productFailed', 'productOther', 'scriptCutTasks',
+];
+
+/** Asia/Shanghai calendar day of an epoch-ms instant. */
+export function dayOf(ms: number) { return new Date(ms + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10); }
+
+/** The last `span` Shanghai days ending on the day the report was generated. */
+export function rangeDays(generatedAt: number, span: number) {
+  return Array.from({ length: span }, (_, i) => {
+    const ms = generatedAt - (span - 1 - i) * DAY_MS;
+    const date = dayOf(ms);
+    const weekday = new Date(ms + SHANGHAI_OFFSET_MS).getUTCDay();
+    return { date, label: Number(date.slice(5, 7)) + '/' + Number(date.slice(8, 10)), weekend: weekday === 0 || weekday === 6 };
+  });
+}
+
+export interface FeatureTotal { count: number; errors: number }
+export interface TenantRow extends UsageCounters {
+  user: string; name: string; role: string; hasData: boolean;
+  activeDays: number; lastActive: number | null;
+  /** `category\u0000feature` → totals in range. */
+  features: Map<string, FeatureTotal>;
+  top: string[];
+}
+
+function emptyCounters(): UsageCounters {
+  return Object.fromEntries(COUNTER_KEYS.map(key => [key, 0])) as unknown as UsageCounters;
+}
+
+/** One row per tenant in the report plus configured members with no data directory. */
+export function tenantRows(report: UsageReportData, dates: Set<string>, members: Member[]): TenantRow[] {
+  const people = new Map(members.map(member => [member.name, member]));
+  const tenants = new Map<string, UsageTenant | undefined>(report.tenants.map(tenant => [tenant.user, tenant]));
+  for (const member of members) if (!tenants.has(member.name)) tenants.set(member.name, undefined);
+  return [...tenants].map(([user, tenant]) => {
+    const row: TenantRow = {
+      ...emptyCounters(), user, name: people.get(user)?.displayName || user, role: people.get(user)?.role || '—',
+      hasData: tenant !== undefined, activeDays: 0, lastActive: tenant?.totals.lastActive ?? null, features: new Map(), top: [],
+    };
+    for (const day of tenant?.days ?? []) {
+      if (!dates.has(day.date)) continue;
+      for (const key of COUNTER_KEYS) row[key] += day[key];
+      if (day.active) row.activeDays++;
+      for (const [category, feature, count, errors] of day.features) {
+        const key = category + '\u0000' + feature;
+        const total = row.features.get(key) ?? { count: 0, errors: 0 };
+        total.count += count; total.errors += errors;
+        row.features.set(key, total);
+      }
+    }
+    row.top = rankFeatures([row], 'all').slice(0, 3).map(item => item.label);
+    return row;
+  });
+}
+
+export type RankTab = 'all' | 'biz' | 'tool' | 'skill';
+export interface RankItem { id: string; label: string; category: string; count: number; errors: number; tenants: number; rate: number; pct: number }
+
+/**
+ * Feature ranking across rows. Image2 composer jobs are folded into one
+ * `image2` business feature (a job without any succeeded image counts as an error).
+ */
+export function rankFeatures(rows: TenantRow[], tab: RankTab, limit = 10): RankItem[] {
+  const items = new Map<string, RankItem>();
+  for (const row of rows) {
+    const seen = new Set<string>();
+    for (const [key, total] of row.features) {
+      const [category, feature] = key.split('\u0000') as [string, string];
+      let id: string;
+      if (category === 'tool' || category === 'skill') id = category === 'skill' ? 'skill:' + feature : feature;
+      else if (category === 'image2Model') id = 'image2';
+      else continue;
+      const kind = category === 'skill' ? 'skill' : FEATURES[id]?.biz ? 'biz' : 'tool';
+      if (tab !== 'all' && tab !== kind) continue;
+      const item = items.get(id) ?? { id, label: category === 'skill' ? feature : featureLabel(id), category: kind, count: 0, errors: 0, tenants: 0, rate: 0, pct: 0 };
+      item.count += total.count; item.errors += total.errors;
+      if (total.count > 0 && !seen.has(id)) { item.tenants++; seen.add(id); }
+      items.set(id, item);
+    }
+  }
+  const list = [...items.values()].filter(item => item.count > 0).sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)).slice(0, limit);
+  const max = Math.max(1, ...list.map(item => item.count));
+  return list.map(item => ({ ...item, rate: item.errors / item.count, pct: item.count / max * 100 }));
+}
+
+export interface ShareItem { id: string; count: number; pct: number }
+/** Turn share per `provider/model`. */
+export function modelShare(rows: TenantRow[]): ShareItem[] {
+  const counts = new Map<string, number>();
+  for (const row of rows) for (const [key, total] of row.features) {
+    const [category, model] = key.split('\u0000') as [string, string];
+    if (category === 'model') counts.set(model, (counts.get(model) ?? 0) + total.count);
+  }
+  const sum = [...counts.values()].reduce((a, b) => a + b, 0) || 1;
+  return [...counts].sort((a, b) => b[1] - a[1]).map(([id, count]) => ({ id, count, pct: count / sum * 100 }));
+}
+
+export type TrendMetric = 'userMessages' | 'tenants' | 'toolCalls';
+/** Per-day totals across tenants (or the active-tenant count). */
+export function trend<D extends { date: string }>(report: UsageReportData, days: D[], metric: TrendMetric, user?: string): (D & { value: number })[] {
+  const byDate = new Map<string, number>(days.map(day => [day.date, 0]));
+  for (const tenant of report.tenants) {
+    if (user && tenant.user !== user) continue;
+    for (const day of tenant.days) {
+      if (!byDate.has(day.date)) continue;
+      byDate.set(day.date, byDate.get(day.date)! + (metric === 'tenants' ? Number(day.active) : day[metric]));
+    }
+  }
+  return days.map(day => ({ ...day, value: byDate.get(day.date) ?? 0 }));
+}
+
+export interface AttentionItem { title: string; text: string }
+export function attention(rows: TenantRow[], generatedAt: number): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  const risky = rankFeatures(rows, 'all', 1000).filter(item => item.category !== 'skill' && item.count >= 20 && item.rate >= 0.08).sort((a, b) => b.rate - a.rate);
+  for (const item of risky.slice(0, 3)) {
+    items.push({ title: `${item.label} 出错率 ${(item.rate * 100).toFixed(0)}%`, text: `${item.count} 次调用里有 ${item.errors} 次返回错误，涉及 ${item.tenants} 个租户。` });
+  }
+  const idle = rows.filter(row => row.lastActive === null || generatedAt - row.lastActive >= 7 * DAY_MS);
+  if (idle.length) items.push({ title: `${idle.length} 个租户 7 天以上未使用`, text: idle.map(row => `${row.name}（${lastActiveText(row.lastActive, generatedAt)}）`).join('、') });
+  const failed = rows.reduce((sum, row) => sum + row.productFailed, 0);
+  if (failed) {
+    const who = rows.filter(row => row.productFailed).sort((a, b) => b.productFailed - a.productFailed).slice(0, 3).map(row => `${row.name} ${row.productFailed} 次`);
+    items.push({ title: `商品套图失败 ${failed} 次`, text: `${who.join('、')}。原因在各租户的 product_jobs 记录里。` });
+  }
+  return items;
+}
+
+/** "今天 14:05" / "昨天" / "N 天前" relative to the report time. */
+export function lastActiveText(lastActive: number | null, now: number) {
+  if (lastActive === null) return '无记录';
+  const days = Math.round((Date.parse(dayOf(now)) - Date.parse(dayOf(lastActive))) / DAY_MS);
+  if (days <= 0) return '今天 ' + new Date(lastActive + SHANGHAI_OFFSET_MS).toISOString().slice(11, 16);
+  return days === 1 ? '昨天' : days + ' 天前';
+}
+
+export function formatMs(ms: number | null | undefined) {
+  if (!ms) return '—';
+  return new Date(ms + SHANGHAI_OFFSET_MS).toISOString().slice(5, 16).replace('T', ' ');
+}
+
+/** CSV of the visible tenant rows; BOM so Excel reads UTF-8. */
+export function rowsCsv(rows: TenantRow[], generatedAt: number) {
+  const header = ['登录名', '成员', '角色', '用户消息', '会话', '对话轮次', '活跃天数', '最后活跃', '工具调用', '工具出错', 'Image2任务', 'Image2出图', '商品套图成功', '商品套图失败', '剪辑任务', '常用功能'];
+  const lines = rows.map(row => [row.user, row.name, row.role, row.userMessages, row.sessions, row.turns, row.activeDays, lastActiveText(row.lastActive, generatedAt),
+    row.toolCalls, row.toolErrors, row.image2Jobs, row.image2Images, row.productOk, row.productFailed, row.scriptCutTasks, row.top.join(' ')]);
+  const cell = (value: unknown) => { const text = String(value); return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text; };
+  return '﻿' + [header, ...lines].map(line => line.map(cell).join(',')).join('\r\n') + '\r\n';
+}

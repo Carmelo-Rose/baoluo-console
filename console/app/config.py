@@ -43,10 +43,24 @@ class LoggingCfg(BaseModel):
     file: str = "./data/console.log"
 
 
+class UsageCfg(BaseModel):
+    # 网关租户根目录（每个登录名一个 DSH_HOME）；留空则“使用统计”页显示未配置。
+    tenant_root: str = ""
+    node: str = "node"
+    # 留空用 app/scripts/ 里随 Console 发布的扫描脚本副本。
+    script: str = ""
+    days: int = 90
+    interval_minutes: int = 60
+    timeout_seconds: float = 600.0
+    # 留空则放在数据库旁边：<database 目录>/usage-report.json
+    cache_file: str = ""
+
+
 class AppConfig(BaseModel):
     server: ServerCfg = ServerCfg()
     auth: AuthCfg = AuthCfg()
     baoluo: BaoluoCfg = BaoluoCfg()
+    usage: UsageCfg = UsageCfg()
     hosts: dict[str, HostAuthCfg] = {}
     database: DatabaseCfg = DatabaseCfg()
     logging: LoggingCfg = LoggingCfg()
