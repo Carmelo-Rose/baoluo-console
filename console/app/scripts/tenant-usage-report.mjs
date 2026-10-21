@@ -199,17 +199,25 @@ function dayBucket(tenant, time) {
   return bucket
 }
 
+/**
+ * Buckets one counted item belongs to: the tenant total, plus the Asia/Shanghai
+ * day of `time`. A record without a usable timestamp stays in the total only, so
+ * it cannot open a day or an active day.
+ */
+function bucketsOf(tenant, time) {
+  return Number.isFinite(time) ? [tenant.total, dayBucket(tenant, time)] : [tenant.total]
+}
+
 /** Add to a counter in the tenant total and in the day of `time`. */
 function add(tenant, time, counter, n = 1) {
   if (n === 0) return
-  tenant.total[counter] += n
-  dayBucket(tenant, time)[counter] += n
+  for (const bucket of bucketsOf(tenant, time)) bucket[counter] += n
 }
 
 /** Count one feature use (`count`) and/or failure (`errors`) on the day of `time`. */
 function bump(tenant, time, category, feature, count = 1, errors = 0) {
   const key = `${category}\u0000${feature}`
-  for (const bucket of [tenant.total, dayBucket(tenant, time)]) {
+  for (const bucket of bucketsOf(tenant, time)) {
     const entry = bucket.features.get(key) ?? { count: 0, errors: 0 }
     entry.count += count
     entry.errors += errors
@@ -223,6 +231,7 @@ function inWindow(time, args) {
 }
 
 function markActive(tenant, time) {
+  if (!Number.isFinite(time)) return
   dayBucket(tenant, time).active = true
   if (tenant.firstActive === undefined || time < tenant.firstActive) tenant.firstActive = time
   if (tenant.lastActive === undefined || time > tenant.lastActive) tenant.lastActive = time
@@ -372,7 +381,8 @@ function countScriptCut(tenant, args, warnings) {
       continue
     }
     const time = Date.parse(task.createdAt)
-    if (!inWindow(time, args)) continue
+    if (!Number.isFinite(time)) warnings.push(`${file}: no usable createdAt; counted without a day`)
+    else if (!inWindow(time, args)) continue
     add(tenant, time, 'scriptCutTasks')
     bump(tenant, time, 'scriptCutMode', task.mode ?? '?', 1, task.stage === 'failed' || task.error ? 1 : 0)
     bump(tenant, time, 'scriptCutStage', task.stage ?? '?')
@@ -536,6 +546,7 @@ function main() {
   let homes
   if (args.home !== undefined) {
     const home = resolve(args.home)
+    if (!existsSync(home)) fail(`DSH_HOME ${home} does not exist`)
     homes = [[args.name ?? basename(home), home]]
   } else {
     const root = resolve(args.tenants)
