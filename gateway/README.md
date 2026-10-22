@@ -2,6 +2,14 @@
 
 独立 Node 服务，公开业务入口默认 9090，正式管理 API 仅绑定 `127.0.0.1:9091/internal/admin/v1`。Baoluo 用户、角色、功能、权益、生成 overlay、登录链接、设置与审计由 Gateway 独占写入。Console 使用独立管理员与专用服务凭据；业务角色不能登录运维管理台。已验证的租户身份通过 `GET /__gw/whoami` 返回，其中 `role` 是服务端按用户表与 `harness.defaultRole` 算出的业务角色，`console` 仍表示管理台入口资格；无需登录的 `GET /__gw/status` 只标记此 Gateway 部署，不返回身份，也不授予访问权限。
 
+## 账号后端冷启动
+
+登录成功后的跳转、刷新，以及重新打开页面，如果该账号的后端还没就绪，网关立刻返回等待页，而不是空白挂起。等待页正中是 Baoluo 字样和三个跳动圆点（SpinKit three-bounce，MIT，许可声明写在页面里）。页面加载后只请求一次 `POST /__gw/prepare`。成功后浏览器跳回原来的路径、查询参数和片段，下一次请求由已就绪的后端应答。后端本来就在运行时，文档请求直接代理，不插入等待页。
+
+`POST /__gw/prepare` 只认当前会话账号，内部调用 `Supervisor.ensureReady`。同一账号多个标签页的并发请求共享这一次启动，不会再排队重试。查询参数或正文里的 `user` 如果不是当前账号，返回 403，并且不会启动或查询那个账号，也不会顺带启动当前账号。未登录或会话过期返回 401。后端池已满且没有可回收的空闲后端时返回 503，并带 `Retry-After: 30`。启动失败，或超过既有的 `backends.startupTimeoutSeconds`，返回 502。这三种结果都会停掉动画：失败和繁忙可以重试或重新登录，登录过期只去登录页，不会自动重新提交登录表单。不显示百分比。
+
+不新增配置项，也不改变空闲回收和启动超时。以后发布到服务机时，替换网关程序并重启网关进程即可；新路由是 `POST /__gw/prepare`，`gateway.config.yaml` 不用改。
+
 `features.yaml` 的 `kind` 支持 `chip`、`tool` 与 `service`，分别对应输入框入口、agent 工具和后台服务功能；部署中不再受此功能开关管理的共享基础行列在 `unmanagedRows`。
 
 安装与构建：`npm ci`、`npm run build`；启动：`node dist/bin.js serve`。设置 `DSH_GATEWAY_DATA` 后，配置、用户和签名密钥读取 `<data>/config`，管理状态读取 `<data>/state`，租户数据原地使用 `<data>/tenants`。必须事先生成至少 32 字符的 `internalAdmin.credentialFile`；Console 与 Gateway 读取同一专用凭据，浏览器只持有 HttpOnly 管理会话。

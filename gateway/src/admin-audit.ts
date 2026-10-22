@@ -37,6 +37,10 @@ export type AuditAction =
   | 'role.entitlements'
   /** A role's business features were switched on or off. */
   | 'role.features'
+  /** Capability definitions were reconciled onto existing role grants. */
+  | 'capabilities.reconcile'
+  /** An operator confirmed a role's current capability grants and denials. */
+  | 'role.capabilities-review'
   /** A role was deleted. */
   | 'role.delete'
   /** The tenant template directory was changed in the console. */

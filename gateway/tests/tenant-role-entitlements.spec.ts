@@ -165,7 +165,8 @@ describe('the rolePatches deployment setting', () => {
   })
 
   it('ships an overlay file for every role the default deployment names', async () => {
-    const shipped = loadGatewayConfig()
+    // The real gateway.config.yaml stays out of the repository.
+    const shipped = loadGatewayConfig(resolve(REPO_ROOT, 'gateway.config.example.yaml'))
     expect(Object.keys(shipped.rolePatches).sort()).toEqual(['admin', 'member'])
     expect(shipped.rolePatches[shipped.defaultRole]).toBeDefined()
     for (const path of Object.values(shipped.rolePatches).flat()) {

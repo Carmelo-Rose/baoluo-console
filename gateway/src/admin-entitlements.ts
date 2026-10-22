@@ -23,6 +23,7 @@ import yaml from 'js-yaml'
 import { loadCordisYaml } from './cordis-yaml.ts'
 import { assertAdmin, assertRoleDeletable } from './admin-authorization.ts'
 import { appendAudit } from './admin-audit.ts'
+import type { ReviewedCapabilities } from './admin-capabilities.ts'
 import { featureRowPatches, loadFeatureCatalog, type FeatureCatalog, type FeatureRowPatch } from './admin-features.ts'
 import type { GatewayConfig } from './config.ts'
 import { isValidRole, loadUsers } from './users.ts'
@@ -111,6 +112,11 @@ export interface ConsoleRole {
   readonly entitlements?: EntitlementDraft
   /** Business features the console switched on or off, by feature id (admin-features.ts). */
   readonly features?: Readonly<Record<string, boolean>>
+  /**
+   * Capability definitions an operator has already reviewed for this role,
+   * including deliberate denials. Absent until admin-capabilities.ts records one.
+   */
+  readonly reviewedCapabilities?: ReviewedCapabilities
 }
 
 /** The console's own state file contents. */
@@ -426,6 +432,7 @@ export function listRoles(config: GatewayConfig, state: ConsoleState): ConsoleRo
       isProtected: true,
       ...entry?.entitlements === undefined ? {} : { entitlements: entry.entitlements },
       ...entry?.features === undefined ? {} : { features: entry.features },
+      ...entry?.reviewedCapabilities === undefined ? {} : { reviewedCapabilities: entry.reviewedCapabilities },
     })
   }
   for (const role of state.roles) {

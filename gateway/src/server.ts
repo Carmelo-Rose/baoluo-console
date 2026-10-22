@@ -9,8 +9,10 @@
  *   POST /__gw/link     consume the link, mint `dsh-gw`, redirect to /
  *   GET  /__gw/status   identify a Gateway deployment without exposing identity
  *   GET  /__gw/whoami   the signed-in user as JSON, for the tenant's sidebar account menu
+ *   POST /__gw/prepare  start the signed-in account's backend; see {@link Gateway.prepare}
  *   /__gw/admin*        the admin console, for holders of an `admin.roles` role
- *   *                   require `dsh-gw`, then proxy to that user's backend
+ *   *                   require `dsh-gw`; a document whose backend is not ready gets the
+ *                       waiting page, and everything else proxies to that user's backend
  *
  * The admin console is mounted here, in the gateway, rather than in a tenant
  * backend for two reasons: this is the only process outside every tenant's
@@ -26,7 +28,7 @@ import { effectiveLuopan } from './console-settings.ts'
 import { readBody } from './http-body.ts'
 import { InternalAdmin } from './internal-admin.ts'
 import { consumeLoginLink, LOGIN_LINK_PATH, peekLoginLink } from './login-links.ts'
-import { renderAccountPage, renderLinkConfirmPage, renderLoginPage, renderStatusPage } from './login-page.ts'
+import { renderAccountPage, renderLinkConfirmPage, renderLoginPage, renderStatusPage, renderWaitingPage } from './login-page.ts'
 import { handleLuopanDelivery, LUOPAN_DELIVERIES_PATH } from './luopan-deliveries.ts'
 import { reportDestination, signReportReturn, verifyReportReturn } from './report-return.ts'
 import { proxyHttp, proxyUpgrade } from './proxy.ts'
@@ -43,6 +45,11 @@ const LOGIN_PATH = '/__gw/login'
 const LOGOUT_PATH = '/__gw/logout'
 const STATUS_PATH = '/__gw/status'
 const WHOAMI_PATH = '/__gw/whoami'
+/** Starts only the signed-in account's backend. See {@link Gateway.prepare}. */
+const PREPARE_PATH = '/__gw/prepare'
+
+/** Shown when the backend pool is full and no idle backend can be reclaimed. */
+const BUSY_DETAIL = '当前同时在线的会话已达上限，请稍后重试，或让暂时不用的同事关掉页面。'
 
 function sendHtml(res: ServerResponse, status: number, html: string, extra: Record<string, string> = {}): void {
   res.writeHead(status, {
@@ -57,6 +64,65 @@ function sendHtml(res: ServerResponse, status: number, html: string, extra: Reco
 function redirect(res: ServerResponse, location: string, extra: Record<string, string> = {}): void {
   res.writeHead(302, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...extra })
   res.end()
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    ...extra,
+  })
+  res.end(JSON.stringify(body))
+}
+
+/**
+ * A browser document navigation. API calls, gateway routes, and requests that
+ * do not ask for HTML keep the existing proxy path so a script is never handed
+ * the waiting page.
+ * @param req - the client request.
+ * @param path - pathname only.
+ * @returns true when the response should be the waiting page if the backend is down.
+ */
+function wantsDocument(req: IncomingMessage, path: string): boolean {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false
+  if (path.startsWith('/api') || path.startsWith('/__gw')) return false
+  const accept = req.headers.accept
+  if (accept === undefined || accept.trim() === '') return true
+  return accept.includes('text/html')
+}
+
+/**
+ * Login names a prepare request explicitly targets. An empty body names nobody,
+ * which means "the session account". Invalid JSON is refused rather than ignored.
+ * @param req - the client request.
+ * @param body - the request body; empty when the client sent none.
+ * @param requestUrl - parsed request URL.
+ * @returns the named accounts, or undefined when the body cannot be read as claimed.
+ */
+function namedAccounts(req: IncomingMessage, body: string, requestUrl: URL): string[] | undefined {
+  const names: string[] = []
+  const fromQuery = requestUrl.searchParams.get('user')
+  if (fromQuery !== null && fromQuery !== '') names.push(fromQuery)
+  if (body === '') return names
+  const contentType = req.headers['content-type'] ?? ''
+  if (contentType.includes('application/json')) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(body)
+    } catch {
+      return undefined
+    }
+    if (typeof parsed !== 'object' || parsed === null || !('user' in parsed)) return names
+    const user = (parsed as { user: unknown }).user
+    if (user === undefined || user === '') return names
+    if (typeof user !== 'string') return undefined
+    names.push(user)
+    return names
+  }
+  const user = new URLSearchParams(body).get('user')
+  if (user !== null && user !== '') names.push(user)
+  return names
 }
 
 /** One live gateway: the public listener plus the backend pool behind it. */
@@ -191,6 +257,10 @@ export class Gateway {
       res.end(JSON.stringify({ name: user, displayName, role, console: shouldOfferConsole(this.config, user) }))
       return
     }
+    if (path === PREPARE_PATH) {
+      await this.prepare(req, res, user, requestUrl)
+      return
+    }
     // Before the proxy fallback: `/__gw/admin` is the gateway's own surface and
     // must never be forwarded to a tenant backend.
     if (isAdminPath(path)) {
@@ -289,7 +359,74 @@ export class Gateway {
     res.end('gateway: sign in at /__gw/login\n')
   }
 
+  /**
+   * Start the signed-in account's backend and report the outcome as JSON.
+   *
+   * Calls {@link Supervisor.ensureReady} for `user` only. Concurrent requests
+   * for that same account share the supervisor's single in-flight start; this
+   * method does not queue a second one or retry after a failure. A `user` in
+   * the query string or body that is not the session account is rejected with
+   * 403 and starts nothing, including the caller's own backend.
+   *
+   * - 200 `{ ready: true }` once the existing startup handshake has finished.
+   * - 401 when the session is missing or expired (handled before this method,
+   *   the same way as every other signed-in route).
+   * - 403 `{ error: "forbidden" }` when the request names another account.
+   * - 503 `{ error: "busy" }` and `Retry-After: 30` when the pool is full and
+   *   no idle backend can be reclaimed ({@link BackendsBusyError}).
+   * - 502 `{ error: "failed" }` when startup fails or the configured
+   *   `startupTimeoutMs` elapses. The timeout value is unchanged.
+   *
+   * @param req - the client request.
+   * @param res - the client response.
+   * @param user - the session account. Never taken from the request body.
+   * @param requestUrl - parsed request URL, for an explicit `user` query.
+   */
+  private async prepare(req: IncomingMessage, res: ServerResponse, user: string, requestUrl: URL): Promise<void> {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { allow: 'POST', 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
+    const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === undefined) {
+      sendJson(res, 400, { error: 'invalid', message: '请求无效，请重试。' })
+      return
+    }
+    const named = namedAccounts(req, body, requestUrl)
+    if (named === undefined) {
+      sendJson(res, 400, { error: 'invalid', message: '请求无效，请重试。' })
+      return
+    }
+    if (named.some(name => name !== user)) {
+      console.log(`gateway: ${user} refused a prepare request for another account from ${req.socket.remoteAddress ?? 'unknown'}`)
+      sendJson(res, 403, { error: 'forbidden', message: '不能准备其他账号的后端。' })
+      return
+    }
+    try {
+      await this.supervisor.ensureReady(user)
+    } catch (error) {
+      const busy = error instanceof BackendsBusyError
+      const message = error instanceof Error ? error.message : String(error)
+      if (!busy) console.error(`gateway: ${message}`)
+      if (busy) {
+        sendJson(res, 503, { error: 'busy', message: BUSY_DETAIL }, { 'retry-after': '30' })
+        return
+      }
+      sendJson(res, 502, { error: 'failed', message })
+      return
+    }
+    sendJson(res, 200, { ready: true })
+  }
+
   private async forward(req: IncomingMessage, res: ServerResponse, user: string): Promise<void> {
+    const path = new URL(req.url ?? '/', 'http://gateway.invalid').pathname
+    // Answer before ensureReady so a cold document is never a blank stall.
+    // The page calls /__gw/prepare, which is what actually starts the backend.
+    if (wantsDocument(req, path) && !this.supervisor.isReady(user)) {
+      sendHtml(res, 200, renderWaitingPage())
+      return
+    }
     let backend
     try {
       backend = await this.supervisor.ensureReady(user)
@@ -309,7 +446,7 @@ export class Gateway {
       return
     }
     sendHtml(res, busy ? 503 : 502, busy
-      ? renderStatusPage('服务器繁忙', '当前同时在线的会话已达上限，请稍后重试，或让暂时不用的同事关掉页面。')
+      ? renderStatusPage('服务器繁忙', BUSY_DETAIL)
       : renderStatusPage('后端启动失败', message), busy ? { 'retry-after': '30' } : {})
   }
 
