@@ -1,6 +1,6 @@
 # Baoluo Gateway
 
-独立 Node 服务，公开业务入口默认 9090，正式管理 API 仅绑定 `127.0.0.1:9091/internal/admin/v1`。Baoluo 用户、角色、功能、权益、生成 overlay、登录链接、设置与审计由 Gateway 独占写入。Console 使用独立管理员与专用服务凭据；业务角色不能登录运维管理台。已验证的租户身份通过 `GET /__gw/whoami` 返回；无需登录的 `GET /__gw/status` 只标记此 Gateway 部署，不返回身份，也不授予访问权限。
+独立 Node 服务，公开业务入口默认 9090，正式管理 API 仅绑定 `127.0.0.1:9091/internal/admin/v1`。Baoluo 用户、角色、功能、权益、生成 overlay、登录链接、设置与审计由 Gateway 独占写入。Console 使用独立管理员与专用服务凭据；业务角色不能登录运维管理台。已验证的租户身份通过 `GET /__gw/whoami` 返回，其中 `role` 是服务端按用户表与 `harness.defaultRole` 算出的业务角色，`console` 仍表示管理台入口资格；无需登录的 `GET /__gw/status` 只标记此 Gateway 部署，不返回身份，也不授予访问权限。
 
 `features.yaml` 的 `kind` 支持 `chip`、`tool` 与 `service`，分别对应输入框入口、agent 工具和后台服务功能；部署中不再受此功能开关管理的共享基础行列在 `unmanagedRows`。
 
