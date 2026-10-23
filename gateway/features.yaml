@@ -44,6 +44,12 @@ features:
     description: 抠图、白底主图/SKU 图、付费详情页槽位和排版（product_set 后台任务）。
     rows: [ui-product-pipeline, tool-product-pipeline, product-pipeline]
 
+  - id: product-compliance
+    kind: chip
+    name: 商品违禁检测
+    description: 检查商品图文和淘宝商品页，保存带证据的检测报告。
+    rows: [ui-product-compliance, tool-product-compliance, product-compliance]
+
   - id: dewu-sourcing
     kind: chip
     name: 得物筛款

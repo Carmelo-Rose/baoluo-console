@@ -54,6 +54,7 @@ harness:
   # Applied in order; a later --patch overrides an earlier one per row id.
   patches:
     - bundle/product-pipeline.cordis.yml
+    - bundle/product-compliance.cordis.yml
     - tenant.cordis.patch.yml
   # Per-role overlays, appended AFTER `patches` for the logged-in user's role,
   # so a role row wins over the shared tenant hardening it targets. The role
