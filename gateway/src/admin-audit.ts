@@ -49,6 +49,7 @@ export type AuditAction =
   | 'settings.luopan'
   /** The non-administrator thinking effort was changed in the console. */
   | 'settings.reasoning'
+  | 'settings.model-provider'
   /** A tenant backend was stopped so a change would take effect. */
   | 'tenant.restart'
   /** A feedback entry's triage status, tags, or remark changed in the console. */

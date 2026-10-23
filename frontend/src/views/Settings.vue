@@ -5,11 +5,33 @@ import PageHead from '../components/PageHead.vue';
 import GatewayGuard from '../components/GatewayGuard.vue';
 import { useConsole } from '../store';
 import { send } from '../api';
-import type { ReasoningEffort } from '../types';
+import type { ModelProvider, ReasoningEffort } from '../types';
 const store=useConsole();
 const path=ref('');
 const baseline=ref('');
 const busy=ref(false);
+const providerVisible=ref(false);
+const providerBusy=ref(false);
+const providerError=ref('');
+const editingId=ref<string|null>(null);
+const providerForm=ref({name:'',api:'openai-completions' as ModelProvider['api'],baseURL:'',models:'',apiKey:''});
+function resetProvider(){providerError.value='';editingId.value=null;providerForm.value={name:'',api:'openai-completions',baseURL:'',models:'',apiKey:''};}
+function openProvider(provider?:ModelProvider){resetProvider();if(provider){editingId.value=provider.id;providerForm.value={name:provider.name,api:provider.api,baseURL:provider.baseURL,models:provider.models.join('\n'),apiKey:''};}providerVisible.value=true;}
+async function saveProvider(){
+  if(providerBusy.value)return false;
+  providerBusy.value=true;providerError.value='';
+  const data={...providerForm.value,models:providerForm.value.models.split(/[\n,]/u).map(value=>value.trim()).filter(Boolean)};
+  try{
+    await send(editingId.value ? 'PUT' : 'POST', '/api/baoluo/settings/model-providers'+(editingId.value ? '/'+encodeURIComponent(editingId.value) : ''),data);
+    await store.refreshBaoluo();Message.success('模型供应商已保存，在线成员重启后生效');resetProvider();return true;
+  }catch(e){providerError.value=(e as Error).message;return false;}finally{providerBusy.value=false;}
+}
+function removeProvider(provider:ModelProvider){
+  Modal.confirm({title:'删除模型供应商',content:`删除 ${provider.name} 后，该供应商在成员后端重启后不可用。`,okText:'删除',cancelText:'取消',onOk:async()=>{
+    try{await send('DELETE','/api/baoluo/settings/model-providers/'+encodeURIComponent(provider.id));await store.refreshBaoluo();Message.success('供应商已删除，在线成员重启后生效');}
+    catch(e){Message.error((e as Error).message);throw e;}
+  }});
+}
 watch(()=>store.settings?.template,template=>{if(template && path.value===baseline.value){path.value=template.path;baseline.value=template.path;}},{immediate:true});
 const labels:Record<string,string>={listen:'监听地址',adminRoles:'业务管理员角色',defaultRole:'默认角色',maxActive:'同时在线后端上限',idleTimeout:'空闲回收',startupTimeout:'启动超时',sessionMaxAge:'业务登录有效期',loginLinkTtl:'登录链接有效期',tenantRoot:'租户目录',repoRoot:'代码目录',patches:'共享配置层',rolePatches:'角色配置层',overlayDir:'管理台生成目录',featureCatalogFile:'功能目录'};
 const runtime=computed(()=>Object.entries(store.settings?.runtime || {}).map(([key,value])=>({label:labels[key] || key,value:Array.isArray(value) ? value.join('、') : value && typeof value==='object' ? Object.entries(value).map(([k,v])=>k + '：' + (Array.isArray(v) ? v.join('、') : v)).join('\n') : String(value ?? '—')})));
@@ -33,8 +55,17 @@ async function saveEffort(value:ReasoningEffort|null){
 }
 </script>
 <template>
-  <PageHead title="系统设置" description="管理新成员目录模板和成员思考档位，并查看网关运行参数。" />
+  <PageHead title="系统设置" description="管理模型供应商、新成员目录模板和成员思考档位，并查看网关运行参数。" />
   <GatewayGuard section="settings"><template v-if="store.settings">
+    <a-card title="模型供应商" :bordered="false">
+      <template #extra><a-button type="primary" @click="openProvider()">新增供应商</a-button></template>
+      <p>支持 OpenAI 兼容接口。保存后为新启动的成员后端注册模型路由；在线成员需重启后端，模型选择权限仍遵循现有设置。成员原有模型设置文件不被改写。</p>
+      <a-empty v-if="!(store.settings.modelProviders || []).length" description="尚未配置模型供应商" />
+      <div v-for="provider in store.settings.modelProviders || []" :key="provider.id" class="provider-row">
+        <div><strong>{{ provider.name }}</strong><div class="secondary small mono">{{ provider.baseURL }}</div><div class="secondary small">{{ provider.models.join('、') }} · 密钥{{ provider.hasKey ? '已配置' : '未配置' }}</div></div>
+        <a-space><a-button size="small" :aria-label="'编辑 '+provider.name" @click="openProvider(provider)">编辑</a-button><a-button size="small" status="danger" :aria-label="'删除 '+provider.name" @click="removeProvider(provider)">删除</a-button></a-space>
+      </div>
+    </a-card>
     <a-card title="新员工模板" :bordered="false">
       <template #extra><a-tag>{{ store.settings.template.source==='console' ? '管理台设置' : '配置文件' }}</a-tag></template>
       <p>新成员第一次登录时，从服务机目录复制个人配置。已有个人目录不受影响。</p>
@@ -53,4 +84,18 @@ async function saveEffort(value:ReasoningEffort|null){
     <a-card title="运行参数" :bordered="false" class="section-card"><template #extra><a-tag>只读</a-tag></template><a-descriptions :data="runtime" :column="1" :label-style="{width:'180px'}" :value-style="{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}" /></a-card>
     <a-card title="配置生效方式" :bordered="false" class="section-card"><a-typography-paragraph>角色、功能与配额在后端启动时组装。在线成员需要重启后端才生效；网关运行参数需修改配置文件并重启网关。</a-typography-paragraph></a-card>
   </template></GatewayGuard>
+  <a-modal v-model:visible="providerVisible" :title="editingId ? '编辑模型供应商' : '新增模型供应商'" :on-before-ok="saveProvider" :ok-loading="providerBusy" :mask-closable="!providerBusy" :closable="!providerBusy" ok-text="保存" @cancel="resetProvider" @close="resetProvider">
+    <a-alert v-if="providerError" type="error" :title="providerError" class="section-alert" />
+    <a-form :model="providerForm" layout="vertical">
+      <a-form-item label="供应商名称"><a-input v-model="providerForm.name" :input-attrs="{'aria-label':'供应商名称'}" /></a-form-item>
+      <a-form-item label="接口协议"><a-select v-model="providerForm.api" aria-label="接口协议"><a-option value="openai-completions">OpenAI Chat Completions</a-option><a-option value="openai-responses">OpenAI Responses</a-option></a-select></a-form-item>
+      <a-form-item label="API 地址"><a-input v-model="providerForm.baseURL" placeholder="https://api.example.com/v1" :input-attrs="{'aria-label':'API 地址'}" /></a-form-item>
+      <a-form-item label="可用模型 ID（每行一个）"><a-textarea v-model="providerForm.models" :textarea-attrs="{'aria-label':'可用模型 ID'}" /></a-form-item>
+      <a-form-item :label="editingId ? '替换 API 密钥（留空保留原密钥）' : 'API 密钥'"><a-input-password v-model="providerForm.apiKey" autocomplete="new-password" :input-attrs="{'aria-label':'API 密钥',autocomplete:'new-password'}" /></a-form-item>
+    </a-form>
+  </a-modal>
 </template>
+<style scoped>
+.provider-row{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 0;border-top:1px solid var(--color-border-2)}
+.provider-row:first-of-type{border-top:0}
+</style>

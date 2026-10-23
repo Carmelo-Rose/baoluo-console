@@ -15,10 +15,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { handleAdminRequest, isAdminPath } from '../src/admin-routes.ts'
 import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate } from '../src/console-settings.ts'
+import { modelProviderLaunch, modelProvidersFile, putModelProvider, syncModelCredentials } from '../src/model-providers.ts'
 import { consumeLoginLink, issueLoginLink } from '../src/login-links.ts'
 import { loadUsers } from '../src/users.ts'
 import type { GatewayConfig } from '../src/config.ts'
-import { Supervisor, type TenantBackend } from '../src/supervisor.ts'
+import { Supervisor, tenantLaunch, launchSignature, type TenantBackend } from '../src/supervisor.ts'
+import { isJsExpr, loadCordisYaml } from '../src/cordis-yaml.ts'
 
 const roots: string[] = []
 
@@ -237,6 +239,88 @@ describe('a caller who is not an admin', () => {
     }))
     expect(res.status).toBe(404)
     expect(() => readFileSync(config.consoleStateFile, 'utf8')).toThrow()
+  })
+})
+
+describe('model provider settings', () => {
+  const draft = { name: 'Mock Vendor', api: 'openai-completions', baseURL: 'https://mock.example/v1', models: ['mock-chat'], apiKey: 'fake-test-key-only' }
+
+  it('saves a route for tenant model calls without exposing or overwriting its key', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const endpoint = '/__gw/admin/api/settings/model-providers'
+    const added = await call(config, 'ann', request('POST', endpoint, { origin: `http://${HOST}`, body: draft }))
+    expect(added.status).toBe(200)
+    expect(added.body).not.toContain(draft.apiKey)
+    const id = (added.json().provider as { id: string }).id
+    const settings = await call(config, 'ann', request('GET', '/__gw/admin/api/settings'))
+    expect(settings.body).not.toContain(draft.apiKey)
+    expect((settings.json().modelProviders as { hasKey: boolean }[])[0]?.hasKey).toBe(true)
+    expect(readFileSync(modelProvidersFile(config), 'utf8')).toContain(draft.apiKey)
+
+    const duplicate = await call(config, 'ann', request('POST', endpoint, { origin: `http://${HOST}`, body: draft }))
+    expect(duplicate.status).toBe(400)
+    expect(duplicate.body).not.toContain(draft.apiKey)
+    const edited = await call(config, 'ann', request('PUT', `${endpoint}/${id}`, { origin: `http://${HOST}`, body: { ...draft, name: 'Updated Vendor', apiKey: '' } }))
+    expect(edited.status).toBe(200)
+    expect(readFileSync(modelProvidersFile(config), 'utf8')).toContain(draft.apiKey)
+
+    const launch = modelProviderLaunch(config)
+    const patch = readFileSync(launch.patch!, 'utf8')
+    expect(patch).toContain(id)
+    expect(patch).toContain('mock-chat')
+    expect(patch).not.toContain(draft.apiKey)
+    const rows = loadCordisYaml(patch) as { id: string; config: { providers: Record<string, unknown> } }[]
+    expect(rows[0]?.id).toBe('llm-pi-ai')
+    expect(rows[0]?.config.providers[id]).toBeDefined()
+    expect(JSON.stringify(launch.env)).not.toContain(draft.apiKey)
+    const home = join(config.tenantRoot, 'bob')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, '.credentials.yaml'), 'version: 1\nrefs:\n  OTHER_KEY: preserved\nrecords:\n  llm-pi-ai/mock:\n    kind: api-key\n')
+    syncModelCredentials(config, home)
+    const credentials = readFileSync(join(home, '.credentials.yaml'), 'utf8')
+    expect(credentials).toContain(draft.apiKey)
+    expect(credentials).toContain('OTHER_KEY: preserved')
+    expect(credentials).toContain('llm-pi-ai/mock')
+    mkdirSync(join(home, 'profiles', 'web'), { recursive: true })
+    writeFileSync(join(home, 'profiles', 'web', 'cordis.patch.yml'), '- id: llm-pi-ai\n  config:\n    providers:\n      user-route:\n        api: openai-completions\n        baseURL: !!js "process.env.USER_MODEL_BASE_URL || \'https://user.example/v1\'"\n        models:\n          - id: user-model\n')
+    const record = { user: 'bob', home, port: 31001 }
+    const managed = { workspacesRoot: join(home, 'workspaces'), scratchRoot: join(home, 'scratch'), retiredRoot: join(home, 'retired-workspaces') }
+    const plan = tenantLaunch(config, record, managed, { rolePatches: [], isAdmin: false })
+    const tenantPatch = join(home, 'baoluo-model-providers.cordis.patch.yml')
+    expect(plan.args).toContain(tenantPatch)
+    const tenantRows = loadCordisYaml(readFileSync(tenantPatch, 'utf8')) as { config: { providers: Record<string, unknown> } }[]
+    expect(tenantRows[0]?.config.providers['user-route']).toBeDefined()
+    expect(tenantRows[0]?.config.providers[id]).toBeDefined()
+    expect(isJsExpr((tenantRows[0]?.config.providers['user-route'] as { baseURL: unknown }).baseURL)).toBe(true)
+    expect(JSON.stringify(plan.env)).not.toContain(draft.apiKey)
+    const signature = launchSignature(plan.args, plan.env)
+    putModelProvider(config, 'ann', { ...draft, name: 'Updated Vendor', apiKey: 'rotated-test-key-only' }, id)
+    const rotated = tenantLaunch(config, record, managed, { rolePatches: [], isAdmin: false })
+    expect(launchSignature(rotated.args, rotated.env)).not.toBe(signature)
+    const denied = await call(config, 'bob', request('POST', endpoint, { origin: `http://${HOST}`, body: draft }))
+    expect(denied.status).toBe(404)
+    expect(readFileSync(config.auditFile, 'utf8')).not.toContain(draft.apiKey)
+
+    const deleted = await call(config, 'ann', request('DELETE', `${endpoint}/${id}`, { origin: `http://${HOST}` }))
+    expect(deleted.status).toBe(200)
+    expect(modelProviderLaunch(config).patch).toBeUndefined()
+    syncModelCredentials(config, home)
+    expect(readFileSync(join(home, '.credentials.yaml'), 'utf8')).not.toContain(draft.apiKey)
+  })
+
+  it('rejects malformed endpoints and model IDs before saving', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const endpoint = '/__gw/admin/api/settings/model-providers'
+    for (const body of [
+      { ...draft, baseURL: 'http://outside.example/v1' },
+      { ...draft, baseURL: 'https://user:pass@mock.example/v1' },
+      { ...draft, models: ['same', 'same'] },
+    ]) {
+      const response = await call(config, 'ann', request('POST', endpoint, { origin: `http://${HOST}`, body }))
+      expect(response.status).toBe(400)
+      expect(response.body).not.toContain(draft.apiKey)
+    }
+    expect(existsSync(modelProvidersFile(config))).toBe(false)
   })
 })
 
