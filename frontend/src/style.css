@@ -140,3 +140,16 @@ a { text-decoration: none; }
 @media (max-width:1000px) { .overview-grid { grid-template-columns: 1fr; } .stats-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media (max-width:600px) { .layout-navbar { padding: 0 12px; gap: 3px; } .brand { width: auto; font-size: 16px; } .brand span { display: none; } .brand-icon { font-size: 22px; } .connection,.account span:not(.arco-avatar-text) { display: none; } .breadcrumb { margin-left: 16px; } .page-content { padding: 16px; } .page-head { align-items: flex-start; flex-wrap: wrap; margin-bottom: 20px; } .page-head h1 { font-size: 22px; } .arco-card-body { padding: 14px; } .search-input { width: 100%; } .filter-input { flex: 1; min-width: 120px; } .recipient-head { display: none; } .recipient-row { grid-template-columns: minmax(0,1fr) 36px; } .recipient-row>div { grid-column: 1/3; } .quota-head { flex-wrap: wrap; } .login-link-row { grid-template-columns: minmax(0,1fr) 70px; } .login-link-row>strong { grid-column: 1/3; } .login-link-row>.secondary { grid-column: 1/3; } .usage-rank { grid-template-columns: 20px minmax(0,1fr) 52px 48px; } .usage-rank-track, .usage-rank-track-head, .usage-rank-tenants { display: none; } .usage-rank-compact { grid-template-columns: minmax(0,1fr) 44px 44px; } .usage-trend-axis span:nth-child(even) { visibility: hidden; } .usage-drawer-stats { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { transition: none !important; animation: none !important; } }
+
+.menu-edit-bar { display: flex; gap: 4px; padding: 12px 4px 4px; }
+.menu-edit-group { margin-bottom: 4px; border-radius: 6px; border: 1px dashed transparent; }
+.menu-edit-group.is-over { border-color: rgb(var(--primary-6)); background: rgb(var(--primary-1)); }
+.menu-edit-title { display: flex; align-items: center; gap: 4px; padding: 10px 4px 4px; font-size: 12px; letter-spacing: .3px; color: var(--color-text-3); cursor: grab; }
+.menu-edit-item { display: flex; align-items: center; gap: 8px; height: 40px; margin: 3px 0; padding: 0 4px; border-radius: 6px; color: var(--color-text-2); background: var(--color-fill-1); cursor: grab; border: 1px solid transparent; }
+.menu-edit-item.is-dragging { opacity: .4; }
+.menu-edit-item.is-over { border-color: rgb(var(--primary-6)); background: rgb(var(--primary-1)); }
+.menu-edit-grip { color: var(--color-text-4); flex-shrink: 0; }
+.menu-edit-icon { font-size: 18px; flex-shrink: 0; }
+.menu-edit-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-edit-step { margin-left: auto; display: flex; flex-shrink: 0; }
+.menu-edit-title .menu-edit-step { margin-left: auto; }
