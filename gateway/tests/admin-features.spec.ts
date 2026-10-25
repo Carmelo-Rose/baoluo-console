@@ -161,6 +161,8 @@ describe('checking the catalog against the tenant composition', () => {
     shipped.baseCompositionFiles = ['tests/fixtures/base.cordis.patch.yml', 'tests/fixtures/web.cordis.patch.yml']
     const catalog = loadFeatureCatalog(shipped)
     expect(catalog.features.length).toBeGreaterThan(0)
+    expect(catalog.features.find(feature => feature.id === 'product-compliance')?.rows)
+      .toEqual(['ui-product-compliance', 'tool-product-compliance', 'product-compliance'])
     expect(() => { assertFeaturesComposed(shipped, catalog) }).not.toThrow()
   })
 })

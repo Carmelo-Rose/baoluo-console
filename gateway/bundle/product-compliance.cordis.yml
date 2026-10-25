@@ -1,0 +1,18 @@
+# Product compliance is optional; this overlay mounts its Host service,
+# model-facing tools, and browser UI only in deployments that configure it.
+- insert:
+    - id: product-compliance
+      name: '@deepseek-ai/dsh-product-compliance'
+      config:
+        roots: !!js "[{ id: 'p', label: 'P盘', path: process.env.PRODUCT_COMPLIANCE_P_ROOT || process.env.PRODUCT_DETAIL_ROOT || 'P:/团队空间/包罗/【Agent生成导出-待审】' }, { id: 'z', label: 'Z盘', path: process.env.PRODUCT_COMPLIANCE_Z_ROOT || process.env.PRODUCT_SOURCE_ROOT || 'Z:/' }]"
+        visionBaseUrl: !!js process.env.PRODUCT_COMPLIANCE_VISION_BASE_URL || 'https://api.deepseek.com'
+        visionModel: !!js process.env.PRODUCT_COMPLIANCE_VISION_MODEL || 'deepseek-flash'
+        visionApiKeyEnv: !!js process.env.PRODUCT_COMPLIANCE_VISION_KEY_ENV || 'DEEPSEEK_API_KEY'
+        browserProfileDir: !!js "process.env.DSH_HOME ? process.env.DSH_HOME + '/product-compliance/browser-profile' : undefined"
+        visionDisableThinking: true
+        browserDnsServers: !!js "(process.env.PRODUCT_COMPLIANCE_DNS_SERVERS || '192.168.1.1').split(',').map(value => value.trim())"
+        browserChannel: chrome
+    - id: tool-product-compliance
+      name: '@deepseek-ai/dsh-tool-product-compliance'
+    - id: ui-product-compliance
+      name: '@deepseek-ai/dsh-ui-product-compliance'
