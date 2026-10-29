@@ -1,0 +1,28 @@
+{
+  "date": "2026-10-08",
+  "timezone": "America/Los_Angeles",
+  "console": {
+    "path": "D:\\workspace\\Baoluo_Control\\console",
+    "commit": "9dd2914507174fd81846af4790da676dda364445",
+    "release": "D:/hyk_sort/releases/baoluo-console-20261007-management-sync"
+  },
+  "gateway": {
+    "path": "D:\\workspace\\Baoluo_Control\\baoluo-gateway",
+    "commit": "318fc880734bb93304a65f75b0f66c4d29bb44f5",
+    "release": "D:/hyk_sort/releases/baoluo-gateway-20261008-issue24"
+  },
+  "dsh_cleanup": {
+    "path": "D:/workspace/DeepSeek_Harness",
+    "commit": "aafc4ccee902a5fe291bee4b071f2010a4348511",
+    "remote_commit": "f3644f5cbb7"
+  },
+  "runtime": {
+    "dsh_version": "0.2.1-alpha.1",
+    "bundle_version": "1.0.0",
+    "source_baseline": "5f030fd31e8d6b84d9eab2ec40e7b136d223f96",
+    "issue24_source_commit": "fd7be423f3e3db40642784b54ad355eda07c3381",
+    "release": "D:/hyk_sort/releases/baoluo-dsh-runtime-20261008-issue24"
+  },
+  "backup": null,
+  "backup_removed": "2026-10-05"
+}
