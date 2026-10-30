@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, type WriteStream } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { consoleRoleBases, loadConsoleState } from './admin-entitlements.ts'
 import { isAdminIn } from './admin-authorization.ts'
 import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
@@ -181,6 +181,8 @@ export function tenantLaunch(
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     DSH_HOME: record.home,
+    DSH_MODEL_ROUTING_FILE: join(dirname(config.consoleSettingsFile), 'model-routing.json'),
+    DSH_QIANWEN_KEY_FILE: join(dirname(config.consoleSettingsFile), '.qianwen-api-key'),
     DSH_GATEWAY_ADMIN: String(composition.isAdmin),
     DSH_GATEWAY_PUBLISHED_DIR: config.publishedDir,
     DSH_LUOPAN_TOKEN_FILE: config.luopan?.tokenFile ?? '',

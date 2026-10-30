@@ -8,6 +8,7 @@ import { loadGatewayConfig } from '../src/config.ts'
 import { InternalAdmin } from '../src/internal-admin.ts'
 import { Supervisor } from '../src/supervisor.ts'
 import { loadUsers, verifyPassword } from '../src/users.ts'
+import { initializeModelPolicy } from '../src/admin-models.ts'
 
 let root: string, server: InternalAdmin, supervisor: Supervisor, base: string
 const key = 'service-test-key-that-is-long-enough-for-signing'
@@ -41,6 +42,48 @@ beforeEach(async () => {
 })
 afterEach(() => {server.close();supervisor.shutdown();rmSync(root,{recursive:true,force:true})})
 describe('signed independent management API', () => {
+  it('does not silently recreate a missing initialized routing policy', () => {
+    const cfg = loadGatewayConfig(join(root, 'config.yaml'))
+    cfg.consoleSettingsFile = join(root, 'settings.yaml')
+    initializeModelPolicy(cfg)
+    expect(JSON.parse(readFileSync(join(root,'model-routing.json'),'utf8')).routes.conversation).toBeNull()
+    rmSync(join(root, 'model-routing.json'))
+    expect(() => initializeModelPolicy(cfg)).toThrow(/missing after initialization/)
+  })
+  it('keeps inherited routes until an authenticated administrator assigns a compatible model', async () => {
+    const get = () => fetch(base + '/models', { headers: signed('GET', '/models') })
+    expect((await fetch(base + '/models')).status).toBe(401)
+    const initial = await get()
+    const initialRevision = initial.headers.get('etag')!
+    const initialPayload = await initial.json() as { models: unknown[]; routes: Record<string, unknown>; credentialConfigured: boolean }
+    expect(initialPayload.models).toHaveLength(10)
+    expect(Object.values(initialPayload.routes)).toEqual(Array(6).fill(null))
+    expect(initialPayload.credentialConfigured).toBe(false)
+    const route = JSON.stringify({ slot:'imageToPrompt', model:'qwen3.8-flash' })
+    const noKey = await fetch(base+'/models/route', {method:'PUT', body:route, headers:signed('PUT','/models/route',route,initialRevision)})
+    expect(noKey.status).toBe(400)
+    const secret = 'test-private-api-key'
+    const keyBody = JSON.stringify({apiKey:secret})
+    const keyWrite = await fetch(base+'/models/credential', {method:'PUT', body:keyBody, headers:signed('PUT','/models/credential',keyBody,initialRevision)})
+    expect(keyWrite.status).toBe(200)
+    const revision = keyWrite.headers.get('etag')!
+    expect(revision).not.toBe(initialRevision)
+    expect((await fetch(base+'/models/route', {method:'PUT', body:route, headers:signed('PUT','/models/route',route,initialRevision)})).status).toBe(409)
+    const wrong = JSON.stringify({slot:'imageToPrompt',model:'deepseek-v4-flash-0731'})
+    expect((await fetch(base+'/models/route', {method:'PUT', body:wrong, headers:signed('PUT','/models/route',wrong,revision)})).status).toBe(400)
+    const saved = await fetch(base+'/models/route', {method:'PUT', body:route, headers:signed('PUT','/models/route',route,revision)})
+    expect(saved.status).toBe(200)
+    const listing = await get()
+    const serialized = await listing.text()
+    expect(serialized).not.toContain(secret)
+    expect(JSON.parse(serialized)).toMatchObject({credentialConfigured:true,routes:{imageToPrompt:{provider:'qianwen',model:'qwen3.8-flash'},conversation:null}})
+    expect(readFileSync(join(root,'model-routing.json'),'utf8')).not.toContain(secret)
+    expect(readFileSync(join(root,'audit.jsonl'),'utf8')).not.toContain(secret)
+    const restore = JSON.stringify({slot:'imageToPrompt',model:null})
+    const restored = await fetch(base+'/models/route', {method:'PUT', body:restore, headers:signed('PUT','/models/route',restore,listing.headers.get('etag')!)})
+    expect(restored.status).toBe(200)
+    expect((await (await get()).json() as {routes:{imageToPrompt:unknown}}).routes.imageToPrompt).toBeNull()
+  })
   it('serves tenant feedback and records triage only through signed administrator requests', async () => {
     mkdirSync(join(root,'tenants','member','storages'),{recursive:true})
     writeFileSync(join(root,'tenants','member','storages','feedback_ledger.jsonl'), JSON.stringify({

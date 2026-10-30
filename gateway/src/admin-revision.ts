@@ -5,11 +5,12 @@ import { join } from 'node:path'
 import type { ServerResponse } from 'node:http'
 import type { GatewayConfig } from './config.ts'
 import { productTemplateMetadataFile } from './product-template-metadata.ts'
+import { modelPolicyFile, modelSecretFile } from './admin-models.ts'
 
 const responses = new WeakMap<ServerResponse, GatewayConfig>()
 
 export function adminRevision(config: GatewayConfig): string {
-  const files = [config.usersFile, config.consoleStateFile, config.consoleSettingsFile, config.loginLinksFile, productTemplateMetadataFile(config)]
+  const files = [config.usersFile, config.consoleStateFile, config.consoleSettingsFile, config.loginLinksFile, productTemplateMetadataFile(config), modelPolicyFile(config), modelSecretFile(config)]
   if (config.consoleOverlayDir !== '' && existsSync(config.consoleOverlayDir)) {
     files.push(...readdirSync(config.consoleOverlayDir).sort().map(file => join(config.consoleOverlayDir, file)))
   }

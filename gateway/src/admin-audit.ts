@@ -18,6 +18,8 @@ import type { GatewayConfig } from './config.ts'
 
 /** What kind of change one audit line records. */
 export type AuditAction =
+  | 'models.credential'
+  | 'models.route'
   | 'template.creator'
   /** A person's entitlement role changed. */
   | 'user.role'

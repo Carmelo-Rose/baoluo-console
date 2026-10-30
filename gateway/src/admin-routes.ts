@@ -19,6 +19,7 @@ import {
   AdminAuthorizationError, applyUserDelete, applyUserRoleChange, assertAdmin, assertSameOrigin, effectiveRole, isAdmin,
 } from './admin-authorization.ts'
 import { appendAudit, readAudit } from './admin-audit.ts'
+import { modelPayload, setModelCredential, setModelRoute } from './admin-models.ts'
 import { sendRevision } from './admin-revision.ts'
 import {
   consoleRoleBases, createRole, deleteRole, listRoles, loadConsoleState, loadEntitlementCatalog,
@@ -738,6 +739,22 @@ export async function handleAdminRequest(
       return
     }
 
+    if (path === `${ADMIN_PATH}/api/models` && method === 'GET') {
+      sendJson(res, 200, modelPayload(config))
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/credential` && method === 'PUT') {
+      const body = await readJson(req)
+      setModelCredential(config, context.user, body?.apiKey)
+      sendJson(res, 200, { ok: true })
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/route` && method === 'PUT') {
+      const body = await readJson(req)
+      setModelRoute(config, context.user, body?.slot, body?.model)
+      sendJson(res, 200, { ok: true })
+      return
+    }
     if (path === `${ADMIN_PATH}/api/settings` && method === 'GET') {
       sendJson(res, 200, settingsPayload(config))
       return
