@@ -12,6 +12,7 @@ const Feedback = () => import('./views/Feedback.vue');
 const TemplateNames = () => import('./views/TemplateNames.vue');
 const Luopan = () => import('./views/Luopan.vue');
 const Settings = () => import('./views/Settings.vue');
+const Models = () => import('./views/Models.vue');
 const Projects = () => import('./views/Projects.vue');
 const Tasks = () => import('./views/Tasks.vue');
 const Audit = () => import('./views/Audit.vue');
@@ -30,6 +31,7 @@ export const router = createRouter({
     { path: '/baoluo/feedback', component: Feedback, meta: { title: '反馈与评价', group: 'Baoluo' } },
     { path: '/baoluo/luopan', component: Luopan, meta: { title: '罗盘报告', group: 'Baoluo' } },
     { path: '/baoluo/settings', component: Settings, meta: { title: '系统设置', group: 'Baoluo' } },
+    { path: '/baoluo/models', component: Models, meta: { title: '模型管理', group: 'Baoluo' } },
     { path: '/content/template-names', component: TemplateNames, meta: { title: '模板名称', group: '内容管理' } },
     { path: '/projects', component: Projects, meta: { title: '项目服务', group: '运维' } },
     { path: '/tasks', component: Tasks, meta: { title: '计划任务', group: '运维' } },

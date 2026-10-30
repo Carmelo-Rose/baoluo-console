@@ -223,7 +223,7 @@ describe('the administrator-only settings overlay', () => {
 })
 
 describe('the tenant launch plan', () => {
-  const settings = config({ repoRoot: '/repo', patches: ['/patches/tenant.cordis.patch.yml'] })
+  const settings = config({ repoRoot: '/repo', patches: ['/patches/tenant.cordis.patch.yml'], consoleSettingsFile: '/state/settings.yaml' })
   const record = { user: 'bob', home: '/tenants/bob', port: 3123 }
   const managed = {
     workspacesRoot: '/tenants/bob/workspaces',
@@ -254,6 +254,8 @@ describe('the tenant launch plan', () => {
     expect(admin.env.DSH_GATEWAY_ADMIN).toBe('true')
     expect(member.env.DSH_GATEWAY_ADMIN).toBe('false')
     expect(admin.env.DSH_TENANT_ROOT).toBe(managed.workspacesRoot)
+    expect(member.env.DSH_MODEL_ROUTING_FILE).toBe(join('/state', 'model-routing.json'))
+    expect(member.env.DSH_QIANWEN_KEY_FILE).toBe(join('/state', '.qianwen-api-key'))
   })
 
   it('publishes the console thinking effort to non-administrators only, and nothing from the operator shell', () => {

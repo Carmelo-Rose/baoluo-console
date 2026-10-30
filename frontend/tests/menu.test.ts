@@ -36,7 +36,7 @@ it('reorders pages and groups, persists the order and restores the default', asy
   expect(wrapper.findAll('.menu-edit-title').map(n => n.text())[0]).toBe('内容管理');
 
   await wrapper.findAll('.menu-edit-bar button')[0].trigger('click');
-  expect(labels(wrapper)).toEqual(['综合概览', '模板名称', '使用统计', '租户状态', '成员管理', '角色与权限', '商品模板统计', '反馈与评价', '系统设置', '项目服务', '计划任务', '操作记录', '管理员']);
+  expect(labels(wrapper)).toEqual(['综合概览', '模板名称', '使用统计', '租户状态', '成员管理', '角色与权限', '模型管理', '商品模板统计', '反馈与评价', '系统设置', '项目服务', '计划任务', '操作记录', '管理员']);
 
   const remounted = await mountMenu();
   expect(labels(remounted)[1]).toBe('模板名称');

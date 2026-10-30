@@ -26,6 +26,7 @@ import { loadGatewayConfig } from './config.ts'
 import { Gateway } from './server.ts'
 import { loadOrCreateSecret } from './session-cookie.ts'
 import { consoleRoleBases, loadConsoleState, syncGeneratedOverlays } from './admin-entitlements.ts'
+import { initializeModelPolicy } from './admin-models.ts'
 import { assertFeaturesComposed, loadFeatureCatalog } from './admin-features.ts'
 import { issueLoginCredentials, LOGIN_LINK_PATH } from './login-links.ts'
 import { ensureUser, loadUsers, upsertUser } from './users.ts'
@@ -159,6 +160,7 @@ function listUsers(): number {
 
 async function serve(): Promise<number> {
   const config = loadGatewayConfig()
+  initializeModelPolicy(config)
   // Before any backend spawns: a catalog row the composition lacks would leave
   // a denied feature on, and a catalog edit must reach roles already saved.
   const features = loadFeatureCatalog(config)

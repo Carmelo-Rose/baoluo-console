@@ -19,6 +19,7 @@ const defaults: MenuGroupDef<Entry>[] = [
     { key: '/baoluo/usage', title: '使用统计', icon: IconBarChart },
     { key: '/baoluo/users', title: '成员管理', icon: IconUserGroup },
     { key: '/baoluo/roles', title: '角色与权限', icon: IconSafe },
+    { key: '/baoluo/models', title: '模型管理', icon: IconSettings },
     { key: '/baoluo/luopan', title: '罗盘报告', icon: IconCompass, show: () => !!store.settings?.luopan.enabled },
     { key: '/baoluo/product-templates', title: '商品模板统计', icon: IconFile },
     { key: '/baoluo/feedback', title: '反馈与评价', icon: IconMessage },
