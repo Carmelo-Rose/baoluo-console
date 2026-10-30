@@ -19,6 +19,7 @@ import { consoleRoleBases, loadConsoleState } from './admin-entitlements.ts'
 import { isAdminIn } from './admin-authorization.ts'
 import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
 import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, type ReasoningEffort } from './console-settings.ts'
+import { modelProviderLaunch, syncModelCredentials } from './model-providers.ts'
 import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
 import { provisionTenantHome } from './tenant-template.ts'
 import { ensureTenantProfile } from './tenant-profile.ts'
@@ -169,10 +170,12 @@ export function tenantLaunch(
   managed: TenantManagedRoots,
   composition: TenantComposition,
 ): { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv } {
+  const managedModels = modelProviderLaunch(config, record.home, composition.rolePatches)
   const args = [
     config.dshCli ?? join(config.repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'), 'web',
     ...config.patches.flatMap(patch => ['--patch', patch]),
     ...composition.rolePatches.flatMap(patch => ['--patch', patch]),
+    ...(managedModels.patch === undefined ? [] : ['--patch', managedModels.patch]),
     // Last, so they follow every role layer, whether hand-written or generated.
     '--patch', join(config.policyRoot ?? config.repoRoot, 'model-selection-policy.cordis.patch.yml'),
     '--patch', join(config.policyRoot ?? config.repoRoot, 'admin-surfaces.cordis.patch.yml'),
@@ -180,6 +183,7 @@ export function tenantLaunch(
   ]
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    ...managedModels.env,
     DSH_HOME: record.home,
     DSH_GATEWAY_ADMIN: String(composition.isAdmin),
     DSH_GATEWAY_PUBLISHED_DIR: config.publishedDir,
@@ -238,6 +242,7 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv)
   hash.update(env.DSH_GATEWAY_ADMIN ?? '').update('\0').update(env.DSH_LUOPAN_SCOPE_PREFIXES ?? '')
     .update('\0').update(env.DSH_GATEWAY_PUBLISHED_DIR ?? '')
     .update('\0').update(env.DEEPSEEK_REASONING_EFFORT ?? '')
+    .update('\0').update(env.DSH_BAOLUO_MODEL_REVISION ?? '')
   return hash.digest('hex')
 }
 
@@ -474,6 +479,7 @@ export class Supervisor {
     if (template !== '' && provisionTenantHome(template, record.home)) {
       console.log(`gateway: provisioned ${record.home} from ${template}`)
     }
+    syncModelCredentials(this.config, record.home)
     const { workspacesRoot, scratchRoot, retiredRoot } = resolveTenantManagedRoots(record.home)
     ensureTenantProfile(record.home)
     for (const root of [workspacesRoot, scratchRoot, retiredRoot]) mkdirSync(root, { recursive: true })

@@ -19,9 +19,10 @@ export interface Tenant { user: string; displayName?: string; role: string; read
 export interface GatewayStatus { tenants: Tenant[]; gateway: { maxActive: number; uptime: string; idleTimeout: string; listen: string; tenantRoot: string } }
 export interface Recipient { user: string; workspaceName: string }
 export interface Lane { name: string; scopePrefixes: string[]; recipients: Recipient[]; source?: string }
+export interface ModelProvider { id: string; name: string; api: 'openai-completions' | 'openai-responses'; baseURL: string; models: string[]; hasKey: boolean }
 export interface Settings {
   template: { path: string; source: string; configPath: string; summary?: { exists: boolean; copied: string[]; skipped: string[]; dropsRecords: boolean } };
-  luopan: { enabled: boolean; lanes: Lane[] }; users: Member[];
+  luopan: { enabled: boolean; lanes: Lane[] }; users: Member[]; modelProviders: ModelProvider[];
   runtime: Record<string, unknown>;
   /** Absent from a Gateway older than the thinking-effort setting. */
   reasoning?: { effort: ReasoningEffort; source: 'default' | 'console'; choices: ReasoningEffort[] };

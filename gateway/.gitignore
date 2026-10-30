@@ -10,3 +10,6 @@ users.yaml
 *.db
 .admin-service-key
 .secret
+model-providers.yaml
+model-providers.cordis.patch.yml
+baoluo-model-providers.cordis.patch.yml

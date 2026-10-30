@@ -41,6 +41,7 @@ import { readProductTemplateNames, setProductShelfName, setProductTemplateName }
 import { readProductTemplateUsage } from './product-template-usage.ts'
 import { setTemplateCreator } from './product-template-metadata.ts'
 import { exportFeedback, FeedbackConflictError, listFeedback, parseFeedbackFilter, parseTriageRequest, putFeedbackTriage, readFeedbackItem } from './feedback-ledger.ts'
+import { deleteModelProvider, publicModelProviders, putModelProvider } from './model-providers.ts'
 
 /** Path prefix this module owns. */
 export const ADMIN_PATH = '/__gw/admin'
@@ -415,6 +416,7 @@ function settingsPayload(config: GatewayConfig): Record<string, unknown> {
       configPath: config.tenantTemplate,
       summary: template === '' ? null : describeTemplate(template),
     },
+    modelProviders: publicModelProviders(config),
     luopan: {
       enabled: luopan !== undefined && luopan.tokenFile !== '',
       lanes: Object.entries(luopan?.lanes ?? {}).map(([name, lane]) => ({
@@ -740,6 +742,32 @@ export async function handleAdminRequest(
 
     if (path === `${ADMIN_PATH}/api/settings` && method === 'GET') {
       sendJson(res, 200, settingsPayload(config))
+      return
+    }
+
+    if (path === `${ADMIN_PATH}/api/settings/model-providers` && method === 'POST') {
+      const body = await readJson(req)
+      if (body === undefined) throw new Error('请填写供应商配置')
+      const provider = putModelProvider(config, context.user, body)
+      appendAudit(config, { actor: context.user, action: 'settings.model-provider', target: provider.id, summary: `created ${provider.name}; key ${provider.hasKey ? 'configured' : 'absent'}` })
+      sendJson(res, 200, { ok: true, provider })
+      return
+    }
+
+    const providerMatch = /^\/__gw\/admin\/api\/settings\/model-providers\/([^/]+)$/u.exec(path)
+    if (providerMatch?.[1] !== undefined && (method === 'PUT' || method === 'DELETE')) {
+      const id = decodeURIComponent(providerMatch[1])
+      if (method === 'DELETE') {
+        deleteModelProvider(config, context.user, id)
+        appendAudit(config, { actor: context.user, action: 'settings.model-provider', target: id, summary: 'deleted provider' })
+        sendJson(res, 200, { ok: true })
+      } else {
+        const body = await readJson(req)
+        if (body === undefined) throw new Error('请填写供应商配置')
+        const provider = putModelProvider(config, context.user, body, id)
+        appendAudit(config, { actor: context.user, action: 'settings.model-provider', target: id, summary: `updated ${provider.name}; key ${typeof body.apiKey === 'string' && body.apiKey.trim() ? 'replaced' : 'retained'}` })
+        sendJson(res, 200, { ok: true, provider })
+      }
       return
     }
 
