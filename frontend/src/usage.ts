@@ -151,8 +151,15 @@ export function attention(rows: TenantRow[], generatedAt: number): AttentionItem
   for (const item of risky.slice(0, 3)) {
     items.push({ title: `${item.label} 出错率 ${(item.rate * 100).toFixed(0)}%`, text: `${item.count} 次调用里有 ${item.errors} 次返回错误，涉及 ${item.tenants} 个租户。` });
   }
-  const idle = rows.filter(row => row.lastActive === null || generatedAt - row.lastActive >= 7 * DAY_MS);
-  if (idle.length) items.push({ title: `${idle.length} 个租户 7 天以上未使用`, text: idle.map(row => `${row.name}（${lastActiveText(row.lastActive, generatedAt)}）`).join('、') });
+  // Members without a data directory never used the product; listing them as idle tenants floods the card.
+  const idle = rows
+    .filter(row => row.hasData && (row.lastActive === null || generatedAt - row.lastActive >= 7 * DAY_MS))
+    .sort((a, b) => (a.lastActive ?? 0) - (b.lastActive ?? 0));
+  if (idle.length) {
+    const names = idle.slice(0, 6).map(row => `${row.name}（${lastActiveText(row.lastActive, generatedAt)}）`);
+    const rest = idle.length > names.length ? ` 等 ${idle.length} 个` : '';
+    items.push({ title: `${idle.length} 个租户 7 天以上未使用`, text: names.join('、') + rest });
+  }
   const failed = rows.reduce((sum, row) => sum + row.productFailed, 0);
   if (failed) {
     const who = rows.filter(row => row.productFailed).sort((a, b) => b.productFailed - a.productFailed).slice(0, 3).map(row => `${row.name} ${row.productFailed} 次`);

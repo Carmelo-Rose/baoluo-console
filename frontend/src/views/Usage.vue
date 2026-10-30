@@ -6,7 +6,7 @@ import PageHead from '../components/PageHead.vue';
 import { api, send } from '../api';
 import { useConsole } from '../store';
 import type { UsageResponse } from '../types';
-import { attention, formatMs, lastActiveText, modelShare, rangeDays, rankFeatures, rowsCsv, tenantRows, trend, type RankTab, type TrendMetric } from '../usage';
+import { attention, dayOf, formatMs, lastActiveText, modelShare, rangeDays, rankFeatures, rowsCsv, tenantRows, trend, type RankTab, type TenantRow, type TrendMetric } from '../usage';
 
 const store = useConsole();
 const data = ref<UsageResponse | null>(null);
@@ -48,7 +48,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); });
 const status = computed(() => data.value?.status);
 const report = computed(() => data.value?.report ?? null);
 const now = computed(() => report.value?.generatedAt ?? Date.now());
-const spans = computed(() => [7, 14, 30, 90].filter(span => span <= (status.value?.days ?? 90)));
+const spans = computed(() => [1, 7, 14, 30, 90].filter(span => span <= (status.value?.days ?? 90)));
 const days = computed(() => rangeDays(now.value, range.value));
 const dateSet = computed(() => new Set(days.value.map(day => day.date)));
 const rows = computed(() => report.value ? tenantRows(report.value, dateSet.value, store.roles?.users ?? []) : []);
@@ -56,7 +56,9 @@ const filtered = computed(() => {
   const search = keyword.value.trim().toLocaleLowerCase();
   return rows.value.filter(row => !search || [row.name, row.user, row.role].some(value => value.toLocaleLowerCase().includes(search)));
 });
-const sum = (key: 'userMessages' | 'toolCalls' | 'toolErrors' | 'image2Images' | 'productOk') => rows.value.reduce((total, row) => total + row[key], 0);
+type StatKey = 'userMessages' | 'toolCalls' | 'toolErrors' | 'image2Images' | 'productOk';
+const sumOf = (list: TenantRow[], key: StatKey) => list.reduce((total, row) => total + row[key], 0);
+const sum = (key: StatKey) => sumOf(rows.value, key);
 const fmt = (value: number) => value.toLocaleString('zh-CN');
 const stats = computed(() => {
   const calls = sum('toolCalls');
@@ -65,6 +67,21 @@ const stats = computed(() => {
     { label: '用户消息', value: fmt(sum('userMessages')), hint: '日均 ' + fmt(Math.round(sum('userMessages') / range.value)) + ' 条', icon: IconMessage },
     { label: '功能调用', value: fmt(calls), hint: '出错 ' + fmt(sum('toolErrors')) + ' 次' + (calls ? ' · ' + (sum('toolErrors') / calls * 100).toFixed(1) + '%' : ''), icon: IconThunderbolt },
     { label: '产出', value: fmt(sum('image2Images') + sum('productOk')), hint: 'Image2 出图 ' + fmt(sum('image2Images')) + ' · 套图成功 ' + fmt(sum('productOk')), icon: IconImage },
+  ];
+});
+const todayDate = computed(() => dayOf(now.value));
+const todayRows = computed(() => report.value ? tenantRows(report.value, new Set([todayDate.value]), store.roles?.users ?? []) : []);
+const todayLabel = computed(() => todayDate.value.slice(5).replace('-', '/'));
+const todayScanTime = computed(() => formatMs(now.value).slice(6));
+const todayStats = computed(() => {
+  const list = todayRows.value;
+  const calls = sumOf(list, 'toolCalls');
+  const errors = sumOf(list, 'toolErrors');
+  return [
+    { label: '活跃租户', value: list.filter(row => row.activeDays > 0).length + ' / ' + list.length, hint: '有消息或任务' },
+    { label: '用户消息', value: fmt(sumOf(list, 'userMessages')), hint: '今天累计' },
+    { label: '功能调用', value: fmt(calls), hint: '出错 ' + fmt(errors) + ' 次' + (calls ? ' · ' + (errors / calls * 100).toFixed(1) + '%' : '') },
+    { label: '产出', value: fmt(sumOf(list, 'image2Images') + sumOf(list, 'productOk')), hint: 'Image2 出图 ' + fmt(sumOf(list, 'image2Images')) + ' · 套图成功 ' + fmt(sumOf(list, 'productOk')) },
   ];
 });
 const trendData = computed(() => report.value ? trend(report.value, days.value, trendMetric.value) : []);
@@ -115,7 +132,7 @@ const columns = computed((): TableColumnData[] => [
 <template>
   <PageHead title="使用统计" :description="'按租户统计消息、功能调用与产出；只读扫描各租户目录，不含任何消息内容。' + (report ? '数据更新于 ' + formatMs(report.generatedAt) + '，每 ' + (status?.intervalMinutes ?? 60) + ' 分钟自动刷新。' : '')">
     <a-radio-group v-model="range" type="button">
-      <a-radio v-for="span in spans" :key="span" :value="span">近 {{ span }} 天</a-radio>
+      <a-radio v-for="span in spans" :key="span" :value="span">{{ span === 1 ? '今日' : '近 ' + span + ' 天' }}</a-radio>
     </a-radio-group>
     <a-button :loading="status?.running" :disabled="!status?.configured" @click="refresh"><template #icon><IconRefresh /></template>{{ status?.running ? '扫描中' : '立即刷新' }}</a-button>
     <a-button :disabled="!report" @click="exportCsv"><template #icon><IconDownload /></template>导出 CSV</a-button>
@@ -129,6 +146,19 @@ const columns = computed((): TableColumnData[] => [
   </a-spin>
 
   <template v-if="report">
+    <a-card v-if="range !== 1" :bordered="false" class="today-card">
+      <div class="today-head">
+        <span class="today-title">今日</span>
+        <span class="secondary small">{{ todayLabel }} · 数据截至 {{ todayScanTime }} 的扫描，每小时更新</span>
+      </div>
+      <div class="today-metrics">
+        <div v-for="item in todayStats" :key="item.label" class="today-metric">
+          <div class="secondary small">{{ item.label }}</div>
+          <div class="today-value">{{ item.value }}</div>
+          <div class="stat-hint">{{ item.hint }}</div>
+        </div>
+      </div>
+    </a-card>
     <div class="stats-grid">
       <a-card v-for="stat in stats" :key="stat.label" :bordered="false">
         <div class="stat-top"><span>{{ stat.label }}</span><component :is="stat.icon" /></div>
@@ -175,14 +205,15 @@ const columns = computed((): TableColumnData[] => [
           <div v-for="item in attentionItems" :key="item.title" class="attention"><IconExclamationCircle /><div><strong>{{ item.title }}</strong><p>{{ item.text }}</p></div></div>
           <a-empty v-if="!attentionItems.length" description="当前没有需要关注的事项" />
         </a-card>
-        <a-card title="模型使用占比" :bordered="false">
-          <div class="secondary small">按对话轮次统计</div>
-          <div class="usage-share"><span v-for="(item, i) in share" :key="item.id" :style="{ width: item.pct + '%', background: SHARE_COLORS[i % SHARE_COLORS.length] }" /></div>
-          <div class="usage-legend"><div v-for="(item, i) in share" :key="item.id"><i :style="{ background: SHARE_COLORS[i % SHARE_COLORS.length] }" /><b class="mono">{{ item.id }}</b><em>{{ item.pct.toFixed(0) }}%</em></div></div>
-          <a-empty v-if="!share.length" description="所选时间内没有对话" />
-        </a-card>
       </div>
     </div>
+
+    <a-card title="模型使用占比" :bordered="false" class="section-card usage-card">
+      <template #extra><span class="secondary small">按对话轮次统计</span></template>
+      <div class="usage-share"><span v-for="(item, i) in share" :key="item.id" :style="{ width: item.pct + '%', background: SHARE_COLORS[i % SHARE_COLORS.length] }" /></div>
+      <div class="usage-legend usage-legend-inline"><div v-for="(item, i) in share" :key="item.id"><i :style="{ background: SHARE_COLORS[i % SHARE_COLORS.length] }" /><b class="mono">{{ item.id }}</b><em>{{ item.pct.toFixed(0) }}%</em></div></div>
+      <a-empty v-if="!share.length" description="所选时间内没有对话" />
+    </a-card>
 
     <a-card title="租户明细" :bordered="false" class="section-card">
       <div class="toolbar">

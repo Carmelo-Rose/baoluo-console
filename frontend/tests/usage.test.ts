@@ -52,7 +52,7 @@ it('ranks business features, folds Image2 jobs in, and flags error rates and idl
   expect(rankFeatures(rows, 'tool').map(item => item.id)).toEqual(['read', 'pwsh']);
   const notes = attention(rows, NOW).map(item => item.title);
   expect(notes).toContain('商品套图 出错率 12%');
-  expect(notes).toContain('2 个租户 7 天以上未使用');
+  expect(notes).toContain('1 个租户 7 天以上未使用');
   expect(notes).toContain('商品套图失败 1 次');
   expect(lastActiveText(NOW - 3_600_000, NOW)).toBe('今天 09:00');
   expect(lastActiveText(NOW - 86_400_000 * 9, NOW)).toBe('9 天前');
@@ -80,6 +80,46 @@ it('renders counters, the ranking and member names, and opens the tenant drawer'
   await flushPromises();
   expect(document.body.textContent).toContain('功能使用');
   expect(document.body.textContent).toContain('deepseek/deepseek-flash');
+});
+
+it('caps the idle list and ignores members without a data directory', () => {
+  const idleReport: UsageReportData = {
+    ...report,
+    tenants: Array.from({ length: 8 }, (_, i) => ({
+      user: `tenant-${i}`, sessionLogVersions: {}, features: [],
+      totals: { ...zero, activeDays: 1, firstActive: NOW - 30 * 86_400_000, lastActive: NOW - (10 + i) * 86_400_000 },
+      days: [],
+    })),
+  };
+  const rows = tenantRows(idleReport, dates(30), members);
+  const item = attention(rows, NOW).find(entry => entry.title.includes('未使用'))!;
+  expect(item.title).toBe('8 个租户 7 天以上未使用');
+  expect(item.text).toContain('等 8 个');
+  expect(item.text).not.toContain('tenant-0');
+  expect(item.text).not.toContain('小李');
+});
+
+it('shows a standalone today snapshot taken from the report day', async () => {
+  const wrapper = await render({ status, report });
+  const card = wrapper.find('.today-card');
+  expect(card.exists()).toBe(true);
+  expect(card.text()).toContain('今日');
+  expect(card.text()).toContain('10/21');
+  expect(card.text()).toContain('截至 10:00');
+  const metric = (label: string) => card.findAll('.today-metric').find(item => item.text().includes(label))!.text();
+  expect(metric('活跃租户')).toContain('1 / 3');
+  expect(metric('用户消息')).toContain('5');
+  expect(metric('功能调用')).toContain('30');
+  expect(metric('产出')).toContain('2');
+});
+
+it('offers a today range and hides the snapshot card there', async () => {
+  const wrapper = await render({ status, report });
+  const ranges = wrapper.findAll('.arco-radio-button').slice(0, 5);
+  expect(ranges.map(node => node.text())).toEqual(['今日', '近 7 天', '近 14 天', '近 30 天', '近 90 天']);
+  await ranges[0].find('input').setValue(true);
+  await flushPromises();
+  expect(wrapper.find('.today-card').exists()).toBe(false);
 });
 
 it('explains a missing tenant root instead of showing empty statistics', async () => {

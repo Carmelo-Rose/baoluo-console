@@ -116,9 +116,9 @@
 # base64 expansion. Restate trustedHosts: a patch replaces the whole config.
 - id: connection
   name: '@deepseek-ai/dsh-client-connection'
-  inject: [webRuntime]
+  inject: [webStartup]
   config:
-    trustedHosts: !!js ctx.webRuntime.trustedHosts
+    trustedHosts: !!js ctx.webStartup.trustedHosts
     maxRequestBodyBytes: 805306368
 
 # Model queries use the same recipient scopes as report delivery.
@@ -134,3 +134,9 @@
 # 本部署改由上面的 feedback-ledger 在本地记录，由管理台查看。
 - id: session-telemetry-otel
   disabled: true
+
+- id: ui-feature-request
+  config:
+    enabled: true
+    repository: Carmelo-Rose/deepseek-harness
+    credentialRef: GITHUB_FEATURE_REQUEST_TOKEN

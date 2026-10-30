@@ -1,4 +1,4 @@
-# Explicit opt-in product-pipeline Web overlay. The release web-app bundle remains
+﻿# Explicit opt-in product-pipeline Web overlay. The release web-app bundle remains
 # independent of experimental packages; this file adds them only through --patch.
 #
 # Web disables host `tool-jobs` so presets opt in. `product_set` starts background
@@ -53,19 +53,19 @@
     - id: tool-image-to-prompt
       name: '@deepseek-ai/dsh-tool-image-to-prompt'
       config:
-        apiKeyEnv: ARK_API_KEY
-        baseUrl: !!js process.env.PRODUCT_ANGLE_VISION_BASE_URL || 'https://ark.cn-beijing.volces.com/api/plan/v3'
-        model: !!js process.env.PRODUCT_PROMPT_VISION_MODEL || 'doubao-seed-evolving'
+        toolFeature: image_to_prompt
+        apiKeyEnv: DASHSCOPE_API_KEY
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+        model: !!js process.env.IMAGE_VISION_MODEL || 'qwen3.8-omni-flash'
 
-    # 视频反推复用 agent-plan 端点与 ARK_API_KEY；模型用 agent-plan 套餐内的
-    # doubao-seed-2.0-lite（全模态视频理解）。套餐只开放 text/image 输入，
-    # video_url 是否放行以实测为准；若要换 mini 改下面 model 即可。
+    # video reverse-prompt: DashScope qwen3.8-omni-flash (supports video_url)
     - id: tool-video-to-prompt
       name: '@deepseek-ai/dsh-tool-video-to-prompt'
       config:
-        apiKeyEnv: ARK_API_KEY
-        baseUrl: !!js process.env.PRODUCT_ANGLE_VISION_BASE_URL || 'https://ark.cn-beijing.volces.com/api/plan/v3'
-        model: doubao-seed-2.0-lite
+        toolFeature: video_to_prompt
+        apiKeyEnv: DASHSCOPE_API_KEY
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+        model: qwen3.8-omni-flash
 
     - id: product-pipeline
       name: '@deepseek-ai/dsh-product-pipeline'
@@ -89,17 +89,18 @@
         paidSlotsEnabled: !!js process.env.PRODUCT_PAID_SLOTS_ENABLED !== 'false'
         testMode: !!js process.env.PRODUCT_PIPELINE_TEST_MODE === 'true'
         angleVisionEnabled: !!js process.env.PRODUCT_ANGLE_VISION_ENABLED !== 'false'
-        angleVisionBaseUrl: !!js process.env.PRODUCT_ANGLE_VISION_BASE_URL || 'https://ark.cn-beijing.volces.com/api/plan/v3'
-        angleVisionModel: !!js process.env.PRODUCT_ANGLE_VISION_MODEL || 'doubao-seed-2.0-lite'
-        angleVisionApiKeyEnv: ARK_API_KEY
+        angleVisionBaseUrl: !!js process.env.PRODUCT_ANGLE_VISION_BASE_URL || 'https://api.deepseek.com'
+        angleVisionModel: !!js process.env.PRODUCT_ANGLE_VISION_MODEL || 'deepseek-flash'
+        angleVisionApiKeyEnv: DEEPSEEK_API_KEY
         angleVisionTimeoutMs: !!js Number(process.env.PRODUCT_ANGLE_VISION_TIMEOUT_MS || 90000)
+        angleVisionDisableThinking: true
         angleReferenceRoot: !!js process.env.PRODUCT_ANGLE_REFERENCE_ROOT
         anglePrototypeEnabled: !!js process.env.PRODUCT_ANGLE_PROTOTYPE_ENABLED !== 'false'
         anglePrototypeMinMargin: !!js Number(process.env.PRODUCT_ANGLE_PROTOTYPE_MIN_MARGIN || 0.02)
         anglePrototypeMinSimilarity: !!js Number(process.env.PRODUCT_ANGLE_PROTOTYPE_MIN_SIMILARITY || 0.75)
         # 管理台改的模板 / 模板组显示名（gateway src/product-template-names.ts 写入）；
         # 每次列模板时重读，改名不需要重启租户。非 gateway 启动时不设置。
-        templateNamesFile: !!js process.env.DSH_GATEWAY_PUBLISHED_DIR ? process.env.DSH_GATEWAY_PUBLISHED_DIR + '/product-template-names.json' : undefined
+        templateNamesFile: !!js "process.env.DSH_GATEWAY_PUBLISHED_DIR ? process.env.DSH_GATEWAY_PUBLISHED_DIR + '/product-template-names.json' : undefined"
     - id: tool-product-pipeline
       name: '@deepseek-ai/dsh-tool-product-pipeline'
     - id: ui-product-pipeline
@@ -122,9 +123,9 @@
         # Host 跑在 session 0（没桌面），直接拉起的 Chrome 看不见、没法登录。
         # 改走服务机上 /RU AILAB /IT 的交互式计划任务，Chrome 落到桌面。
         chromeStartTask: !!js process.env.ALI_BRIDGE_CHROME_TASK ?? 'DSH Chrome 1688 CDP'
-        judgeApiKeyEnv: ARK_API_KEY
-        judgeBaseUrl: !!js process.env.DEWU_JUDGE_BASE_URL || 'https://ark.cn-beijing.volces.com/api/plan/v3'
-        judgeModel: !!js process.env.DEWU_JUDGE_MODEL || 'doubao-seed-evolving'
+        judgeApiKeyEnv: DEEPSEEK_API_KEY
+        judgeBaseUrl: !!js process.env.DEWU_JUDGE_BASE_URL || 'https://api.deepseek.com'
+        judgeModel: !!js process.env.DEWU_JUDGE_MODEL || 'deepseek-flash'
         judgeTimeoutMs: !!js Number(process.env.DEWU_JUDGE_TIMEOUT_MS || 90000)
         devices: !!js (process.env.DEWU_SERIALS || '').split(',').map(s => s.trim()).filter(Boolean)
         dewu:
@@ -136,3 +137,27 @@
         dbPath: !!js process.env.LUOPAN_DB_PATH || 'D:\\workspace\\claude\\code\\luopan\\data\\compass.db'
     - id: ui-tool-luopan
       name: '@deepseek-ai/dsh-experimental-ui-tool-luopan'
+
+
+# Product compliance (商品合规/违禁检测): optional media package, enabled for all gateway tenants.
+# Official example: apps/cli/config/examples/product-compliance.cordis.yml
+# Mounted here (existing composition patch) so seal composition.patches list stays unchanged.
+- insert:
+    - id: product-compliance
+      name: '@deepseek-ai/dsh-product-compliance'
+      config:
+        roots: !!js "[{ id: 'detail', label: 'detail', path: process.env.PRODUCT_COMPLIANCE_P_ROOT || process.env.PRODUCT_DETAIL_ROOT || '' }].filter(r => r.path)"
+        visionBaseUrl: !!js process.env.PRODUCT_COMPLIANCE_VISION_BASE_URL || 'https://api.deepseek.com'
+        visionModel: !!js process.env.PRODUCT_COMPLIANCE_VISION_MODEL || 'deepseek-flash'
+        visionApiKeyEnv: !!js process.env.PRODUCT_COMPLIANCE_VISION_KEY_ENV || 'DEEPSEEK_API_KEY'
+        visionDisableThinking: !!js (process.env.PRODUCT_COMPLIANCE_VISION_BASE_URL || 'https://api.deepseek.com').includes('deepseek')
+        browserCdpUrl: !!js process.env.PRODUCT_COMPLIANCE_BROWSER_CDP_URL || undefined
+        browserTunnelUrl: !!js process.env.PRODUCT_COMPLIANCE_BROWSER_TUNNEL_URL || undefined
+        browserTunnelListenPort: !!js "process.env.PRODUCT_COMPLIANCE_BROWSER_TUNNEL_PORT ? Number(process.env.PRODUCT_COMPLIANCE_BROWSER_TUNNEL_PORT) : undefined"
+        browserAllowFakeIp: !!js process.env.PRODUCT_COMPLIANCE_ALLOW_FAKE_IP === '1'
+        browserDnsServers: !!js "process.env.PRODUCT_COMPLIANCE_DNS_SERVERS ? process.env.PRODUCT_COMPLIANCE_DNS_SERVERS.split(',').map(value => value.trim()) : []"
+        browserProfileDir: !!js "process.env.PRODUCT_COMPLIANCE_BROWSER_DIR || (process.env.DSH_HOME ? process.env.DSH_HOME + '/product-compliance/browser-profile' : undefined)"
+    - id: tool-product-compliance
+      name: '@deepseek-ai/dsh-tool-product-compliance'
+    - id: ui-product-compliance
+      name: '@deepseek-ai/dsh-ui-product-compliance'
