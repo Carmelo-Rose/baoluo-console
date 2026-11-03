@@ -20,6 +20,8 @@
 
 `features.yaml` 的 `kind` 支持 `chip`、`tool` 与 `service`，分别对应输入框入口、agent 工具和后台服务功能；部署中不再受此功能开关管理的共享基础行列在 `unmanagedRows`。
 
+功能清单包含口播去停顿的 `script-cut` 和 `ui-script-cut`。发布前须核对网关使用的 DSH 组合，以及所有已分配版本和新租户默认版本，都包含该清单所需的行；旧版 DSH 可能不包含这些插件。仓库测试样本对应现网 `devddc51111dd3` runtime，不能代替对其他版本的检查。
+
 安装与构建：`npm ci`、`npm run build`；启动：`node dist/bin.js serve`。设置 `DSH_GATEWAY_DATA` 后，配置、用户和签名密钥读取 `<data>/config`，管理状态读取 `<data>/state`，租户数据原地使用 `<data>/tenants`。必须事先生成至少 32 字符的 `internalAdmin.credentialFile`；Console 与 Gateway 读取同一专用凭据，浏览器只持有 HttpOnly 管理会话。
 
 `harness.repoRoot` 指向独立 DSH 安装目录，`harness.cli` 默认为 `node_modules/@deepseek-ai/dsh/lib/bin.js`。租户以固定版本安装产物启动 `dsh web` profile，传入本项目维护的 `bundle/product-pipeline.cordis.yml`、`bundle/product-compliance.cordis.yml`、`tenant.cordis.patch.yml` 和角色 overlay。商品违禁检测单独通过商品违禁检测 feature 开关；来源目录、DeepSeek endpoint/model/key 引用可由 `PRODUCT_COMPLIANCE_*` 环境变量覆盖，DeepSeek 检测关闭思考以保留正文输出额度；浏览器使用公司以太网 DNS `192.168.1.1`（可用逗号分隔的 `PRODUCT_COMPLIANCE_DNS_SERVERS` 覆盖），解析结果仍须为公网地址。浏览器配置保存在每个租户的 `DSH_HOME` 下。Gateway 无 DSH 工作区模块依赖；运行时不使用 tsx 或 DSH 源码路径。`dist/tenant-runner.js` 使用 IPC 监视 Gateway，Gateway 意外退出时结束其 DSH 子进程树。
@@ -75,7 +77,7 @@
 
 ## 业务登录
 
-管理台或 CLI `link` 生成一次性登录链接时，给尚未设置密码的注册账号设置初始密码 `11111111`，以独立随机盐的 scrypt 哈希写入用户表；已有密码保留。管理 API 的每条链接增加 `initialPassword` 字段：本次设置密码时返回初始密码，已有密码时返回 `null`。初始密码不写入审计，管理台复制内容包含账户名、初始密码或保留原密码说明、首页地址和一次性链接。只部署此功能不会批量补齐旧账号密码；需为无密码账号生成链接。
+管理台或 CLI `link` 生成一次性登录链接时，给尚未设置密码的注册账号设置初始密码 `111111`，以独立随机盐的 scrypt 哈希写入用户表；已有密码保留。管理 API 的每条链接增加 `initialPassword` 字段：本次设置密码时返回初始密码，已有密码时返回 `null`。初始密码不写入审计，管理台复制内容包含账户名、初始密码或保留原密码说明、首页地址和一次性链接。只部署此功能不会批量补齐旧账号密码；需为无密码账号生成链接。
 
 密码登录接受稳定账户名或唯一显示姓名，两种输入签发的 Cookie 都使用稳定账户名，租户目录及权限不变。账户名优先于同文显示名；重复姓名拒绝登录并提示使用账户名，不根据密码选择重名账号。未知姓名及错误密码不签发 Cookie。已登录浏览器可直接打开首页；链接仍为一次性，重发替换旧链接。
 

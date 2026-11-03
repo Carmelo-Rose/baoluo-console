@@ -114,23 +114,13 @@ export function publishModelPolicy(config: GatewayConfig, actor: string, tenant:
     const registry = readTenantDeployments(file)
     if (registry === undefined || registry.releases[releaseId] === undefined) throw new Error('版本尚未登记或验证')
     if (resolve(registry.tenantRoot) !== resolve(config.tenantRoot)) throw new Error('租户发布目录与网关配置不一致')
-    const policy = readModelPolicy(config)
-    if (Object.values(policy.routes).some(route => route !== null) && !existsSync(modelSecretFile(config))) throw new Error('请先配置模型密钥')
-    const content = JSON.stringify(policy) + '\n'
-    const sha256 = createHash('sha256').update(content).digest('hex')
-    // A publication owns both its route snapshot and credential reference.
-    // Rotating the draft credential must never change an older assignment.
-    const policyRevision = `policy-${sha256.slice(0, 32)}-${randomBytes(8).toString('hex')}`
-    const snapshot = join(dirname(file), 'model-policies', `${policyRevision}.json`)
-    const credential = join(dirname(file), 'model-credentials', `${policyRevision}.key`)
-    mkdirSync(dirname(snapshot), { recursive: true })
-    mkdirSync(dirname(credential), { recursive: true, mode: 0o700 })
-    writeFileSync(snapshot, content, { flag: 'wx', mode: 0o600 })
-    if (existsSync(modelSecretFile(config))) writeFileSync(credential, readFileSync(modelSecretFile(config)), { flag: 'wx', mode: 0o600 })
+    const previous = registry.assignments[tenant]
+    if (previous !== undefined && previous.releaseId !== releaseId) throw new Error('模型发布不能更改租户运行版本')
+    validateTenantGatewayCli(registry.releases[releaseId]!, config.dshCli ?? join(config.repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'))
+    const policyRevision = publishSnapshot(config, file, registry, revision => ({ ...registry,
+      assignments: { ...registry.assignments, [tenant]: { releaseId, policyRevision: revision } },
+    }))
     const assignment = { releaseId, policyRevision }
-    save(file, { ...registry, revision: registry.revision + 1,
-      policies: { ...registry.policies, [policyRevision]: { file: snapshot, sha256, keyFile: credential } },
-      assignments: { ...registry.assignments, [tenant]: assignment } })
     appendAudit(config, { actor, action: 'models.publish', target: tenant, summary: `assigned ${releaseId} / ${policyRevision}` })
     return assignment
   })

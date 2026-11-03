@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
@@ -54,6 +54,44 @@ beforeEach(async () => {
 afterEach(() => { server?.close(); rmSync(root, { recursive: true, force: true }) })
 
 describe('independent model policy publishing', () => {
+  it('rejects an incompatible CLI before saving a single-tenant assignment', async () => {
+    const inputCli = join(root, 'gateway-cli.js')
+    writeFileSync(inputCli, '// gateway')
+    config.dshCli = inputCli
+    const before = readFileSync(tenantDeploymentsFile(config), 'utf8')
+    const credentials = readdirSync(join(root, 'model-credentials')).sort()
+    expect((await write('POST', '/models/publish', { tenant: 'test', releaseId: 'stable' })).status).toBe(400)
+    expect(readFileSync(tenantDeploymentsFile(config), 'utf8')).toBe(before)
+    expect(readdirSync(join(root, 'model-policies'))).toEqual([])
+    expect(readdirSync(join(root, 'model-credentials')).sort()).toEqual(credentials)
+    const registry = JSON.parse(before)
+    registry.releases.stable.sourceCli = inputCli
+    writeFileSync(tenantDeploymentsFile(config), JSON.stringify(registry))
+    expect((await write('POST', '/models/publish', { tenant: 'test', releaseId: 'stable' })).status).toBe(200)
+    expect(readTenantDeployments(tenantDeploymentsFile(config))!.assignments.test?.releaseId).toBe('stable')
+  })
+
+  it('preserves an existing tenant runtime when publishing its model policy', async () => {
+    expect((await write('POST', '/models/publish', { tenant: 'test', releaseId: 'stable' })).status).toBe(200)
+    const registry = readTenantDeployments(tenantDeploymentsFile(config))!
+    registry.releases.alternative = registry.releases.stable!
+    writeFileSync(tenantDeploymentsFile(config), JSON.stringify(registry))
+    const before = readFileSync(tenantDeploymentsFile(config), 'utf8')
+    const policies = readdirSync(join(root, 'model-policies')).sort()
+    const credentials = readdirSync(join(root, 'model-credentials')).sort()
+    const response = await write('POST', '/models/publish', { tenant: 'test', releaseId: 'alternative' })
+    expect(response.status).toBe(400)
+    expect((await response.json()).error).toBe('模型发布不能更改租户运行版本')
+    expect(readFileSync(tenantDeploymentsFile(config), 'utf8')).toBe(before)
+    expect(readdirSync(join(root, 'model-policies')).sort()).toEqual(policies)
+    expect(readdirSync(join(root, 'model-credentials')).sort()).toEqual(credentials)
+    expect((await write('POST', '/models/publish', { tenant: 'test', releaseId: 'stable' })).status).toBe(200)
+    expect((await write('POST', '/models/publish', { tenant: 'unopened', releaseId: 'alternative' })).status).toBe(200)
+    const after = readTenantDeployments(tenantDeploymentsFile(config))!
+    expect(after.assignments.test?.releaseId).toBe('stable')
+    expect(after.assignments.unopened?.releaseId).toBe('alternative')
+  })
+
   it('rejects a default release that cannot accept the active gateway CLI', () => {
     const inputCli = join(root, 'gateway-cli.js')
     writeFileSync(inputCli, '// gateway')

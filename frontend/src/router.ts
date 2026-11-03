@@ -15,6 +15,7 @@ const Settings = () => import('./views/Settings.vue');
 const Models = () => import('./views/Models.vue');
 const Projects = () => import('./views/Projects.vue');
 const Tasks = () => import('./views/Tasks.vue');
+const ProxyHealth = () => import('./views/ProxyHealth.vue');
 const Audit = () => import('./views/Audit.vue');
 const Admins = () => import('./views/Admins.vue');
 
@@ -35,6 +36,7 @@ export const router = createRouter({
     { path: '/content/template-names', component: TemplateNames, meta: { title: '模板名称', group: '内容管理' } },
     { path: '/projects', component: Projects, meta: { title: '项目服务', group: '运维' } },
     { path: '/tasks', component: Tasks, meta: { title: '计划任务', group: '运维' } },
+    { path: '/proxy-health', component: ProxyHealth, meta: { title: '代理健康', group: '运维' } },
     { path: '/baoluo/audit', component: Audit, meta: { title: '操作记录', group: '管理' } },
     { path: '/admins', component: Admins, meta: { title: '管理员', group: '管理' } },
     { path: '/login', component: Login },
@@ -45,8 +47,9 @@ router.beforeEach(async to => {
   const store = useConsole();
   if (to.path === '/login') return true;
   try {
-    const me = await api<{ username: string }>('/api/auth/me');
+    const me = await api<{ username: string; visibleMenus: string[] | null }>('/api/auth/me');
     store.username = me.username;
+    store.visibleMenus = me.visibleMenus ?? null;
     return true;
   } catch {
     store.reset();
@@ -57,4 +60,4 @@ onUnauthorized(() => {
   useConsole().reset();
   void router.replace({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } });
 });
-
+

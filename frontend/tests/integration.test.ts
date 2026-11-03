@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createRouter, createMemoryHistory } from 'vue-router';
-import ArcoVue, { Modal, Select } from '@arco-design/web-vue';
+import ArcoVue, { Dropdown, Modal, Select } from '@arco-design/web-vue';
 import { useConsole } from '../src/store';
 import { clearRevision, onUnauthorized } from '../src/api';
 import { canProjectAction, parseRoster } from '../src/domain';
@@ -56,6 +56,19 @@ async function render(component:any) {
   const wrapper=mount(component,{global:{plugins:[pinia,router,ArcoVue]}});
   await flushPromises();return {wrapper,store};
 }
+it('requests a default password reset for a member with a password', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}'));
+  const { wrapper, store } = await render(Members);
+  vi.spyOn(store, 'refreshBaoluo').mockResolvedValue();
+  store.roles!.users[0]!.hasPassword = true;
+  await flushPromises();
+  wrapper.findComponent(Dropdown).vm.$emit('select', 'password');
+  await flushPromises();
+  const request = fetcher.mock.calls.find(([path, init]) => path === '/api/baoluo/users/member' && init?.method === 'PUT');
+  expect(request).toBeDefined();
+  expect(JSON.parse(String(request![1]!.body))).toEqual({ resetDefaultPassword: true });
+  wrapper.unmount();
+});
 it('renders real Arco table columns and actual service rows in the overview', async () => {
   const {wrapper}=await render(Overview);
   expect(wrapper.findAll('th').map(node=>node.text())).toContain('服务');

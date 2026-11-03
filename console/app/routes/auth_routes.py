@@ -8,7 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from .. import auth, authdb
+from .. import auth, authdb, admin_accounts
 from ..config import get_config
 
 router = APIRouter(prefix="/api/auth")
@@ -47,4 +47,4 @@ def logout(response: Response, console_sid: str | None = Cookie(default=None, al
 
 @router.get("/me")
 def me(username: str = Depends(auth.require_session)) -> dict:
-    return {"username": username}
+    return {"username": username, "visibleMenus": admin_accounts.visible_menus(username)}

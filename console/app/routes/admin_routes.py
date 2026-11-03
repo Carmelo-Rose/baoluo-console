@@ -10,11 +10,13 @@ router = APIRouter(prefix="/api/admins")
 class AdminBody(BaseModel):
     username: str
     password: str
+    visibleMenus: list[str] | None = None
 
 
 class AdminUpdate(BaseModel):
     password: str | None = None
     enabled: bool | None = None
+    visibleMenus: list[str] | None = None
 
 
 @router.get("")
@@ -25,7 +27,7 @@ def admins(actor: str = Depends(auth.require_session)):
 @router.post("")
 def create(body: AdminBody, actor: str = Depends(auth.require_session)):
     try:
-        admin_accounts.create_admin(body.username, body.password, actor)
+        admin_accounts.create_admin(body.username, body.password, actor, visible_menus=body.visibleMenus)
     except (ValueError, sqlite3.IntegrityError) as error:
         raise HTTPException(409, str(error)) from error
     return {"ok": True}
@@ -34,7 +36,8 @@ def create(body: AdminBody, actor: str = Depends(auth.require_session)):
 @router.put("/{username}")
 def update(username: str, body: AdminUpdate, actor: str = Depends(auth.require_session)):
     try:
-        admin_accounts.update_admin(username, actor, password=body.password, enabled=body.enabled)
+        menu_update = {"visible_menus": body.visibleMenus} if "visibleMenus" in body.model_fields_set else {}
+        admin_accounts.update_admin(username, actor, password=body.password, enabled=body.enabled, **menu_update)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     return {"ok": True}

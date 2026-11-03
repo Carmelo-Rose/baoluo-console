@@ -26,3 +26,6 @@ usage:
   node: node
   days: 90
   interval_minutes: 60
+proxy_health:
+  # Configure deployment-specific addresses and labels in the private config.
+  targets: []

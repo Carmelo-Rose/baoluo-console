@@ -5,7 +5,7 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from .. import auth
+from .. import auth, proxy_health
 from ..db import record_operation, recent_operations
 from ..hub import hub
 from ..registry import get_registry, registry_status, reload_registry
@@ -173,3 +173,49 @@ def health_detail(_: str = Depends(auth.require_session)) -> dict:
         "project_status_counts": status_counts,
         "registry": registry_status(),
     }
+
+
+@router.get("/proxy-health/latest")
+def proxy_health_latest(_: str = Depends(auth.require_session)) -> dict:
+    """库登记视角（BC 定时巡检）+ 真实出口视角（各机器探针上报）最新快照。"""
+    return {"checks": proxy_health.latest_checks(),
+            "probes": proxy_health.latest_probes(),
+            "changes": proxy_health.change_log(),
+            "runtime": proxy_health.runtime_status()}
+
+
+@router.get("/proxy-health/history")
+def proxy_health_history(ip: str = Query(...), limit: int = Query(default=100, ge=1, le=500),
+                         _: str = Depends(auth.require_session)) -> list[dict]:
+    return proxy_health.history(ip, limit)
+
+
+@router.post("/proxy-health/report")
+async def proxy_health_report(request: dict, _: str = Depends(auth.require_session)) -> dict:
+    """探针上报真实出口。body: {source, egress_ip, loc, colo, claude}。
+
+    注意：无头探针（Mac 定时任务）调这个接口要先 POST /api/auth/login 拿
+    console-sid cookie，并在 Origin 头里带上 BC 地址过写请求中间件。
+    """
+    try:
+        source = str(request.get("source", "")).strip() or "unknown"
+        egress_ip = str(request.get("egress_ip", "")).strip()
+        loc = str(request.get("loc", "")).strip()
+        colo = str(request.get("colo", "")).strip()
+        claude = str(request.get("claude", "")).strip()
+    except Exception:
+        raise HTTPException(status_code=400, detail="请求体格式错误")
+    if not egress_ip or not loc:
+        raise HTTPException(status_code=400, detail="egress_ip 和 loc 必填")
+    return proxy_health.record_probe(source, egress_ip, loc, colo, claude)
+
+
+@router.post("/proxy-health/control")
+def proxy_health_control(request: dict, _: str = Depends(auth.require_session)) -> dict:
+    """手动开关库登记或真实出口。body: {name: checks|egress, enabled: bool}。"""
+    name = str(request.get("name", "")).strip()
+    if name not in ("checks", "egress"):
+        raise HTTPException(status_code=400, detail="name 只能是 checks 或 egress")
+    if "enabled" not in request:
+        raise HTTPException(status_code=400, detail="enabled 必填")
+    return proxy_health.set_enabled(name, bool(request.get("enabled")))

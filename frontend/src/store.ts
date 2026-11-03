@@ -5,6 +5,7 @@ import type { Host, Project, Task, RolesData, Settings, GatewayStatus, AuditEntr
 
 export const useConsole = defineStore('console', () => {
   const username = ref('');
+  const visibleMenus = ref<string[] | null>(null);
   const hosts = ref<Host[]>([]);
   const projects = ref<Project[]>([]);
   const tasks = ref<Task[]>([]);
@@ -114,11 +115,11 @@ export const useConsole = defineStore('console', () => {
     epoch++;
     clearTimeout(retry); clearInterval(timer); timer = undefined;
     if (socket) { socket.onclose = null; socket.close(); socket = null; }
-    connected.value = false; username.value = ''; log.value = null;
+    connected.value = false; username.value = ''; visibleMenus.value = null; log.value = null;
     hosts.value = []; projects.value = []; tasks.value = [];
     roles.value = null; settings.value = null; gateway.value = null;
     audit.value = []; operations.value = []; errors.value = {}; clearRevision();
   }
   async function logout() { try { await send('POST', '/api/auth/logout'); } finally { reset(); } }
-  return { username, hosts, projects, tasks, roles, settings, gateway, audit, operations, errors, connected, loading, stale, log, refresh, refreshConsole, refreshBaoluo, connect, reset, logout, applyMessage };
+  return { username, visibleMenus, hosts, projects, tasks, roles, settings, gateway, audit, operations, errors, connected, loading, stale, log, refresh, refreshConsole, refreshBaoluo, connect, reset, logout, applyMessage };
 });

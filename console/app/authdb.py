@@ -33,9 +33,12 @@ def _connect() -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("""CREATE TABLE IF NOT EXISTS console_admin (
         username TEXT PRIMARY KEY, password TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
-        created_at REAL NOT NULL, updated_at REAL NOT NULL, session_epoch TEXT NOT NULL)""")
+        created_at REAL NOT NULL, updated_at REAL NOT NULL, session_epoch TEXT NOT NULL,
+        visible_menus TEXT)""")
     if "session_epoch" not in {row[1] for row in conn.execute("PRAGMA table_info(console_admin)")}:
         conn.execute("ALTER TABLE console_admin ADD COLUMN session_epoch TEXT")
+    if "visible_menus" not in {row[1] for row in conn.execute("PRAGMA table_info(console_admin)")}:
+        conn.execute("ALTER TABLE console_admin ADD COLUMN visible_menus TEXT")
     for (username,) in conn.execute("SELECT username FROM console_admin WHERE session_epoch IS NULL").fetchall():
         conn.execute("UPDATE console_admin SET session_epoch=? WHERE username=?", (secrets.token_hex(16), username))
     conn.execute("""CREATE TABLE IF NOT EXISTS console_admin_audit (

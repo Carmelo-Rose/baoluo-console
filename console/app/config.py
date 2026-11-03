@@ -57,11 +57,22 @@ class UsageCfg(BaseModel):
     cache_file: str = ""
 
 
+class ProxyTargetCfg(BaseModel):
+    ip: str
+    label: str
+
+
+class ProxyHealthCfg(BaseModel):
+    # Deployment-specific network addresses stay in the local config file.
+    targets: list[ProxyTargetCfg] = []
+
+
 class AppConfig(BaseModel):
     server: ServerCfg = ServerCfg()
     auth: AuthCfg = AuthCfg()
     baoluo: BaoluoCfg = BaoluoCfg()
     usage: UsageCfg = UsageCfg()
+    proxy_health: ProxyHealthCfg = ProxyHealthCfg()
     hosts: dict[str, HostAuthCfg] = {}
     database: DatabaseCfg = DatabaseCfg()
     logging: LoggingCfg = LoggingCfg()

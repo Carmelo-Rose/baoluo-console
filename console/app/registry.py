@@ -49,6 +49,7 @@ class ProjectDef(BaseModel):
     tags: List[str] = Field(default_factory=list)
     gpu: bool = False
     autostart: bool = False
+    direct_file_logging: bool = False
     data_dir: Optional[str] = None
     log_dir: Optional[str] = None
     runtime_dir: Optional[str] = None

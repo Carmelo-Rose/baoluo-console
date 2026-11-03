@@ -149,6 +149,7 @@ def _project_from_dict(d: dict) -> SimpleNamespace:
         tags=d.get("tags", []),
         gpu=d.get("gpu", False),
         autostart=d.get("autostart", False),
+        direct_file_logging=d.get("direct_file_logging", False),
         data_dir=d.get("data_dir"),
         log_dir=d.get("log_dir"),
         runtime_dir=d.get("runtime_dir"),
@@ -177,6 +178,10 @@ class AgentSession:
         self._restart_state: dict[str, dict] = {}
         self._last_known_status: dict[str, dict] = {}
         self._started_at: dict[str, float] = {}
+        self._current_ws = None
+        self._manually_stopped: set[str] = set()
+        self._command_generation: dict[str, int] = {}
+        self._project_locks: dict[str, asyncio.Lock] = {}
 
     async def run_forever(self) -> None:
         self.loop = asyncio.get_running_loop()
@@ -200,6 +205,7 @@ class AgentSession:
             delay = min(delay * 2, RECONNECT_MAX)
 
     async def _session(self, ws) -> None:
+        self._current_ws = ws
         heartbeat_task = asyncio.create_task(self._heartbeat_loop(ws))
         reader_task = asyncio.create_task(self._reader_loop(ws))
         poll_task = asyncio.create_task(self._poll_loop(ws))
@@ -213,6 +219,8 @@ class AgentSession:
             for task in done:
                 task.result()
         finally:
+            if self._current_ws is ws:
+                self._current_ws = None
             heartbeat_task.cancel()
             reader_task.cancel()
             poll_task.cancel()
@@ -231,6 +239,17 @@ class AgentSession:
         assert self._send_lock is not None
         async with self._send_lock:
             await ws.send(json.dumps(msg, ensure_ascii=False))
+
+    async def _send_current(self, msg: dict) -> bool:
+        ws = self._current_ws
+        if ws is None:
+            return False
+        try:
+            await self._send(ws, msg)
+            return True
+        except (WebSocketException, OSError):
+            log.warning("发送项目事件失败，等待控制面重连")
+            return False
 
     async def _handle_message(self, ws, raw: str) -> None:
         try:
@@ -255,33 +274,38 @@ class AgentSession:
             snapshot[pid] = await self.loop.run_in_executor(None, procman.check_status, proj)
         await self._send(ws, {"type": "snapshot", "state": snapshot})
 
-    def _make_callbacks(self, ws):
+    def _make_callbacks(self):
         def on_log(pid: str, line: str) -> None:
             asyncio.run_coroutine_threadsafe(
-                self._send(ws, {"type": "log", "project_id": pid, "line": line}), self.loop
+                self._send_current({"type": "log", "project_id": pid, "line": line}), self.loop
             )
 
         def on_exit(pid: str, rc: Optional[int]) -> None:
-            asyncio.run_coroutine_threadsafe(self._handle_exit(ws, pid, rc), self.loop)
+            asyncio.run_coroutine_threadsafe(self._handle_exit(pid, rc), self.loop)
 
         return on_log, on_exit
 
-    async def _handle_exit(self, ws, project_id: str, rc: Optional[int]) -> None:
+    async def _handle_exit(self, project_id: str, rc: Optional[int]) -> None:
         """procman 的日志泵线程发现受管子进程退出时调用（跨线程，经 run_coroutine_threadsafe 转回事件循环）。
 
         只覆盖本 agent 自己拉起的进程——被接管的 external 进程死掉不会走这条
         路径，靠 _poll_loop 定期轮询兜底。
         """
-        status = {"status": "stopped", "pid": None, "external": False, "message": f"进程已退出 (code={rc})"}
-        self._last_known_status[project_id] = status
-        await self._send(ws, {"type": "event", "project_id": project_id, **status})
         project = self.projects.get(project_id)
-        if project is not None:
-            await self._maybe_restart(ws, project, status, is_unhealthy=False)
+        if project is None:
+            return
+        current = await self.loop.run_in_executor(None, procman.check_status, project)
+        if current["status"] != "stopped":
+            return
+        status = {"status": "stopped", "pid": None, "external": False, "message": f"进程已退出 (code={rc})"}
+        delivered = await self._send_current({"type": "event", "project_id": project_id, **status})
+        if delivered:
+            self._last_known_status[project_id] = status
+        await self._maybe_restart(project, status, is_unhealthy=False)
 
     async def _do_start(self, ws, project) -> dict:
         await self._wait_for_deps(project)
-        on_log, on_exit = self._make_callbacks(ws)
+        on_log, on_exit = self._make_callbacks()
         result = await self.loop.run_in_executor(None, procman.start, project, on_log, on_exit)
         if result.get("status") == "running":
             self._started_at[project.id] = time.time()
@@ -323,6 +347,9 @@ class AgentSession:
             project_id, {"attempts": [], "crashlooped": False, "next_retry_at": None, "unhealthy_count": 0}
         )
 
+    def _project_lock(self, project_id: str) -> asyncio.Lock:
+        return self._project_locks.setdefault(project_id, asyncio.Lock())
+
     def _reset_restart_state(self, project_id: str) -> None:
         self._restart_state[project_id] = {
             "attempts": [], "crashlooped": False, "next_retry_at": None, "unhealthy_count": 0
@@ -330,17 +357,23 @@ class AgentSession:
 
     async def _start_autostart(self, ws) -> None:
         for project in self.projects.values():
-            if not project.autostart:
+            if not project.autostart or project.id in self._manually_stopped:
                 continue
             if getattr(project, "manage", "own") != "own":
                 continue  # observe 模式的项目，agent 绝不主动拉起它，哪怕 autostart 被误写成 true
-            status = await self.loop.run_in_executor(None, procman.check_status, project)
-            self._last_known_status[project.id] = status
-            if status["status"] not in ("running", "conflict"):
-                status = await self._do_start(ws, project)
-            elif status["status"] == "running":
-                self._started_at.setdefault(project.id, time.time())
-            await self._send(ws, {"type": "event", "project_id": project.id, **status})
+            async with self._project_lock(project.id):
+                if project.id in self._manually_stopped:
+                    continue
+                status = await self.loop.run_in_executor(None, procman.check_status, project)
+                self._last_known_status[project.id] = status
+                if status["status"] not in ("running", "conflict"):
+                    status = await self._do_start(ws, project)
+                elif status["status"] == "running":
+                    self._started_at.setdefault(project.id, time.time())
+                    if project.direct_file_logging:
+                        on_log, on_exit = self._make_callbacks()
+                        await self.loop.run_in_executor(None, procman.watch_direct_file, project, on_log, on_exit)
+                await self._send(ws, {"type": "event", "project_id": project.id, **status})
 
     async def _poll_loop(self, ws) -> None:
         """每 POLL_INTERVAL 秒给所有项目跑一遍 check_status + probe_health。
@@ -382,7 +415,7 @@ class AgentSession:
         if changed:
             await self._send(ws, {"type": "event", "project_id": project.id, **status})
 
-        await self._maybe_restart(ws, project, status, is_unhealthy)
+        await self._maybe_restart(project, status, is_unhealthy)
 
     async def _tasks_loop(self, ws) -> None:
         """每 TASKS_POLL_INTERVAL 秒上报一次本机 Windows 计划任务快照（Stage 4，只读）。
@@ -402,7 +435,9 @@ class AgentSession:
         tasks = await self.loop.run_in_executor(None, procman.list_scheduled_tasks)
         await self._send(ws, {"type": "tasks", "host_id": self.cfg.host_id, "tasks": tasks})
 
-    async def _maybe_restart(self, ws, project, status: dict, is_unhealthy: bool) -> None:
+    async def _maybe_restart(self, project, status: dict, is_unhealthy: bool) -> None:
+        if project.id in self._manually_stopped:
+            return
         if getattr(project, "manage", "own") != "own":
             return  # observe 模式的项目只读接管，agent 绝不会主动帮它重启
 
@@ -437,8 +472,7 @@ class AgentSession:
                 "project=%s 在 %.0fs 内已重启 %d 次，判定 crashlooped，停止自动重试（需要手动 start 重置）",
                 project.id, window, len(rstate["attempts"]),
             )
-            await self._send(
-                ws,
+            await self._send_current(
                 {
                     "type": "event", "project_id": project.id, "status": "crashlooped",
                     "pid": None, "external": False,
@@ -457,26 +491,33 @@ class AgentSession:
             project.id, delay, len(rstate["attempts"]), restart_max,
         )
 
+        generation = self._command_generation.get(project.id, 0)
         if status["status"] == "running":
-            # unhealthy 但进程还活着：先停干净，delay 到了再拉起，不能对着一
-            # 个"活着但没用"的进程直接 start（start() 是幂等的，会直接跳过）。
-            await self.loop.run_in_executor(None, procman.stop, project)
-            stopped = {"status": "stopped", "pid": None, "external": False, "message": "unhealthy，自动停止等待重启"}
-            self._last_known_status[project.id] = stopped
-            await self._send(ws, {"type": "event", "project_id": project.id, **stopped})
+            async with self._project_lock(project.id):
+                if project.id in self._manually_stopped or self._command_generation.get(project.id, 0) != generation:
+                    return
+                await self.loop.run_in_executor(None, procman.stop, project)
+                stopped = {"status": "stopped", "pid": None, "external": False, "message": "unhealthy，自动停止等待重启"}
+                self._last_known_status[project.id] = stopped
+                await self._send_current({"type": "event", "project_id": project.id, **stopped})
 
-        asyncio.create_task(self._delayed_restart(ws, project.id, delay))
+        asyncio.create_task(self._delayed_restart(project.id, delay, generation))
 
-    async def _delayed_restart(self, ws, project_id: str, delay: float) -> None:
+    async def _delayed_restart(self, project_id: str, delay: float, generation: int) -> None:
         await asyncio.sleep(delay)
-        project = self.projects.get(project_id)
-        if project is None:
-            return  # 这期间 registry 热重载把这个项目删掉了
-        cur = await self.loop.run_in_executor(None, procman.check_status, project)
-        if cur["status"] == "running":
-            return  # 这期间已经被手动处理过了，不用再抢着拉一次
-        result = await self._do_start(ws, project)
-        await self._send(ws, {"type": "event", "project_id": project_id, **result})
+        async with self._project_lock(project_id):
+            project = self.projects.get(project_id)
+            if project is None or project_id in self._manually_stopped:
+                return
+            if self._command_generation.get(project_id, 0) != generation:
+                return
+            cur = await self.loop.run_in_executor(None, procman.check_status, project)
+            if cur["status"] in ("running", "conflict"):
+                return
+            if project_id in self._manually_stopped or self._command_generation.get(project_id, 0) != generation:
+                return
+            result = await self._do_start(self._current_ws, project)
+            await self._send_current({"type": "event", "project_id": project_id, **result})
 
     async def _handle_cmd(self, ws, msg: dict) -> None:
         req_id = msg.get("request_id")
@@ -492,16 +533,24 @@ class AgentSession:
             return
 
         try:
-            if action == "start":
-                self._reset_restart_state(project_id)
-                result = await self._do_start(ws, proj)
-            elif action == "stop":
-                result = await self.loop.run_in_executor(None, procman.stop, proj)
-                self._last_known_status[project_id] = result
-            elif action == "restart":
-                self._reset_restart_state(project_id)
-                await self.loop.run_in_executor(None, procman.stop, proj)
-                result = await self._do_start(ws, proj)
+            if action in ("start", "stop", "restart"):
+                self._command_generation[project_id] = self._command_generation.get(project_id, 0) + 1
+                self._manually_stopped.add(project_id)
+                async with self._project_lock(project_id):
+                    if action == "start":
+                        self._reset_restart_state(project_id)
+                        result = await self._do_start(ws, proj)
+                        if result.get("status") == "running":
+                            self._manually_stopped.discard(project_id)
+                    elif action == "stop":
+                        result = await self.loop.run_in_executor(None, procman.stop, proj)
+                        self._last_known_status[project_id] = result
+                    else:
+                        self._reset_restart_state(project_id)
+                        await self.loop.run_in_executor(None, procman.stop, proj)
+                        result = await self._do_start(ws, proj)
+                        if result.get("status") == "running":
+                            self._manually_stopped.discard(project_id)
             elif action == "tail_log":
                 tail = int(msg.get("tail", 200))
                 lines = await self.loop.run_in_executor(None, procman.tail_log, proj, tail)
