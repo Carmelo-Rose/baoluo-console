@@ -25,6 +25,8 @@ const BASE64URL_PATTERN = /^[A-Za-z0-9_-]*$/
 export interface SessionPayload {
   readonly version: typeof PAYLOAD_VERSION
   readonly user: string
+  /** Account incarnation; absent only for a legacy account and its legacy cookie. */
+  readonly sessionPrincipalId?: string
   readonly issuedAt: number
   readonly expiresAt: number
 }
@@ -80,10 +82,16 @@ export interface MintedSession {
  * @param maxAgeMs - cookie lifetime.
  * @returns the cookie value and its expiry.
  */
-export function mintSession(secret: Buffer, user: string, maxAgeMs: number): MintedSession {
+export function mintSession(secret: Buffer, user: string, maxAgeMs: number, sessionPrincipalId?: string): MintedSession {
   const issuedAt = Date.now()
   const expiresAt = issuedAt + maxAgeMs
-  const payload: SessionPayload = { version: PAYLOAD_VERSION, user, issuedAt, expiresAt }
+  const payload: SessionPayload = {
+    version: PAYLOAD_VERSION,
+    user,
+    ...(sessionPrincipalId === undefined ? {} : { sessionPrincipalId }),
+    issuedAt,
+    expiresAt,
+  }
   const body = encodeBase64Url(Buffer.from(JSON.stringify(payload), 'utf8'))
   return { value: `v1.${body}.${encodeBase64Url(signature(secret, body))}`, expiresAt }
 }
@@ -116,11 +124,19 @@ export function verifySession(secret: Buffer, value: string, maxAgeMs: number): 
   if (typeof decoded !== 'object' || decoded === null) return undefined
   const payload = decoded as Partial<SessionPayload>
   if (payload.version !== PAYLOAD_VERSION || typeof payload.user !== 'string') return undefined
+  if (payload.sessionPrincipalId !== undefined
+    && (typeof payload.sessionPrincipalId !== 'string' || payload.sessionPrincipalId.length === 0)) return undefined
   if (!Number.isSafeInteger(payload.issuedAt) || !Number.isSafeInteger(payload.expiresAt)) return undefined
   const { issuedAt = 0, expiresAt = 0 } = payload
   const now = Date.now()
   if (issuedAt > now || expiresAt <= now || expiresAt <= issuedAt || expiresAt - issuedAt > maxAgeMs) return undefined
-  return { version: PAYLOAD_VERSION, user: payload.user, issuedAt, expiresAt }
+  return {
+    version: PAYLOAD_VERSION,
+    user: payload.user,
+    ...(payload.sessionPrincipalId === undefined ? {} : { sessionPrincipalId: payload.sessionPrincipalId }),
+    issuedAt,
+    expiresAt,
+  }
 }
 
 /**

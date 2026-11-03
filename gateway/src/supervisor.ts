@@ -24,6 +24,8 @@ import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
 import { provisionTenantHome } from './tenant-template.ts'
 import { ensureTenantProfile } from './tenant-profile.ts'
 import { loadUsers } from './users.ts'
+import { assignNewTenantDefault, tenantDeploymentsFile } from './admin-model-deployments.ts'
+import { resolveTenantLaunch } from './tenant-deployments.ts'
 
 /** Readiness line printed by packages/bundle/web-app/src/index.ts. */
 const READY_LINE = /^dsh web: (\S+)/m
@@ -169,7 +171,7 @@ export function tenantLaunch(
   record: Pick<TenantBackend, 'user' | 'home' | 'port'>,
   managed: TenantManagedRoots,
   composition: TenantComposition,
-): { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv } {
+): { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv; readonly cwd?: string } {
   const managedModels = modelProviderLaunch(config, record.home, composition.rolePatches)
   const args = [
     config.dshCli ?? join(config.repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'), 'web',
@@ -216,7 +218,11 @@ export function tenantLaunch(
   if (!composition.isAdmin && composition.reasoningEffort !== undefined) {
     env.DEEPSEEK_REASONING_EFFORT = composition.reasoningEffort
   }
-  return { args, env }
+  // Unassigned tenants retain their legacy launch contract. These legacy files
+  // are separate from the management plane's model-drafts directory. An
+  // explicit assignment below replaces both paths with immutable snapshots.
+  return resolveTenantLaunch({ deploymentsFile: tenantDeploymentsFile(config), tenantRoot: config.tenantRoot,
+    user: record.user, home: record.home, args, env, cwd: config.repoRoot })
 }
 
 /**
@@ -246,6 +252,8 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv)
     .update('\0').update(env.LUOPAN_DB_PATH ?? '')
     .update('\0').update(env.DSH_GATEWAY_PUBLISHED_DIR ?? '')
     .update('\0').update(env.DEEPSEEK_REASONING_EFFORT ?? '')
+    .update('\0').update(env.DSH_TENANT_RELEASE_ID ?? '').update('\0').update(env.DSH_MODEL_POLICY_REVISION ?? '')
+    .update('\0').update(env.DSH_MODEL_ROUTING_FILE ?? '').update('\0').update(env.DSH_QIANWEN_KEY_FILE ?? '')
     .update('\0').update(env.DSH_BAOLUO_MODEL_REVISION ?? '')
   return hash.digest('hex')
 }
@@ -468,7 +476,7 @@ export class Supervisor {
    * @returns child arguments and environment.
    * @throws when the tenant's role does not resolve.
    */
-  private launchOf(record: Pick<TenantBackend, 'user' | 'home' | 'port'>): { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv } {
+  private launchOf(record: Pick<TenantBackend, 'user' | 'home' | 'port'>): ReturnType<typeof tenantLaunch> {
     const composition = this.compositionOf(record.user)
     const luopan = effectiveLuopan(this.config)
     const launchConfig = luopan === undefined ? this.config : { ...this.config, luopan }
@@ -476,6 +484,9 @@ export class Supervisor {
   }
 
   private async start(record: TenantBackend): Promise<TenantBackend> {
+    // Only a first launch may inherit the approved default. Merely adding a
+    // user or publishing a model never creates a home or grants any feature.
+    assignNewTenantDefault(this.config, record.user, record.home)
     this.makeRoom(record.user)
     // Before anything below creates the home: an existing home is never re-provisioned.
     // The admin console may override the template; read per start, like roles.
@@ -510,7 +521,7 @@ export class Supervisor {
     const { args, env } = launch
     record.signature = launchSignature(args, env)
     const child = spawn(config.nodeExecutable, [join(GATEWAY_DIR, 'dist', 'tenant-runner.js'), config.nodeExecutable, ...args], {
-      cwd: config.repoRoot,
+      cwd: launch.cwd ?? config.repoRoot,
       env,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       windowsHide: true,
@@ -637,7 +648,7 @@ export class Supervisor {
     if (idleTimeoutMs === 0) return
     const deadline = Date.now() - idleTimeoutMs
     for (const backend of this.running) {
-      if (backend.activeSockets > 0 || backend.lastActivity > deadline) continue
+      if (!backend.ready || backend.starting !== undefined || backend.activeSockets > 0 || backend.lastActivity > deadline) continue
       this.stop(backend, `idle for ${String(idleTimeoutMs / 60_000)} minutes`)
     }
   }

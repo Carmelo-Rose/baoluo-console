@@ -22,3 +22,14 @@ it('invalidates management state on expired API sessions and retains login error
   await expect(api('/api/projects')).rejects.toThrow('用户名或密码错误');
   expect(expired).toHaveBeenCalledOnce();
 });
+it('uses an explicitly bound revision even if another API request updated the shared revision', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('{}', { headers: { etag: '"model-draft"' } }))
+    .mockResolvedValueOnce(new Response('{}', { headers: { etag: '"other-page"' } }))
+    .mockResolvedValueOnce(new Response('{}', { headers: { etag: '"saved"' } }));
+  let displayedRevision: string | null = null;
+  await api('/api/baoluo/models', { onRevision: value => { displayedRevision = value; } });
+  await api('/api/baoluo/roles');
+  await api('/api/baoluo/models/route', { method: 'PUT', headers: { 'if-match': displayedRevision! }, body: '{}' });
+  expect(new Headers(fetcher.mock.calls[2]![1]!.headers).get('if-match')).toBe('"model-draft"');
+});

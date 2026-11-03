@@ -1,18 +1,16 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
-import ArcoVue from '@arco-design/web-vue';
+import ArcoVue, { Modal } from '@arco-design/web-vue';
 import Models from '../src/views/Models.vue';
 import { clearRevision } from '../src/api';
 
 const initial = {
   models: [
     { id: 'qwen3.8-flash', capabilities: ['text', 'image', 'video', 'tools'] },
-    { id: 'qwen3.8-omni-flash', capabilities: ['text', 'image', 'video', 'audio', 'tools'] },
     { id: 'deepseek-v4-flash-0731', capabilities: ['text', 'tools'] },
   ],
   routes: { conversation: null, imageToPrompt: null, videoToPrompt: null, dewuJudge: null, complianceVision: null, productAngle: null },
   credentialConfigured: true,
-  endpoint: 'https://maas.qianwenaiapi.com/compatible-mode/v1',
 };
 const wrappers: ReturnType<typeof mount>[] = [];
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.restoreAllMocks(); clearRevision(); });
@@ -22,52 +20,95 @@ async function render() {
   await flushPromises();
   return wrapper;
 }
+function button(wrapper: ReturnType<typeof mount>, text: string) {
+  const found = wrapper.findAll('button').find(item => item.text() === text);
+  if (!found) throw new Error(`Missing button: ${text}`);
+  return found;
+}
+const response = (body: unknown, etag = '"models-1"', status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { etag } });
 
-it('shows inherited settings and applies only the selected slot using the current revision', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(initial), { headers: { etag: '"models-1"' } }));
+it('saves a selected production route as a draft without publishing it', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(initial));
   const wrapper = await render();
-  expect(wrapper.text()).toContain('沿用现有配置');
-  expect(wrapper.text()).toContain('整品和局部识别不随之改变');
+  expect(wrapper.text()).toContain('正式环境配置，保存草稿后统一应用');
   await wrapper.findAllComponents({ name: 'Select' })[0]!.vm.$emit('update:modelValue', 'qwen3.8-flash');
   await flushPromises();
-  await wrapper.findAll('button').find(button => button.text() === '应用')!.trigger('click');
+  expect(button(wrapper, '应用到正式环境').attributes('disabled')).toBeDefined();
+  await button(wrapper, '保存草稿').trigger('click');
   await flushPromises();
   const request = fetcher.mock.calls.find(([path, init]) => path === '/api/baoluo/models/route' && init?.method === 'PUT')!;
   expect(JSON.parse(String(request[1]!.body))).toEqual({ slot: 'conversation', model: 'qwen3.8-flash' });
   expect(new Headers(request[1]!.headers).get('if-match')).toBe('"models-1"');
+  expect(fetcher.mock.calls.some(([path]) => path === '/api/baoluo/models/publish-all')).toBe(false);
 });
 
-it('warns when the conversation model cannot receive images', async () => {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(initial)));
+it('requires confirmation before publishing the saved configuration to all tenants', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(initial));
+  const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(() => ({}) as never);
   const wrapper = await render();
-  await wrapper.findAllComponents({ name: 'Select' })[0]!.vm.$emit('update:modelValue', 'deepseek-v4-flash-0731');
+  await button(wrapper, '应用到正式环境').trigger('click');
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(fetcher.mock.calls.some(([path]) => path === '/api/baoluo/models/publish-all')).toBe(false);
+  const options = confirm.mock.calls[0]![0]!;
+  await options.onOk!();
   await flushPromises();
-  expect(wrapper.text()).toContain('依赖看图的口播剪辑和其他图片类工具可能无法工作');
+  const request = fetcher.mock.calls.find(([path]) => path === '/api/baoluo/models/publish-all')!;
+  expect(request[1]!.method).toBe('POST');
+  expect(JSON.parse(String(request[1]!.body))).toEqual({});
+  expect(new Headers(request[1]!.headers).get('if-match')).toBe('"models-1"');
 });
 
-it('shows observed configuration as a clue and marks unverified entries unknown', async () => {
-  const baseline = {
-    conversation: { status: 'observed', observations: [{ source: 'tenant-profile', provider: 'deepseek-official', model: 'deepseek-flash', count: 25 }], unknownCount: 1 },
-    imageToPrompt: { status: 'unknown', observations: [], unknownCount: 1 },
-  };
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ ...initial, baseline })));
+it('blocks edits and publishing after a stale-revision failure until configuration is refreshed', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_path, init) =>
+    init?.method === 'PUT' ? response({ detail: '配置已改变' }, '"models-2"', 409) : response(initial));
   const wrapper = await render();
-  expect(wrapper.text()).toContain('deepseek-official / deepseek-flash（租户配置 25 处）');
-  expect(wrapper.text()).toContain('另有 1 处未知');
-  expect(wrapper.text()).toContain('原有配置线索：未知');
-  expect(wrapper.text()).toContain('实际生效情况可能受租户、会话或运行环境覆盖');
+  await wrapper.findAllComponents({ name: 'Select' })[0]!.vm.$emit('update:modelValue', 'qwen3.8-flash');
+  await flushPromises();
+  await button(wrapper, '保存草稿').trigger('click');
+  await flushPromises();
+  expect(wrapper.text()).toContain('请刷新后重新核对模型配置');
+  expect(button(wrapper, '保存草稿').attributes('disabled')).toBeDefined();
+  expect(button(wrapper, '应用到正式环境').attributes('disabled')).toBeDefined();
+  expect(fetcher.mock.calls.some(([path]) => path === '/api/baoluo/models/publish-all')).toBe(false);
 });
 
-it('sends a replacement key only on save and clears the input afterwards', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(initial), { headers: { etag: '"models-2"' } }));
+it('keeps test environment changes separate from production', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async path =>
+    response(initial, String(path).startsWith('/api/test-models') ? '"test-revision"' : '"prod-revision"'));
   const wrapper = await render();
-  const input = wrapper.find('input[aria-label="千问平台通用 API Key"]');
+  await button(wrapper, '测试环境 · 3080').trigger('click');
+  await flushPromises();
+  expect(wrapper.text()).toContain('独立测试配置，不影响正式环境');
+  await wrapper.findAllComponents({ name: 'Select' })[0]!.vm.$emit('update:modelValue', 'qwen3.8-flash');
+  await flushPromises();
+  await button(wrapper, '应用').trigger('click');
+  await flushPromises();
+  const request = fetcher.mock.calls.find(([path, init]) => path === '/api/test-models/route' && init?.method === 'PUT')!;
+  expect(JSON.parse(String(request[1]!.body))).toEqual({ slot: 'conversation', model: 'qwen3.8-flash' });
+  expect(new Headers(request[1]!.headers).get('if-match')).toBe('"test-revision"');
+  expect(fetcher.mock.calls.some(([path]) => String(path).startsWith('/api/baoluo/models/publish'))).toBe(false);
+});
+
+it('sends the replacement key only on save, then clears the input', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(initial));
+  const wrapper = await render();
+  const input = wrapper.find('input[aria-label="千问平台 API Key"]');
   await input.setValue('sk-test-only');
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
-  await wrapper.findAll('button').find(button => button.text() === '保存密钥')!.trigger('click');
+  expect(button(wrapper, '应用到正式环境').attributes('disabled')).toBeDefined();
+  await wrapper.find('form.credential-form').trigger('submit');
   await flushPromises();
   const request = fetcher.mock.calls.find(([path, init]) => path === '/api/baoluo/models/credential' && init?.method === 'PUT')!;
   expect(JSON.parse(String(request[1]!.body))).toEqual({ apiKey: 'sk-test-only' });
   expect((input.element as HTMLInputElement).value).toBe('');
   expect(wrapper.text()).not.toContain('sk-test-only');
+});
+
+it('warns when the selected conversation model cannot receive images', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(initial));
+  const wrapper = await render();
+  await wrapper.findAllComponents({ name: 'Select' })[0]!.vm.$emit('update:modelValue', 'deepseek-v4-flash-0731');
+  await flushPromises();
+  expect(wrapper.text()).toContain('依赖看图的工具可能无法工作');
 });

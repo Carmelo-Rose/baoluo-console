@@ -1,12 +1,13 @@
 /**
  * The local user table: gateway/users.yaml holding a name, an optional scrypt
- * hash, an optional display name, and an optional entitlement role per person.
+ * hash, an optional display name, an optional entitlement role, and the stable
+ * session principal for each account incarnation.
  * No directory service, no self-registration — an operator either runs
  * `adduser` and hands the password over, or issues a one-time login link
  * (login-links.ts), which also sets an initial password on a password-free row.
  */
 
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import yaml from 'js-yaml'
 
@@ -35,12 +36,39 @@ const ROLE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/
 export interface GatewayUser {
   /** Login name, also the tenant directory name. */
   readonly name: string
+  /** Stable account incarnation, changed only when the name is deleted and recreated. */
+  readonly sessionPrincipalId?: string
   /** Encoded scrypt verifier; absent for a link-only account, which cannot sign in with a password. */
   readonly password?: string
   /** Human name shown on gateway pages; the login name stays the stable tenant id. */
   readonly displayName?: string
   /** Entitlement role, resolved against `harness.rolePatches`; absent means the configured default role. */
   readonly role?: string
+}
+
+/** The identity fields used to reject writes that outlive an account incarnation. */
+export interface UserSubject {
+  readonly name: string
+  readonly sessionPrincipalId?: string
+}
+
+/**
+ * Capture the current account subject. The row's presence is part of the
+ * comparison: an absent account cannot be treated as a newly created one.
+ */
+export function captureUserSubject(file: string, name: string): UserSubject {
+  const user = loadUsers(file).get(name)
+  if (user === undefined) throw new Error(`gateway users: no user named ${JSON.stringify(name)}`)
+  return { name, ...(user.sessionPrincipalId === undefined ? {} : { sessionPrincipalId: user.sessionPrincipalId }) }
+}
+
+/** Return the current row only when it is still the captured account incarnation. */
+export function requireCurrentUserSubject(file: string, expected: UserSubject): GatewayUser {
+  const current = loadUsers(file).get(expected.name)
+  if (current === undefined || current.sessionPrincipalId !== expected.sessionPrincipalId) {
+    throw new Error(`gateway users: account changed while updating ${JSON.stringify(expected.name)}`)
+  }
+  return current
 }
 
 /**
@@ -118,7 +146,9 @@ function parseUsers(content: string, file: string): Map<string, GatewayUser> {
   const users = new Map<string, GatewayUser>()
   for (const row of rows as unknown[]) {
     if (typeof row !== 'object' || row === null) throw new Error(`gateway users: ${file} has a non-mapping entry`)
-    const { name, password, displayName, role } = row as { name?: unknown; password?: unknown; displayName?: unknown; role?: unknown }
+    const { name, password, displayName, role, sessionPrincipalId } = row as {
+      name?: unknown; password?: unknown; displayName?: unknown; role?: unknown; sessionPrincipalId?: unknown
+    }
     if (typeof name !== 'string') throw new Error(`gateway users: ${file} entries need a string "name"`)
     if (password !== undefined && typeof password !== 'string') {
       throw new Error(`gateway users: ${JSON.stringify(name)} has a non-string "password"`)
@@ -135,18 +165,36 @@ function parseUsers(content: string, file: string): Map<string, GatewayUser> {
     if (role !== undefined && !isValidRole(role)) {
       throw new Error(`gateway users: ${JSON.stringify(role)} is not a valid role name (a-z, 0-9, dot, dash, underscore; max 32)`)
     }
-    users.set(name, withFields({ name }, { password, displayName, role }))
+    if (sessionPrincipalId !== undefined && (typeof sessionPrincipalId !== 'string' || !isSessionPrincipalId(sessionPrincipalId))) {
+      throw new Error(`gateway users: ${JSON.stringify(name)} has an invalid sessionPrincipalId`)
+    }
+    if (typeof sessionPrincipalId === 'string' && [...users.values()].some(user => user.sessionPrincipalId === sessionPrincipalId)) {
+      throw new Error(`gateway users: duplicate sessionPrincipalId`)
+    }
+    users.set(name, withFields({ name }, { password, displayName, role, sessionPrincipalId }))
   }
   return users
 }
 
 /** Build a row, leaving out every field whose value is undefined. */
+const SESSION_PRINCIPAL_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+
+function isSessionPrincipalId(value: string): boolean {
+  return SESSION_PRINCIPAL_ID_PATTERN.test(value)
+}
+
 function withFields(
   base: { name: string },
-  fields: { password?: string | undefined; displayName?: string | undefined; role?: string | undefined },
+  fields: {
+    password?: string | undefined
+    displayName?: string | undefined
+    role?: string | undefined
+    sessionPrincipalId?: string | undefined
+  },
 ): GatewayUser {
   return {
     ...base,
+    ...fields.sessionPrincipalId === undefined ? {} : { sessionPrincipalId: fields.sessionPrincipalId },
     ...fields.password === undefined ? {} : { password: fields.password },
     ...fields.displayName === undefined ? {} : { displayName: fields.displayName },
     ...fields.role === undefined ? {} : { role: fields.role },
@@ -160,7 +208,12 @@ function withFields(
  * @returns the updated row.
  */
 export function withRole(row: GatewayUser, role: string | undefined): GatewayUser {
-  return withFields({ name: row.name }, { password: row.password, displayName: row.displayName, role })
+  return withFields({ name: row.name }, {
+    password: row.password,
+    displayName: row.displayName,
+    role,
+    sessionPrincipalId: row.sessionPrincipalId,
+  })
 }
 
 /**
@@ -206,16 +259,17 @@ export function resolveLoginUser(users: ReadonlyMap<string, GatewayUser>, input:
  * @param password - initial plaintext password to hash.
  * @returns whether the initial password was set; existing passwords are preserved.
  */
-export async function ensureInitialPassword(file: string, name: string, password: string): Promise<boolean> {
-  const previous = loadUsers(file).get(name)
-  if (previous === undefined) throw new Error(`gateway users: no user named ${JSON.stringify(name)}`)
+export async function ensureInitialPassword(file: string, expected: UserSubject, password: string): Promise<boolean> {
+  const previous = requireCurrentUserSubject(file, expected)
   if (previous.password !== undefined) return false
   const verifier = await hashPassword(password)
   const users = loadUsers(file)
-  const current = users.get(name)
-  if (current === undefined) throw new Error(`gateway users: no user named ${JSON.stringify(name)}`)
+  const current = users.get(expected.name)
+  if (current === undefined || current.sessionPrincipalId !== expected.sessionPrincipalId) {
+    throw new Error(`gateway users: account changed while updating ${JSON.stringify(expected.name)}`)
+  }
   if (current.password !== undefined) return false
-  users.set(name, { ...current, password: verifier })
+  users.set(expected.name, { ...current, password: verifier })
   writeUsers(file, users)
   return true
 }
@@ -251,6 +305,7 @@ export function writeUsers(file: string, users: ReadonlyMap<string, GatewayUser>
   // double-quoted scalar, so it round-trips without a YAML emitter.
   const body = rows.map(user => (
     `  - name: ${user.name}\n`
+    + (user.sessionPrincipalId === undefined ? '' : `    sessionPrincipalId: ${user.sessionPrincipalId}\n`)
     + (user.displayName === undefined ? '' : `    displayName: ${JSON.stringify(user.displayName)}\n`)
     + (user.password === undefined ? '' : `    password: ${user.password}\n`)
     + (user.role === undefined ? '' : `    role: ${user.role}\n`)
@@ -280,14 +335,45 @@ export async function upsertUser(file: string, name: string, password: string, r
     throw new Error(`gateway users: ${JSON.stringify(role)} is not a valid role name (a-z, 0-9, dot, dash, underscore; max 32)`)
   }
   if (password.length < 8) throw new Error('gateway users: password must be at least 8 characters')
-  const users = loadUsers(file)
-  const previous = users.get(name)
+  const before = loadUsers(file)
+  const previous = before.get(name)
   const replaced = previous !== undefined
-  // A password reset must not silently drop the person's entitlement role.
-  const kept = role ?? previous?.role
-  users.set(name, withFields({ name }, { password: await hashPassword(password), displayName: previous?.displayName, role: kept }))
+  const expectedPrincipalId = previous?.sessionPrincipalId
+  const verifier = await hashPassword(password)
+  // Hashing yields to the event loop. Reload after it and compare incarnation
+  // before changing anything, so deletion/recreation cannot inherit this write.
+  const users = loadUsers(file)
+  const current = users.get(name)
+  if ((previous === undefined && current !== undefined)
+    || (previous !== undefined && (current === undefined || current.sessionPrincipalId !== expectedPrincipalId))) {
+    throw new Error(`gateway users: account changed while updating ${JSON.stringify(name)}`)
+  }
+  // Apply to the latest row so concurrent profile/role changes and updates to
+  // other users survive the password hash operation.
+  users.set(name, withFields({ name }, {
+    password: verifier,
+    displayName: current?.displayName,
+    role: role ?? current?.role,
+    sessionPrincipalId: current === undefined ? randomUUID() : current.sessionPrincipalId,
+  }))
   writeUsers(file, users)
   return replaced
+}
+
+/** Fixed password used only for member initialization and explicit default resets. */
+export const DEFAULT_MEMBER_PASSWORD = '111111'
+
+/** Reset an existing member without relaxing ordinary password validation. */
+export async function resetUserPasswordToDefault(file: string, name: string): Promise<void> {
+  const expected = captureUserSubject(file, name)
+  const verifier = await hashPassword(DEFAULT_MEMBER_PASSWORD)
+  const users = loadUsers(file)
+  const current = users.get(name)
+  if (current === undefined || current.sessionPrincipalId !== expected.sessionPrincipalId) {
+    throw new Error(`gateway users: account changed while updating ${JSON.stringify(name)}`)
+  }
+  users.set(name, { ...current, password: verifier })
+  writeUsers(file, users)
 }
 
 /**
@@ -313,6 +399,7 @@ export function ensureUser(file: string, name: string, changes: { displayName?: 
     password: previous?.password,
     displayName: displayName === undefined || displayName === '' ? previous?.displayName : displayName,
     role: changes.role ?? previous?.role,
+    sessionPrincipalId: previous === undefined ? randomUUID() : previous.sessionPrincipalId,
   }))
   writeUsers(file, users)
   return previous !== undefined

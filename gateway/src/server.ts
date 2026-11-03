@@ -175,9 +175,12 @@ export class Gateway {
     if (value === undefined) return undefined
     const session = verifySession(this.secret, value, this.config.sessionMaxAgeMs)
     if (session === undefined) return undefined
-    if (!loadUsers(this.config.usersFile).has(session.user)) return undefined
+    const account = loadUsers(this.config.usersFile).get(session.user)
+    if (account === undefined || account.sessionPrincipalId !== session.sessionPrincipalId) return undefined
     if (res !== undefined && session.expiresAt - session.issuedAt < this.config.sessionMaxAgeMs) {
-      res.setHeader('set-cookie', serializeSessionCookie(mintSession(this.secret, session.user, this.config.sessionMaxAgeMs)))
+      res.setHeader('set-cookie', serializeSessionCookie(mintSession(
+        this.secret, session.user, this.config.sessionMaxAgeMs, account.sessionPrincipalId,
+      )))
     }
     return session.user
   }
@@ -306,7 +309,7 @@ export class Gateway {
       return
     }
     console.log(`gateway: ${record.name} signed in from ${req.socket.remoteAddress ?? 'unknown'}`)
-    const session = mintSession(this.secret, record.name, this.config.sessionMaxAgeMs)
+    const session = mintSession(this.secret, record.name, this.config.sessionMaxAgeMs, record.sessionPrincipalId)
     redirect(res, destination ?? '/', { 'set-cookie': serializeSessionCookie(session) })
   }
 
@@ -317,15 +320,18 @@ export class Gateway {
     }
     if (req.method === 'GET' || req.method === 'HEAD') {
       const token = requestUrl.searchParams.get('t')
-      const user = peekLoginLink(this.config, token)
-      if (user === undefined || token === null) {
+      const link = peekLoginLink(this.config, token)
+      const account = link === undefined ? undefined : loadUsers(this.config.usersFile).get(link.user)
+      if (link === undefined || token === null || account === undefined
+        || account.sessionPrincipalId !== link.sessionPrincipalId) {
         expired()
         return
       }
       const users = loadUsers(this.config.usersFile)
       const current = this.sessionUser(req, res)
       sendHtml(res, 200, renderLinkConfirmPage(
-        labelOf(users, user), token, current === undefined || current === user ? undefined : labelOf(users, current),
+        labelOf(users, link.user), token,
+        current === undefined || current === link.user ? undefined : labelOf(users, current),
       ))
       return
     }
@@ -335,14 +341,15 @@ export class Gateway {
       return
     }
     const body = await readBody(req, MAX_BODY_BYTES)
-    const user = consumeLoginLink(this.config, body === undefined ? undefined : new URLSearchParams(body).get('t'))
-    // A link issued for somebody later removed from users.yaml signs nobody in.
-    if (user === undefined || !loadUsers(this.config.usersFile).has(user)) {
+    const link = consumeLoginLink(this.config, body === undefined ? undefined : new URLSearchParams(body).get('t'))
+    const account = link === undefined ? undefined : loadUsers(this.config.usersFile).get(link.user)
+    // A link issued for an older account incarnation signs nobody in.
+    if (link === undefined || account === undefined || account.sessionPrincipalId !== link.sessionPrincipalId) {
       expired()
       return
     }
-    console.log(`gateway: ${user} signed in with a login link from ${req.socket.remoteAddress ?? 'unknown'}`)
-    const session = mintSession(this.secret, user, this.config.sessionMaxAgeMs)
+    console.log(`gateway: ${link.user} signed in with a login link from ${req.socket.remoteAddress ?? 'unknown'}`)
+    const session = mintSession(this.secret, link.user, this.config.sessionMaxAgeMs, account.sessionPrincipalId)
     redirect(res, '/', { 'set-cookie': serializeSessionCookie(session) })
   }
 

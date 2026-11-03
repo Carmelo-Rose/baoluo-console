@@ -22,6 +22,7 @@ class AuthCfg(BaseModel):
 
 class BaoluoCfg(BaseModel):
     admin_url: str = "http://127.0.0.1:9091/internal/admin/v1"
+    model_admin_url: str = ""
     credential_file: str = ""
     gateway_project_id: str = "dsh-gateway"
     timeout_seconds: float = 15.0

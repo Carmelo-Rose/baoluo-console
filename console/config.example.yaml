@@ -5,7 +5,10 @@ auth:
   secure_cookie: false
   public_origin: http://127.0.0.1:18090
 baoluo:
+  # BAOLUO_TEST_MODELS_DIR overrides the isolated test-model storage directory.
   admin_url: http://127.0.0.1:19091/internal/admin/v1
+  # Set to the loopback model-control service when model management runs separately.
+  model_admin_url: ""
   credential_file: /workspace/baoluo-lab/gateway-data/config/lab-service-key
   gateway_project_id: dsh-gateway
   timeout_seconds: 15

@@ -16,6 +16,7 @@ from .registry import get_registry, registry_mtime, reload_registry
 from .routes.api import router as api_router
 from .routes.auth_routes import router as auth_router
 from .routes.baoluo_routes import router as baoluo_router
+from .routes.test_models import router as test_models_router
 from .routes.admin_routes import router as admin_router
 from .routes.usage_routes import router as usage_router
 from .usage import scanner as usage_scanner
@@ -85,6 +86,7 @@ app = FastAPI(title="Baoluo 管理台", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(api_router)
 app.include_router(baoluo_router)
+app.include_router(test_models_router)
 app.include_router(admin_router)
 app.include_router(usage_router)
 app.include_router(ws_router)

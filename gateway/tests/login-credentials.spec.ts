@@ -7,7 +7,7 @@ import type { GatewayConfig } from '../src/config.ts'
 import { issueLoginCredentials, consumeLoginLink } from '../src/login-links.ts'
 import { Gateway } from '../src/server.ts'
 import { GATEWAY_COOKIE, verifySession } from '../src/session-cookie.ts'
-import { ensureUser, loadUsers, resolveLoginUser, upsertUser, verifyPassword } from '../src/users.ts'
+import { ensureUser, loadUsers, resolveLoginUser, upsertUser, verifyPassword, writeUsers } from '../src/users.ts'
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -28,15 +28,15 @@ describe('initial password with login links', () => {
     ensureUser(config.usersFile, 'linchenggou', { displayName: '林成钩', role: 'member' })
     const first = await issueLoginCredentials(config, 'linchenggou')
     const users = loadUsers(config.usersFile)
-    expect(first.initialPassword).toBe('11111111')
+    expect(first.initialPassword).toBe('111111')
     expect(users.get('linchenggou')).toMatchObject({ name: 'linchenggou', displayName: '林成钩', role: 'member' })
-    expect(await verifyPassword('11111111', users.get('linchenggou')?.password)).toBe(true)
-    expect(readFileSync(config.usersFile, 'utf8')).not.toContain('11111111')
+    expect(await verifyPassword('111111', users.get('linchenggou')?.password)).toBe(true)
+    expect(readFileSync(config.usersFile, 'utf8')).not.toContain('111111')
     const second = await issueLoginCredentials(config, 'linchenggou')
     expect(second.initialPassword).toBeNull()
     expect(loadUsers(config.usersFile).get('linchenggou')?.password).toBe(users.get('linchenggou')?.password)
     expect(consumeLoginLink(config, first.token)).toBeUndefined()
-    expect(consumeLoginLink(config, second.token)).toBe('linchenggou')
+    expect(consumeLoginLink(config, second.token)).toEqual({ user: 'linchenggou', sessionPrincipalId: users.get('linchenggou')?.sessionPrincipalId })
     expect(consumeLoginLink(config, second.token)).toBeUndefined()
   })
 
@@ -46,7 +46,7 @@ describe('initial password with login links', () => {
     const before = loadUsers(config.usersFile).get('existing')?.password
     expect((await issueLoginCredentials(config, 'existing')).initialPassword).toBeNull()
     expect(loadUsers(config.usersFile).get('existing')?.password).toBe(before)
-    expect(await verifyPassword('11111111', before)).toBe(false)
+    expect(await verifyPassword('111111', before)).toBe(false)
     await expect(issueLoginCredentials(config, 'missing')).rejects.toThrow(/no user named/)
   })
 
@@ -64,6 +64,34 @@ describe('initial password with login links', () => {
 })
 
 describe('account names and Chinese names', () => {
+  it('rejects a deleted account’s old session and link after the name is reused', async () => {
+    const config = deployment()
+    ensureUser(config.usersFile, 'member')
+    const link = await issueLoginCredentials(config, 'member')
+    const oldId = loadUsers(config.usersFile).get('member')!.sessionPrincipalId
+    const gateway = new Gateway(config, Buffer.alloc(32, 7))
+    try {
+      await gateway.listen()
+      const base = `http://127.0.0.1:${(gateway['server'].address() as AddressInfo).port}`
+      const login = await fetch(base + '/__gw/login', { method: 'POST', redirect: 'manual',
+        body: new URLSearchParams({ user: 'member', password: '111111' }) })
+      expect(login.status).toBe(302)
+      const cookie = login.headers.get('set-cookie')!.split(';')[0]!
+      expect((await fetch(base + '/__gw/whoami', { headers: { cookie }, redirect: 'manual' })).status).toBe(200)
+      const users = loadUsers(config.usersFile)
+      users.delete('member')
+      writeUsers(config.usersFile, users)
+      ensureUser(config.usersFile, 'member')
+      expect(loadUsers(config.usersFile).get('member')!.sessionPrincipalId).not.toBe(oldId)
+      expect((await fetch(base + '/__gw/whoami', { headers: { cookie }, redirect: 'manual' })).status).not.toBe(200)
+      expect((await fetch(base + '/__gw/link?' + new URLSearchParams({ t: link.token }))).status).toBe(410)
+    } finally {
+      gateway['supervisor'].shutdown()
+      gateway['server'].closeAllConnections()
+      await new Promise<void>(resolve => { gateway['server'].close(() => resolve()) })
+    }
+  })
+
   it('gives exact account names priority and never selects between duplicate display names', () => {
     const users = new Map([
       ['one', { name: 'one', displayName: '张三' }],
@@ -85,7 +113,7 @@ describe('account names and Chinese names', () => {
     try {
       await gateway.listen()
       const base = `http://127.0.0.1:${(gateway['server'].address() as AddressInfo).port}`
-      const login = (user: string, password = '11111111') => fetch(base + '/__gw/login', {
+      const login = (user: string, password = '111111') => fetch(base + '/__gw/login', {
         method: 'POST', body: new URLSearchParams({ user, password }), redirect: 'manual',
       })
       expect(await (await fetch(base + '/__gw/login')).text()).toContain('账户名或姓名')
@@ -97,7 +125,7 @@ describe('account names and Chinese names', () => {
         expect(session?.user).toBe('linchenggou')
         expect(await (await fetch(base + '/__gw/whoami', { headers: { cookie } })).json()).toMatchObject({ name: 'linchenggou' })
       }
-      for (const [name, password] of [['林成钩', 'wrong-password'], ['不存在', '11111111']]) {
+      for (const [name, password] of [['林成钩', 'wrong-password'], ['不存在', '111111']]) {
         const response = await login(name!, password)
         expect(response.status).toBe(401)
         expect(response.headers.get('set-cookie')).toBeNull()

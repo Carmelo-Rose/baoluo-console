@@ -1,8 +1,12 @@
 # Baoluo Gateway
 
-模型管理由 Gateway 保存六项集中路由。首次启动生成全部继承的 `model-routing.json`，仅管理员保存某一项后该项使用千问平台；保存密钥不会切换模型。密钥单独保存在状态目录中，管理 API 只返回其是否已配置，不返回明文。租户后端从 `DSH_MODEL_ROUTING_FILE` 和 `DSH_QIANWEN_KEY_FILE` 获取策略和凭据路径；策略在完成首次初始化后缺失时拒绝启动，避免静默恢复旧路由。密钥和状态文件应由部署账户保护；现有租户后端共用同一 Windows 账户，不能提供租户之间的操作系统级密钥隔离。
+模型管理保存六项集中路由草稿和独立密钥。保存草稿不会改变租户：管理员需要明确发布，系统才将路由及凭据快照分配给现有租户和新租户默认版本；已运行的租户后端需要重启后使用新配置。密钥和状态文件应由部署账户保护；现有租户后端共用同一 Windows 账户，不能提供租户之间的操作系统级密钥隔离。
 
-`GET /internal/admin/v1/models` 返回候选模型、按用途的路由和配置线索；线索只来自租户 profile 与共享部署 overlay，不代表运行时最终生效值。`PUT /internal/admin/v1/models/credential` 保存千问密钥，`PUT /internal/admin/v1/models/route` 接受一个槽位和模型 ID（`null` 恢复继承），与其他管理写入一样要求已认证的签名请求和最新 ETag。模型及供应商使用、可用额度和计费以千问平台为准。
+`GET /internal/admin/v1/models` 返回候选模型、路由草稿和配置线索；`PUT /internal/admin/v1/models/credential` 与 `PUT /internal/admin/v1/models/route` 保存草稿，`POST /internal/admin/v1/models/publish-all` 发布已保存的草稿。写入要求已认证的签名请求和最新 ETag。管理台的 `baoluo.model_admin_url` 可以将模型请求转发到独立的 loopback 模型控制服务；批量发布使用 `DSH_MODEL_DEFAULT_RELEASE` 指定已登记的新租户默认版本，并检查该版本是否接受当前网关入口。
+
+版本部署注册表保存在 Gateway 状态目录的 `tenant-deployments.json`。首次升级时须先停止旧版 Gateway 和模型控制服务，再启动新版，避免旧进程在草稿迁移期间修改原配置。若独立草稿不存在，初始化会校验并保留已有旧路由与密钥；已有草稿不会被旧文件覆盖。初始化发现数据损坏、必需凭据缺失或配置冲突时会报错，旧文件和已发布快照不会被删除。每次切换网关入口或版本时，部署流程仍须检查所有已分配版本及新租户默认版本的 CLI 与补丁映射；模型发布预检不代替切换前检查。
+
+管理台测试环境的数据目录默认沿用现有部署路径，可通过 `BAOLUO_TEST_MODELS_DIR` 指定另一个预先创建并限制访问的绝对目录。该环境不使用正式租户的模型草稿或密钥。模型及供应商使用、可用额度和计费以千问平台为准。
 
 独立 Node 服务，公开业务入口默认 9090，正式管理 API 仅绑定 `127.0.0.1:9091/internal/admin/v1`。Baoluo 用户、角色、功能、权益、生成 overlay、登录链接、设置与审计由 Gateway 独占写入。Console 使用独立管理员与专用服务凭据；业务角色不能登录运维管理台。已验证的租户身份通过 `GET /__gw/whoami` 返回，其中 `role` 是服务端按用户表与 `harness.defaultRole` 算出的业务角色，`console` 仍表示管理台入口资格；无需登录的 `GET /__gw/status` 只标记此 Gateway 部署，不返回身份，也不授予访问权限。
 

@@ -139,6 +139,10 @@ export interface GatewayConfig {
    * gateway.config.yaml, so serving a gateway needs no new setting.
    */
   managementReleaseFile?: string
+  /** Versioned tenant runtime/model assignments; absent keeps legacy launches. */
+  tenantDeploymentsFile?: string
+  /** Protected draft credential location for an independent model control plane. */
+  modelCredentialFile?: string
   /**
    * Luopan report delivery settings. Optional: a deployment without a
    * `luopan:` section serves no `/__gw/internal/luopan-deliveries` route at
@@ -330,6 +334,7 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
       : resolvePatch(readString(admin, 'overlayDir', '')),
     consoleStateFile: resolve(stateDir, 'console-state.yaml'),
     consoleSettingsFile: resolve(stateDir, 'console-settings.yaml'),
+    tenantDeploymentsFile: resolve(stateDir, 'tenant-deployments.json'),
     publishedDir: resolve(stateDir, 'published'),
     auditFile: resolve(stateDir, 'audit.jsonl'),
     feedbackTriageFile: resolve(stateDir, 'feedback-triage.json'),
