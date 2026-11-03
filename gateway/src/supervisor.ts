@@ -190,6 +190,7 @@ export function tenantLaunch(
     DSH_GATEWAY_ADMIN: String(composition.isAdmin),
     DSH_GATEWAY_PUBLISHED_DIR: config.publishedDir,
     DSH_LUOPAN_TOKEN_FILE: config.luopan?.tokenFile ?? '',
+    ...(config.luopan?.dbPath ? { LUOPAN_DB_PATH: config.luopan.dbPath } : {}),
     DSH_LUOPAN_SCOPE_PREFIXES: JSON.stringify([...new Set(Object.values(config.luopan?.lanes ?? {}).filter(lane => lane.recipients.some(recipient => recipient.user === record.user)).flatMap(lane => lane.scopePrefixes))]),
     DSH_TENANT_ROOT: managed.workspacesRoot,
     DSH_TENANT_WORKSPACES_ROOT: managed.workspacesRoot,
@@ -242,6 +243,7 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv)
     hash.update('\0')
   }
   hash.update(env.DSH_GATEWAY_ADMIN ?? '').update('\0').update(env.DSH_LUOPAN_SCOPE_PREFIXES ?? '')
+    .update('\0').update(env.LUOPAN_DB_PATH ?? '')
     .update('\0').update(env.DSH_GATEWAY_PUBLISHED_DIR ?? '')
     .update('\0').update(env.DEEPSEEK_REASONING_EFFORT ?? '')
     .update('\0').update(env.DSH_BAOLUO_MODEL_REVISION ?? '')

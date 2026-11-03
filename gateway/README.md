@@ -63,6 +63,12 @@
 
 导入时排除：`node_modules/`、`dist/`（构建产物）、`release.json` / `creator-release.json` / `*verification.json`（部署记录）、`catalog/*.before-*` 备份、`run-gateway.cmd`（含设备序列号与生产路径）、真实 `gateway.config.yaml`（以脱敏的 `gateway.config.example.yaml` 代替，使用时复制为 `gateway.config.yaml`）。
 `tsconfig.json`、`vitest.config.ts`、`.gitignore` 及大部分 `tests/` 来自实验室快照 993040d4（release 中缺失）。
+## 罗盘历史报告补发
+
+管理台可针对线路中已保存的收件人补发北京时间今天和昨天的冻结批次。管理接口先用 `GET /internal/admin/v1/settings/luopan/<lane>/backfill-preview?user=<登录名>` 查询数量及 fingerprint，再用 `POST /internal/admin/v1/settings/luopan/<lane>/backfill` 和 `{ "user": "登录名", "fingerprint": "预览值" }` 启动任务；通过 `GET /internal/admin/v1/settings/luopan/backfill/<任务ID>` 查看逐批结果。启动时重新查询采集库，若日期、批次或授权配置发生变化则要求重新预览；同成员同线路已有任务运行时返回该任务。仅目标成员接收，操作及最终统计写入审计。
+
+`luopan.dbPath` 应指向采集端的 `compass.db`；未指定时使用 `LUOPAN_DB_PATH`，再回退到 `D:/hyk_sort/apps/luopan/data/compass.db`。Gateway 会把解析后的路径传给租户的 `LUOPAN_DB_PATH`；自定义租户 overlay 必须使用同一个库。变更后重启 Gateway，并按管理台提示重启配置过期的租户后端。任务状态保存在 Gateway 内存，重启后可重新补发：租户按批次去重，已投递的批次不会重复生成报告。失败项不会自动回滚，重新提交可重试。
+
 ## 业务登录
 
 管理台或 CLI `link` 生成一次性登录链接时，给尚未设置密码的注册账号设置初始密码 `11111111`，以独立随机盐的 scrypt 哈希写入用户表；已有密码保留。管理 API 的每条链接增加 `initialPassword` 字段：本次设置密码时返回初始密码，已有密码时返回 `null`。初始密码不写入审计，管理台复制内容包含账户名、初始密码或保留原密码说明、首页地址和一次性链接。只部署此功能不会批量补齐旧账号密码；需为无密码账号生成链接。

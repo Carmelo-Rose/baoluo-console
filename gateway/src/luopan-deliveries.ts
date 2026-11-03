@@ -67,7 +67,7 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 }
 
 /** The shared token, read per request so rotating it needs no restart. */
-function readToken(tokenFile: string): string | undefined {
+export function readToken(tokenFile: string): string | undefined {
   try {
     const token = readFileSync(tokenFile, 'utf8').trim()
     return token === '' ? undefined : token
@@ -104,7 +104,7 @@ function parseDelivery(raw: string): DeliveryRequest | undefined {
 }
 
 /** The envelope one tenant backend receives: the delivery plus the lane's pinned mapping for that recipient. */
-function backendPayload(delivery: DeliveryRequest, lane: LuopanLaneConfig, recipient: LuopanRecipientConfig): string {
+export function backendPayload(delivery: DeliveryRequest, lane: LuopanLaneConfig, recipient: LuopanRecipientConfig): string {
   return JSON.stringify({
     version: 1,
     lane: delivery.lane,
@@ -122,8 +122,9 @@ interface BackendReply {
 }
 
 /** Forward one validated delivery to the recipient's backend and capture its reply. */
-function postToBackend(backend: TenantBackend, token: string, payload: string): Promise<BackendReply> {
-  return new Promise((settle, fail) => {
+export function postToBackend(backend: TenantBackend, token: string, payload: string): Promise<BackendReply> {
+  backend.activeSockets += 1
+  return new Promise<BackendReply>((settle, fail) => {
     const headers: Record<string, string> = {
       host: `127.0.0.1:${String(backend.port)}`,
       'content-type': 'application/json; charset=utf-8',
@@ -142,6 +143,9 @@ function postToBackend(backend: TenantBackend, token: string, payload: string): 
     }, (res) => {
       const chunks: Buffer[] = []
       res.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+      res.once('aborted', () => { fail(new Error('backend response aborted')) })
+      res.once('error', fail)
+      res.once('close', () => { if (!res.complete) fail(new Error('backend response closed early')) })
       res.once('end', () => {
         settle({
           status: res.statusCode ?? 502,
@@ -155,6 +159,9 @@ function postToBackend(backend: TenantBackend, token: string, payload: string): 
     })
     upstream.once('error', fail)
     upstream.end(payload)
+  }).finally(() => {
+    backend.activeSockets = Math.max(0, backend.activeSockets - 1)
+    backend.lastActivity = Date.now()
   })
 }
 

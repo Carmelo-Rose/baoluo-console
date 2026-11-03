@@ -227,6 +227,62 @@ it('preserves the Gateway default-workspace semantics when saving a Luopan recip
   expect(JSON.parse(String(write[1]?.body))).toEqual({recipients:[{user:'member',workspaceName:''}]});
   wrapper.unmount();
 });
+it('backfills only a saved, registered recipient and displays per-batch results', async () => {
+  const {wrapper,store}=await render(Luopan);
+  store.settings={template:{path:'',source:'config',configPath:''},luopan:{enabled:true,lanes:[{name:'main',scopePrefixes:['reports'],recipients:[{user:'member',workspaceName:'Reports'},{user:'ghost',workspaceName:'Reports'}]}]},users:data.users,runtime:{}};
+  const job={id:'job-1',lane:'main',user:'member',startDate:'2026-11-01',endDate:'2026-11-02',status:'completed',counts:{delivered:1,duplicate:1,failed:1},results:[{batchId:'batch-a',beijingTime:'2026-11-01 10:00',status:'delivered'},{batchId:'batch-b',beijingTime:'2026-11-01 11:00',status:'duplicate'},{batchId:'batch-c',beijingTime:'2026-11-02 12:00',status:'failed',error:'unavailable'}]};
+  const fetcher=vi.spyOn(globalThis,'fetch').mockImplementation(async (input)=>new Response(JSON.stringify(String(input).includes('backfill-preview') ? {ok:true,user:'member',lane:'main',startDate:job.startDate,endDate:job.endDate,total:3,fingerprint:'fingerprint-1'} : {ok:true,job})));
+  await flushPromises();
+  const select=wrapper.findAllComponents(Select).find(item=>item.props('placeholder')==='选择收件人')!;
+  expect(select.exists()).toBe(true);
+  select.vm.$emit('update:modelValue','ghost');await flushPromises();
+  expect(wrapper.findAll('button').find(button=>button.text()==='查询近两天报告')!.attributes('disabled')).toBeDefined();
+  select.vm.$emit('update:modelValue','member');await flushPromises();
+  await wrapper.findAll('button').find(button=>button.text()==='查询近两天报告')!.trigger('click');await flushPromises();
+  expect(wrapper.text()).toContain('找到 3 个批次');
+  await wrapper.findAll('button').find(button=>button.text()==='确认补发')!.trigger('click');await flushPromises();
+  expect(fetcher.mock.calls[1][0]).toBe('/api/baoluo/settings/luopan/main/backfill');
+  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({user:'member',fingerprint:'fingerprint-1'});
+  expect(wrapper.text()).toContain('补发 1 条，已有 1 条，失败 1 条');
+  expect(wrapper.text()).toContain('batch-c：失败（unavailable）');
+  wrapper.unmount();
+});
+it('keeps a running backfill locked when polling fails and lets the operator recheck', async () => {
+  const {wrapper,store}=await render(Luopan);
+  store.settings={template:{path:'',source:'config',configPath:''},luopan:{enabled:true,lanes:[{name:'main',scopePrefixes:['reports'],recipients:[{user:'member',workspaceName:'Reports'}]}]},users:data.users,runtime:{}};
+  const job={id:'job-1',lane:'main',user:'member',startDate:'2026-11-01',endDate:'2026-11-02',status:'running',counts:{delivered:0,duplicate:0,failed:0},results:[]};
+  const fetcher=vi.spyOn(globalThis,'fetch').mockImplementation(async (input,options)=>{
+    if (String(input).includes('backfill-preview')) return new Response(JSON.stringify({user:'member',lane:'main',startDate:job.startDate,endDate:job.endDate,total:1,fingerprint:'fingerprint-1'}));
+    if (options?.method==='POST') return new Response(JSON.stringify({job}));
+    if (fetcher.mock.calls.length===3) return new Response('{"detail":"网关重启"}',{status:503});
+    return new Response('{"detail":"任务不存在"}',{status:404});
+  });
+  await flushPromises();
+  wrapper.findAllComponents(Select).find(item=>item.props('placeholder')==='选择收件人')!.vm.$emit('update:modelValue','member');await flushPromises();
+  await wrapper.findAll('button').find(button=>button.text()==='查询近两天报告')!.trigger('click');await flushPromises();
+  await wrapper.findAll('button').find(button=>button.text()==='确认补发')!.trigger('click');await flushPromises();
+  await vi.waitFor(()=>expect(wrapper.text()).toContain('无法查询补发进度'),{timeout:4000,interval:50});
+  expect(wrapper.findAll('button').find(button=>button.text()==='查询近两天报告')!.attributes('disabled')).toBeDefined();
+  await wrapper.findAll('button').find(button=>button.text()==='重新查询')!.trigger('click');await flushPromises();
+  expect(fetcher.mock.calls[3][0]).toBe('/api/baoluo/settings/luopan/backfill/job-1');
+  expect(wrapper.text()).toContain('任务已失效');
+  expect(wrapper.findAll('button').find(button=>button.text()==='查询近两天报告')!.attributes('disabled')).toBeUndefined();
+  wrapper.unmount();
+});
+it('asks the operator to recheck when the preview expires before submitting', async () => {
+  const {wrapper,store}=await render(Luopan);
+  store.settings={template:{path:'',source:'config',configPath:''},luopan:{enabled:true,lanes:[{name:'main',scopePrefixes:['reports'],recipients:[{user:'member',workspaceName:'Reports'}]}]},users:data.users,runtime:{}};
+  vi.spyOn(globalThis,'fetch').mockImplementation(async (_input,options)=>options?.method==='POST'
+    ? new Response('{"detail":"预览已失效，请重新预览后再补发"}',{status:400})
+    : new Response(JSON.stringify({user:'member',lane:'main',startDate:'2026-11-01',endDate:'2026-11-02',total:1,fingerprint:'old'})));
+  await flushPromises();
+  wrapper.findAllComponents(Select).find(item=>item.props('placeholder')==='选择收件人')!.vm.$emit('update:modelValue','member');await flushPromises();
+  await wrapper.findAll('button').find(button=>button.text()==='查询近两天报告')!.trigger('click');await flushPromises();
+  await wrapper.findAll('button').find(button=>button.text()==='确认补发')!.trigger('click');await flushPromises();
+  expect(wrapper.text()).toContain('预览已失效，请重新预览后再补发');
+  expect(wrapper.findAll('button').some(button=>button.text()==='确认补发')).toBe(false);
+  wrapper.unmount();
+});
 it('closes SSE log streams on drawer close and ignores stale errors after switching tenants', async () => {
   const original=globalThis.EventSource;
   const streams:any[]=[];

@@ -258,6 +258,14 @@ describe('the tenant launch plan', () => {
     expect(member.env.DSH_QIANWEN_KEY_FILE).toBe(join('/state', '.qianwen-api-key'))
   })
 
+  it('pins the collector database for tenant delivery and treats a changed path as stale', () => {
+    const configured = { ...settings, luopan: { tokenFile: '/token', dbPath: '/collector/one.db', lanes: {} } }
+    const first = tenantLaunch(configured, record, managed, { rolePatches: [], isAdmin: false })
+    const second = tenantLaunch({ ...configured, luopan: { ...configured.luopan, dbPath: '/collector/two.db' } }, record, managed, { rolePatches: [], isAdmin: false })
+    expect(first.env.LUOPAN_DB_PATH).toBe('/collector/one.db')
+    expect(launchSignature(first.args, first.env)).not.toBe(launchSignature(second.args, second.env))
+  })
+
   it('publishes the console thinking effort to non-administrators only, and nothing from the operator shell', () => {
     const previous = process.env.DEEPSEEK_REASONING_EFFORT
     process.env.DEEPSEEK_REASONING_EFFORT = 'max'

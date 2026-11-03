@@ -3,7 +3,7 @@ export const ACTIONS: Record<string, string> = {
   'user.create': '新增成员', 'user.role': '修改角色', 'user.password': '设置密码', 'user.profile': '修改姓名',
   'user.link': '生成登录链接', 'user.delete': '删除成员', 'role.create': '新建角色', 'role.delete': '删除角色',
   'role.entitlements': '修改配额', 'role.features': '修改功能权限', 'settings.template': '更新新员工模板',
-  'settings.luopan': '更新罗盘收件人', 'settings.model-provider': '更新模型供应商', 'tenant.restart': '重启租户后端', 'feedback.triage': '处理反馈', start: '启动项目', stop: '停止项目', restart: '重启项目',
+  'settings.luopan': '更新罗盘收件人', 'luopan.backfill': '补发罗盘历史报告', 'settings.model-provider': '更新模型供应商', 'tenant.restart': '重启租户后端', 'feedback.triage': '处理反馈', start: '启动项目', stop: '停止项目', restart: '重启项目',
 };
 export const LAYERS: Record<string, string> = { shared: '共享配置', role: '角色配置', console: '管理台' };
 type BadgeStatus = 'normal' | 'warning' | 'success' | 'processing' | 'danger';

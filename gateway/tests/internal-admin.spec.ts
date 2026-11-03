@@ -2,9 +2,10 @@ import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { AddressInfo } from 'node:net'
 import { beforeEach, afterEach, describe, it, expect } from 'vitest'
-import { loadGatewayConfig } from '../src/config.ts'
+import { loadGatewayConfig, type GatewayConfig } from '../src/config.ts'
 import { InternalAdmin } from '../src/internal-admin.ts'
 import { Supervisor } from '../src/supervisor.ts'
 import { loadUsers, verifyPassword } from '../src/users.ts'
@@ -42,6 +43,31 @@ beforeEach(async () => {
 })
 afterEach(() => {server.close();supervisor.shutdown();rmSync(root,{recursive:true,force:true})})
 describe('signed independent management API', () => {
+  it('protects preview and targeted backfill behind signed management requests and revision checks', async () => {
+    const cfg = (server as unknown as { config: GatewayConfig }).config
+    const dbPath = join(root, 'compass.db'), token = join(root, 'luopan-token')
+    writeFileSync(token, 'test-token')
+    const db = new DatabaseSync(dbPath)
+    db.exec('CREATE TABLE report_delivery (batch_id TEXT, lane TEXT, beijing_time TEXT)')
+    db.close()
+    cfg.luopan = { dbPath, tokenFile: token, lanes: { main: { scopePrefixes: ['video_order'], recipients: [{ user: 'member', workspace: '' }] } } }
+    const previewPath = '/settings/luopan/main/backfill-preview?user=member'
+    expect((await fetch(base + previewPath)).status).toBe(401)
+    const preview = await fetch(base + previewPath, { headers: signed('GET', previewPath) })
+    expect(preview.status).toBe(200)
+    const value = await preview.json() as { fingerprint: string; total: number }
+    expect(value.total).toBe(0)
+    const path = '/settings/luopan/main/backfill', body = JSON.stringify({ user: 'member', fingerprint: value.fingerprint })
+    expect((await fetch(base + path, { method: 'POST', body, headers: signed('POST', path, body) })).status).toBe(428)
+    const response = await fetch(base + path, { method: 'POST', body, headers: signed('POST', path, body, preview.headers.get('etag')!) })
+    expect(response.status).toBe(200)
+    const result = await response.json() as { job: { id: string } }
+    const statusPath = '/settings/luopan/backfill/' + result.job.id
+    expect((await fetch(base + statusPath)).status).toBe(401)
+    const status = await fetch(base + statusPath, { headers: signed('GET', statusPath) })
+    expect(status.status).toBe(200)
+    expect(await status.json()).toMatchObject({ job: { user: 'member', lane: 'main', total: 0 } })
+  })
   it('does not silently recreate a missing initialized routing policy', () => {
     const cfg = loadGatewayConfig(join(root, 'config.yaml'))
     cfg.consoleSettingsFile = join(root, 'settings.yaml')

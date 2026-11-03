@@ -112,6 +112,42 @@ def test_template_names_bridge_forwards_signed_writes(tmp_path, monkeypatch):
         assert len(calls) == 1
 
 
+def test_luopan_backfill_bridge_authenticates_and_signs_job_requests(tmp_path, monkeypatch):
+    import httpx
+    from app.routes import baoluo_routes
+
+    admin_accounts.create_admin("operator", "fixture-password", "<bootstrap>")
+    credential = tmp_path / "service-key"
+    credential.write_text("fixture-key-with-at-least-thirty-two-characters", encoding="utf-8")
+    monkeypatch.setattr(get_config().baoluo, "credential_file", str(credential))
+    monkeypatch.setattr(get_config().baoluo, "admin_url", "http://127.0.0.1:9091/internal/admin/v1")
+    calls = []
+
+    def upstream(request):
+        calls.append(request)
+        assert request.headers["x-baoluo-actor"] == "operator"
+        assert len(request.headers["x-baoluo-signature"]) == 64
+        if request.method == "POST":
+            assert request.url.path == "/internal/admin/v1/settings/luopan/main/backfill"
+            assert request.headers["if-match"] == '"rev"'
+            assert request.content == b'{"user":"alice","fingerprint":"fixture"}'
+        else:
+            assert request.url.path == "/internal/admin/v1/settings/luopan/backfill/job1"
+        return httpx.Response(200, json={"ok": True, "job": {"id": "job1"}})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(baoluo_routes.httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(upstream), **kwargs))
+    with TestClient(app) as client:
+        assert client.post("/api/baoluo/settings/luopan/main/backfill", headers={"origin": "http://testserver"}, json={"user": "alice"}).status_code == 401
+        assert client.post("/api/auth/login", headers={"origin": "http://testserver"},
+                           json={"username": "operator", "password": "fixture-password"}).status_code == 200
+        started = client.post("/api/baoluo/settings/luopan/main/backfill",
+                              headers={"origin": "http://testserver", "if-match": '"rev"', "x-baoluo-actor": "forged"}, json={"user": "alice", "fingerprint": "fixture"})
+        assert started.status_code == 200 and started.json()["job"]["id"] == "job1"
+        assert client.get("/api/baoluo/settings/luopan/backfill/job1").status_code == 200
+        assert len(calls) == 2
+
+
 @pytest.fixture(autouse=True)
 def local_database(tmp_path):
     for module in (authdb, db):

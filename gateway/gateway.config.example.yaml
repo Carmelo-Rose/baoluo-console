@@ -123,6 +123,9 @@ admin:
 # delivery. One inline `user:` + `workspace:` pair still works for a
 # single-recipient lane.
 luopan:
+  # Must match the tenant luopan-report plugin DB. Defaults to LUOPAN_DB_PATH
+  # or D:/hyk_sort/apps/luopan/data/compass.db when omitted.
+  # dbPath: D:/path/to/compass.db
   # Shared internal token. Relative paths resolve against harness.repoRoot.
   tokenFile: gateway/.luopan-internal-token
   lanes:

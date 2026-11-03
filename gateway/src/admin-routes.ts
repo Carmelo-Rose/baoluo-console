@@ -34,6 +34,7 @@ import {
   setTenantTemplate,
 } from './console-settings.ts'
 import { readBody } from './http-body.ts'
+import { getLuopanBackfill, previewLuopanBackfill, startLuopanBackfill } from './luopan-backfill.ts'
 import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
 import { resolveRolePatches, resolveTenantManagedRoots, type Supervisor } from './supervisor.ts'
 import { deleteTenantHome, describeTemplate } from './tenant-template.ts'
@@ -806,6 +807,29 @@ export async function handleAdminRequest(
         return
       }
       sendJson(res, 200, { ok: true, restart: putReasoning(context, body) })
+      return
+    }
+
+    const backfillPreviewMatch = /^\/__gw\/admin\/api\/settings\/luopan\/([^/]+)\/backfill-preview$/u.exec(path)
+    if (backfillPreviewMatch?.[1] !== undefined && method === 'GET') {
+      const user = new URL(req.url ?? '/', 'http://gateway.invalid').searchParams.get('user')
+      const preview = previewLuopanBackfill(config, context.user, decodeURIComponent(backfillPreviewMatch[1]), user)
+      sendJson(res, 200, { ok: true, ...preview })
+      return
+    }
+    const backfillMatch = /^\/__gw\/admin\/api\/settings\/luopan\/([^/]+)\/backfill$/u.exec(path)
+    if (backfillMatch?.[1] !== undefined && method === 'POST') {
+      const body = await readJson(req)
+      if (body === undefined) throw new Error('需要 JSON 请求体')
+      const job = startLuopanBackfill(config, context.supervisor, context.user, decodeURIComponent(backfillMatch[1]), body.user, body.fingerprint)
+      sendJson(res, 200, { ok: true, job })
+      return
+    }
+    const backfillJobMatch = /^\/__gw\/admin\/api\/settings\/luopan\/backfill\/([^/]+)$/u.exec(path)
+    if (backfillJobMatch?.[1] !== undefined && method === 'GET') {
+      const job = getLuopanBackfill(config, context.user, decodeURIComponent(backfillJobMatch[1]))
+      if (job === undefined) { sendJson(res, 404, { error: '补发任务不存在或网关已重启，可重新补发' }); return }
+      sendJson(res, 200, { ok: true, job })
       return
     }
 

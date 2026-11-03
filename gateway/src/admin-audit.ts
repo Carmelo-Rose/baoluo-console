@@ -49,6 +49,8 @@ export type AuditAction =
   | 'settings.template'
   /** A luopan lane's recipients were changed in the console. */
   | 'settings.luopan'
+  /** Historical frozen reports were replayed for one recipient. */
+  | 'luopan.backfill'
   /** The non-administrator thinking effort was changed in the console. */
   | 'settings.reasoning'
   | 'settings.model-provider'

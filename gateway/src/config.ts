@@ -47,6 +47,8 @@ export interface LuopanLaneConfig {
 export interface LuopanConfig {
   /** Absolute path of the shared internal token file; '' disables the endpoint. */
   tokenFile: string
+  /** Collector database; must match the tenant report plugin database. */
+  dbPath?: string
   /** Lane name → recipient and scope. A collector can never name a user directly. */
   lanes: Readonly<Record<string, LuopanLaneConfig>>
 }
@@ -337,6 +339,7 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
       tokenFile: readString(luopan, 'tokenFile', '') === ''
         ? ''
         : resolvePatch(readString(luopan, 'tokenFile', '')),
+      dbPath: resolve(repoRoot, readString(luopan, 'dbPath', process.env.LUOPAN_DB_PATH || 'D:/hyk_sort/apps/luopan/data/compass.db')),
       lanes: readLanes(luopan, 'lanes'),
     },
   }
