@@ -16,7 +16,8 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { GatewayConfig } from './config.ts'
-import { ensureInitialPassword } from './users.ts'
+import { DEFAULT_MEMBER_PASSWORD, captureUserSubject, ensureInitialPassword, requireCurrentUserSubject } from './users.ts'
+import type { UserSubject } from './users.ts'
 
 /** Path the link points at: GET shows a confirm page, POST consumes and signs in. */
 export const LOGIN_LINK_PATH = '/__gw/link'
@@ -26,7 +27,14 @@ const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
 
 interface StoredLink {
   readonly user: string
+  readonly sessionPrincipalId?: string
   readonly expiresAt: number
+}
+
+/** The account incarnation a valid, unconsumed link will sign in as. */
+export interface LoginLinkSubject {
+  readonly user: string
+  readonly sessionPrincipalId?: string
 }
 
 type LinkTable = Record<string, StoredLink>
@@ -57,9 +65,12 @@ function load(file: string): LinkTable {
   const now = Date.now()
   for (const [hash, entry] of Object.entries(parsed as Record<string, unknown>)) {
     if (typeof entry !== 'object' || entry === null) continue
-    const { user, expiresAt } = entry as Partial<StoredLink>
+    const { user, sessionPrincipalId, expiresAt } = entry as Partial<StoredLink>
     // Expired rows are dropped on every read, so the file never grows unbounded.
-    if (typeof user === 'string' && typeof expiresAt === 'number' && expiresAt > now) table[hash] = { user, expiresAt }
+    if (typeof user === 'string' && typeof expiresAt === 'number' && expiresAt > now
+      && (sessionPrincipalId === undefined || (typeof sessionPrincipalId === 'string' && sessionPrincipalId !== ''))) {
+      table[hash] = { user, expiresAt, ...(sessionPrincipalId === undefined ? {} : { sessionPrincipalId }) }
+    }
   }
   return table
 }
@@ -76,28 +87,38 @@ function save(file: string, table: LinkTable): void {
  * @param user - login name the link signs in as.
  * @returns the token (to put in the URL) and its expiry.
  */
-export function issueLoginLink(config: GatewayConfig, user: string): IssuedLoginLink {
+export function issueLoginLink(config: GatewayConfig, subject: UserSubject): IssuedLoginLink {
+  const current = requireCurrentUserSubject(config.usersFile, subject)
+  const { name: user, sessionPrincipalId } = current
   const table = load(config.loginLinksFile)
   for (const [hash, entry] of Object.entries(table)) {
     if (entry.user === user) delete table[hash]
   }
   const token = randomBytes(TOKEN_BYTES).toString('base64url')
   const expiresAt = Date.now() + config.loginLinkTtlMs
-  table[digest(token)] = { user, expiresAt }
+  table[digest(token)] = {
+    user,
+    ...(sessionPrincipalId === undefined ? {} : { sessionPrincipalId }),
+    expiresAt,
+  }
   save(config.loginLinksFile, table)
   return { token, expiresAt }
 }
 
 /**
- * Issue a one-time link and give password-free accounts the initial password 11111111.
+ * Issue a one-time link and give password-free accounts the initial password 111111.
  * @param config - resolved deployment settings.
  * @param user - registered account name.
  * @returns the link and newly set plaintext password; null means an existing password was kept.
  */
 export async function issueLoginCredentials(config: GatewayConfig, user: string): Promise<IssuedLoginLink & { initialPassword: string | null }> {
-  const initialPassword = '11111111'
-  const initialized = await ensureInitialPassword(config.usersFile, user, initialPassword)
-  return { ...issueLoginLink(config, user), initialPassword: initialized ? initialPassword : null }
+  const initialPassword = DEFAULT_MEMBER_PASSWORD
+  const subject = captureUserSubject(config.usersFile, user)
+  const initialized = await ensureInitialPassword(config.usersFile, subject, initialPassword)
+  return {
+    ...issueLoginLink(config, subject),
+    initialPassword: initialized ? initialPassword : null,
+  }
 }
 
 /**
@@ -106,9 +127,13 @@ export async function issueLoginCredentials(config: GatewayConfig, user: string)
  * @param token - the token from the URL.
  * @returns the login name, or undefined for an unknown, used or expired token.
  */
-export function peekLoginLink(config: GatewayConfig, token: string | null | undefined): string | undefined {
+export function peekLoginLink(config: GatewayConfig, token: string | null | undefined): LoginLinkSubject | undefined {
   if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return undefined
-  return load(config.loginLinksFile)[digest(token)]?.user
+  const entry = load(config.loginLinksFile)[digest(token)]
+  return entry === undefined ? undefined : {
+    user: entry.user,
+    ...(entry.sessionPrincipalId === undefined ? {} : { sessionPrincipalId: entry.sessionPrincipalId }),
+  }
 }
 
 /**
@@ -132,7 +157,7 @@ export function revokeLoginLinks(config: GatewayConfig, user: string): void {
  * @param token - the token from the confirm form.
  * @returns the login name, or undefined for an unknown, used or expired token.
  */
-export function consumeLoginLink(config: GatewayConfig, token: string | null | undefined): string | undefined {
+export function consumeLoginLink(config: GatewayConfig, token: string | null | undefined): LoginLinkSubject | undefined {
   if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return undefined
   const table = load(config.loginLinksFile)
   const hash = digest(token)
@@ -140,5 +165,8 @@ export function consumeLoginLink(config: GatewayConfig, token: string | null | u
   if (entry === undefined) return undefined
   delete table[hash]
   save(config.loginLinksFile, table)
-  return entry.user
+  return {
+    user: entry.user,
+    ...(entry.sessionPrincipalId === undefined ? {} : { sessionPrincipalId: entry.sessionPrincipalId }),
+  }
 }

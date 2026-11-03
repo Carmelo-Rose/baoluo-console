@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import os
@@ -44,7 +45,7 @@ CREATIONFLAGS = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREAT
 
 _state_lock = threading.Lock()
 _state: dict[str, dict] = {}
-_processes: dict[str, subprocess.Popen] = {}
+_processes: dict[str, subprocess.Popen | _AdoptedProcess] = {}
 
 LogCallback = Callable[[str, str], None]
 ExitCallback = Callable[[str, Optional[int]], None]
@@ -254,7 +255,7 @@ def _rotate_if_needed(path: Path) -> None:
         log.warning("日志滚动失败 %s: %s", path, e)
 
 
-def _start_log_pump(
+def _start_pipe_log_pump(
     project_id: str,
     proc: subprocess.Popen,
     log_path: Path,
@@ -292,6 +293,108 @@ def _start_log_pump(
     threading.Thread(target=_pump, name=f"logpump-{project_id}", daemon=True).start()
 
 
+class _AdoptedProcess:
+    """Watch an agent-owned process after the managing agent restarts."""
+
+    def __init__(self, pid: int, created: Optional[float]) -> None:
+        self.pid = pid
+        self.created = created
+        self.process = psutil.Process(pid)
+
+    def poll(self) -> Optional[int]:
+        return None if _pid_alive(self.pid, self.created) else 0
+
+    def wait(self) -> Optional[int]:
+        try:
+            return self.process.wait()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return None
+
+
+def watch_direct_file(proj, on_log: Optional[LogCallback], on_exit: Optional[ExitCallback]) -> bool:
+    """Resume observing a previously owned foreground process and its log."""
+    if not getattr(proj, "direct_file_logging", False):
+        return False
+    log_path = LOG_DIR / f"{proj.id}.log"
+    try:
+        offset = log_path.stat().st_size
+        with _state_lock:
+            entry = _state.get(proj.id)
+            if not entry or entry.get("external") or proj.id in _processes:
+                return False
+            pid = entry.get("pid")
+            created = entry.get("create_time")
+            if not pid or not _pid_alive(pid, created):
+                return False
+            process = _AdoptedProcess(pid, created)
+            _processes[proj.id] = process
+    except (OSError, psutil.Error):
+        log.exception("failed to resume project log project=%s", proj.id)
+        return False
+    _start_file_log_pump(proj.id, process, log_path, offset, on_log, on_exit)
+    return True
+
+
+def _start_file_log_pump(
+    project_id: str,
+    proc: subprocess.Popen | _AdoptedProcess,
+    log_path: Path,
+    offset: int,
+    on_log: Optional[LogCallback],
+    on_exit: Optional[ExitCallback],
+) -> None:
+    def _pump() -> None:
+        pending = ""
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+        def publish(text: str, final: bool = False) -> None:
+            nonlocal pending
+            pending += text
+            lines = pending.split("\n")
+            pending = lines.pop()
+            if final and pending:
+                lines.append(pending)
+                pending = ""
+            for line in lines:
+                if on_log:
+                    try:
+                        on_log(project_id, line.rstrip("\r"))
+                    except Exception:
+                        log.exception("on_log callback failed project=%s", project_id)
+
+        try:
+            with log_path.open("rb") as reader:
+                reader.seek(offset)
+                while True:
+                    data = reader.read(65536)
+                    if data:
+                        publish(decoder.decode(data))
+                        continue
+                    if proc.poll() is not None:
+                        publish(decoder.decode(b"", final=True), final=True)
+                        break
+                    time.sleep(0.1)
+        except OSError:
+            log.exception("log reader failed project=%s", project_id)
+        # The log reader is a consumer only: failure to read must not imply that
+        # the service has stopped, and the service never writes to a pipe.
+        rc = proc.wait()
+        with _state_lock:
+            entry = _state.get(project_id)
+            if entry and entry.get("pid") == proc.pid:
+                _state.pop(project_id, None)
+        _save_state()
+        if _processes.get(project_id) is proc:
+            _processes.pop(project_id, None)
+        if on_exit:
+            try:
+                on_exit(project_id, rc)
+            except Exception:
+                log.exception("on_exit callback failed project=%s", project_id)
+
+    threading.Thread(target=_pump, name=f"logpump-{project_id}", daemon=True).start()
+
+
 def start(
     proj,
     on_log: Optional[LogCallback] = None,
@@ -305,24 +408,26 @@ def start(
     log_path = LOG_DIR / f"{proj.id}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
+    direct_file_logging = getattr(proj, "direct_file_logging", False)
     try:
         child_env = os.environ.copy()
-        # The agent uses a private PYTHONPATH for its own dependencies. Never
-        # leak it into managed projects; each project owns its runtime/venv.
         child_env.pop("PYTHONPATH", None)
-        proc = subprocess.Popen(
-            proj.start,
-            cwd=proj.cwd,
-            shell=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=child_env,
-            creationflags=CREATIONFLAGS,
-        )
+        if direct_file_logging:
+            _rotate_if_needed(log_path)
+            with log_path.open("ab", buffering=0) as output:
+                offset = output.tell()
+                proc = subprocess.Popen(
+                    proj.start, cwd=proj.cwd, shell=True, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=subprocess.STDOUT, env=child_env,
+                    creationflags=CREATIONFLAGS,
+                )
+        else:
+            proc = subprocess.Popen(
+                proj.start, cwd=proj.cwd, shell=True, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                encoding="utf-8", errors="replace", env=child_env,
+                creationflags=CREATIONFLAGS,
+            )
     except OSError as e:
         log.error("启动失败 project=%s: %s", proj.id, e)
         return {"status": "stopped", "pid": None, "external": False, "message": str(e)}
@@ -336,7 +441,10 @@ def start(
         _state[proj.id] = {"pid": proc.pid, "create_time": create_time, "external": False}
     _save_state()
     _processes[proj.id] = proc
-    _start_log_pump(proj.id, proc, log_path, on_log, on_exit)
+    if direct_file_logging:
+        _start_file_log_pump(proj.id, proc, log_path, offset, on_log, on_exit)
+    else:
+        _start_pipe_log_pump(proj.id, proc, log_path, on_log, on_exit)
 
     log.info("started project=%s pid=%s", proj.id, proc.pid)
     return {"status": "running", "pid": proc.pid, "external": False, "message": None}

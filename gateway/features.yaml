@@ -74,6 +74,12 @@ features:
     description: 将采集报告送入指定成员的工作区，并在会话中展示。
     rows: [luopan-report, ui-luopan-report]
 
+  - id: script-cut
+    kind: chip
+    name: 口播去停顿
+    description: 剪掉口播视频中的空白停顿并生成成片。
+    rows: [script-cut, ui-script-cut]
+
 # Deployment rows that provide shared infrastructure rather than a business permission.
 unmanagedRows:
   - id: tool-jobs
@@ -94,3 +100,7 @@ unmanagedRows:
     reason: Shared permission prompts and escalation limits.
   - id: connection
     reason: Shared browser connection to the tenant backend.
+  - id: llm-pi-ai-qianwen
+    reason: Shared managed model provider selected by the gateway routing policy.
+  - id: feedback-ledger
+    reason: Shared feedback persistence used by the feedback administration service.

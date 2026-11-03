@@ -17,6 +17,7 @@ import { handleAdminRequest, isAdminPath } from '../src/admin-routes.ts'
 import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate } from '../src/console-settings.ts'
 import { modelProviderLaunch, modelProvidersFile, putModelProvider, syncModelCredentials } from '../src/model-providers.ts'
 import { consumeLoginLink, issueLoginLink } from '../src/login-links.ts'
+import { captureUserSubject } from '../src/users.ts'
 import { loadUsers } from '../src/users.ts'
 import type { GatewayConfig } from '../src/config.ts'
 import { Supervisor, tenantLaunch, launchSignature, type TenantBackend } from '../src/supervisor.ts'
@@ -475,7 +476,7 @@ describe('deleting a user', () => {
 
   it('revokes any outstanding login link for the deleted user', async () => {
     const config = deployment(ADMIN_AND_MEMBER)
-    const { token } = issueLoginLink(config, 'bob')
+    const { token } = issueLoginLink(config, captureUserSubject(config.usersFile, 'bob'))
     const res = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
     expect(res.status).toBe(200)
     expect(consumeLoginLink(config, token)).toBeUndefined()
@@ -582,8 +583,8 @@ describe('importing a roster and issuing login links', () => {
       ['zhangsan', true], ['bob', false], ['carol', false], ['李四', false], ['lisi', true],
     ])
     const users = loadUsers(config.usersFile)
-    expect(users.get('zhangsan')).toEqual({ name: 'zhangsan', displayName: '张三', role: 'admin' })
-    expect(users.get('lisi')).toEqual({ name: 'lisi', displayName: '李四' })
+    expect(users.get('zhangsan')).toEqual({ name: 'zhangsan', displayName: '张三', role: 'admin', sessionPrincipalId: expect.any(String) })
+    expect(users.get('lisi')).toEqual({ name: 'lisi', displayName: '李四', sessionPrincipalId: expect.any(String) })
     // A refused role never leaves a half-added row behind.
     expect(users.has('carol')).toBe(false)
     expect(readFileSync(config.auditFile, 'utf8')).toMatch(/user\.create/u)
@@ -602,7 +603,7 @@ describe('importing a roster and issuing login links', () => {
       const url = new URL(link.url)
       expect(url.host).toBe(HOST)
       expect(url.pathname).toBe('/__gw/link')
-      expect(consumeLoginLink(config, url.searchParams.get('t'))).toBe(link.name)
+      expect(consumeLoginLink(config, url.searchParams.get('t'))).toEqual({ user: link.name })
     }
     expect(readFileSync(config.auditFile, 'utf8')).toMatch(/user\.link/u)
   })

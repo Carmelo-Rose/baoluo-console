@@ -17,4 +17,9 @@ describe('shared login information', () => {
     expect(message).toContain('保留原密码');
     expect(message).not.toContain('11111111');
   });
+  it('asks the user to contact an administrator when no password is provided', () => {
+    const message = loginCredentialsMessage({ ...link, initialPassword: undefined });
+    expect(message).toContain('未提供');
+    expect(message).not.toContain('11111111');
+  });
 });

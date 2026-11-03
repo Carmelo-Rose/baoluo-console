@@ -7,7 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "esbuild src/bin.ts src/tenant-runner.ts src/management-release.ts src/admin-capabilities.ts --bundle --platform=node --format=esm --packages=external --outdir=dist",
+    "build": "esbuild src/bin.ts src/tenant-runner.ts src/management-release.ts src/admin-capabilities.ts src/model-control.ts --bundle --platform=node --format=esm --packages=external --outdir=dist",
     "verify:management": "node scripts/verify-management.mjs",
     "start": "node dist/bin.js serve",
     "test": "npm run build && vitest run --globals",

@@ -40,7 +40,7 @@ const USAGE = `Baoluo Gateway
                              accounts are initialized separately in Console
   link <name> [--display <姓名>] [--role <role>] [--host <host:port>]
                              add <name> as a password-free user when missing,
-                             set initial password 11111111 if no password is set,
+                             set initial password 111111 if no password is set,
                              then print a one-time login link and account details
   users                      list the configured login names
 `

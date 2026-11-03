@@ -16,11 +16,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createReadStream, statSync, watchFile, unwatchFile } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
-  AdminAuthorizationError, applyUserDelete, applyUserRoleChange, assertAdmin, assertSameOrigin, effectiveRole, isAdmin,
+  AdminAuthorizationError, applyUserDelete, applyUserRoleChange, assertAdmin, assertSameOrigin, effectiveRole, isAdmin, prepareUserDelete,
 } from './admin-authorization.ts'
 import { appendAudit, readAudit } from './admin-audit.ts'
 import { modelPayload, setModelCredential, setModelRoute } from './admin-models.ts'
-import { sendRevision } from './admin-revision.ts'
+import { deploymentPayload, publishModelPolicy, publishAllModelPolicy, withTenantModelAssignmentRemoved } from './admin-model-deployments.ts'
+import { adminRevision, registerRevisionResponse, sendRevision } from './admin-revision.ts'
 import {
   consoleRoleBases, createRole, deleteRole, listRoles, loadConsoleState, loadEntitlementCatalog,
   resolveEntitlementSources, resolveFeatureStates, toEntitlementDraft, writeRoleEntitlements, writeRoleFeatures,
@@ -33,12 +34,13 @@ import {
   loadConsoleSettings, REASONING_EFFORTS, removeLuopanRecipientEverywhere, setLuopanRecipients, setReasoningEffort,
   setTenantTemplate,
 } from './console-settings.ts'
-import { readBody } from './http-body.ts'
+import { cacheBody, readBody } from './http-body.ts'
 import { getLuopanBackfill, previewLuopanBackfill, startLuopanBackfill } from './luopan-backfill.ts'
+import { ModelMutationBusyError, withModelMutationLock } from './model-mutation-lock.ts'
 import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
 import { resolveRolePatches, resolveTenantManagedRoots, type Supervisor } from './supervisor.ts'
 import { deleteTenantHome, describeTemplate } from './tenant-template.ts'
-import { ensureUser, isValidUsername, loadUsers, upsertUser } from './users.ts'
+import { ensureUser, isValidUsername, loadUsers, resetUserPasswordToDefault, upsertUser } from './users.ts'
 import { readProductTemplateNames, setProductShelfName, setProductTemplateName } from './product-template-names.ts'
 import { readProductTemplateUsage } from './product-template-usage.ts'
 import { setTemplateCreator } from './product-template-metadata.ts'
@@ -537,6 +539,9 @@ function putLuopanLane(context: AdminContext, lane: string, body: Record<string,
 async function putUser(context: AdminContext, name: string, body: Record<string, unknown>): Promise<string[]> {
   const { config, user: actor } = context
   const done: string[] = []
+  if ('resetDefaultPassword' in body && (body.resetDefaultPassword !== true || 'password' in body)) {
+    throw new Error('gateway admin: invalid default password reset request')
+  }
   if (typeof body.displayName === 'string') {
     assertAdmin(config, actor)
     if (!loadUsers(config.usersFile).has(name)) throw new Error(`gateway admin: no user named ${JSON.stringify(name)}`)
@@ -552,6 +557,15 @@ async function putUser(context: AdminContext, name: string, body: Record<string,
       action: 'user.password',
       target: name,
       summary: 'password reset from the admin console; existing sessions were NOT revoked',
+    })
+    done.push('密码已重置')
+  }
+  if (body.resetDefaultPassword === true) {
+    assertAdmin(config, actor)
+    await resetUserPasswordToDefault(config.usersFile, name)
+    appendAudit(config, {
+      actor, action: 'user.password', target: name,
+      summary: 'password reset to default from the admin console; existing sessions were NOT revoked',
     })
     done.push('密码已重置')
   }
@@ -579,14 +593,19 @@ interface DeleteResult {
   readonly warnings: string[]
 }
 
+/** Run the pure user deletion guards before model state changes. */
+function preflightUserDelete(config: GatewayConfig, actor: string, name: string): void {
+  prepareUserDelete(config, actor, name, loadUsers(config.usersFile))
+}
+
 /**
  * Apply `DELETE /api/users/<name>`: remove the row from users.yaml, then tear
  * down everything that name owned.
  *
- * {@link applyUserDelete} runs first and alone decides whether the request is
- * refused (last admin, deleting yourself as the only admin) — nothing below
- * it runs on a refusal, so a locked-out request never touches a tenant's
- * files. Once the row is gone the rest is best-effort cleanup of derived
+ * The pure preflight runs the authorization and lockout guard first. The
+ * registry assignment is then removed under its lock while the user row is
+ * deleted; a failed user write restores the registry before releasing the lock.
+ * Once the row is gone the rest is best-effort cleanup of derived
  * state: the backend is stopped (so the directory delete below is not
  * fighting open file handles), the tenant directory is erased, outstanding
  * login links are revoked, and the name is dropped from any console-owned
@@ -599,7 +618,8 @@ interface DeleteResult {
  */
 function deleteUser(context: AdminContext, name: string): DeleteResult {
   const { config, supervisor, user: actor } = context
-  applyUserDelete(config, actor, name)
+  preflightUserDelete(config, actor, name)
+  withTenantModelAssignmentRemoved(config, name, () => applyUserDelete(config, actor, name))
   const done: string[] = ['users.yaml 中的账号已删除']
   const warnings: string[] = []
 
@@ -653,6 +673,58 @@ function restartTenant(context: AdminContext, target: string): boolean {
  * @param context - config, backend pool, and the verified session subject.
  */
 export async function handleAdminRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  context: AdminContext,
+): Promise<void> {
+  const path = new URL(req.url ?? '/', 'http://gateway.invalid').pathname
+  if (path !== `${ADMIN_PATH}/api/models` && !path.startsWith(`${ADMIN_PATH}/api/models/`)) {
+    await dispatchAdminRequest(req, res, context)
+    return
+  }
+  const method = (req.method ?? 'GET').toUpperCase()
+  try {
+    // Authenticate before exposing revisions or model preconditions. Native
+    // browser callers and signed internal callers share the same write guard.
+    assertAdmin(context.config, context.user)
+    assertSameOrigin(req.headers, method)
+    registerRevisionResponse(res, context.config)
+    if (method === 'GET' || method === 'HEAD') {
+      await dispatchAdminRequest(req, res, context)
+      return
+    }
+    const revision = req.headers['if-match']
+    if (typeof revision !== 'string' || revision === '') {
+      sendJson(res, 428, { error: '请先刷新管理数据' })
+      return
+    }
+    // Finish receiving the body before owning the cross-process lock. The
+    // dispatcher will read these same bytes after its locked revision check.
+    const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === undefined) { sendJson(res, 400, { error: 'invalid request body' }); return }
+    cacheBody(req, body)
+    await withModelMutationLock(context.config, async () => {
+      if (revision !== adminRevision(context.config)) {
+        sendJson(res, 409, { error: '配置已被其他管理员修改，请刷新后重试' })
+        return
+      }
+      await dispatchAdminRequest(req, res, context)
+    })
+  } catch (error) { sendAdminError(res, error) }
+}
+
+function sendAdminError(res: ServerResponse, error: unknown): void {
+  if (error instanceof AdminAuthorizationError && error.refusal === 'not-admin') {
+    sendNotFound(res)
+    return
+  }
+  const status = error instanceof ModelMutationBusyError ? 409 : error instanceof AdminAuthorizationError ? error.status : 400
+  const message = error instanceof ModelMutationBusyError ? '配置正在更新，请刷新后重试' : error instanceof Error ? error.message : String(error)
+  if (!res.headersSent) sendJson(res, status, { error: message })
+  else res.end()
+}
+
+async function dispatchAdminRequest(
   req: IncomingMessage,
   res: ServerResponse,
   context: AdminContext,
@@ -744,6 +816,20 @@ export async function handleAdminRequest(
 
     if (path === `${ADMIN_PATH}/api/models` && method === 'GET') {
       sendJson(res, 200, modelPayload(config))
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/deployments` && method === 'GET') {
+      sendJson(res, 200, deploymentPayload(config, process.env.DSH_MODEL_DEFAULT_RELEASE))
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/publish-all` && method === 'POST') {
+      await readJson(req)
+      sendJson(res, 200, { ok: true, assignment: publishAllModelPolicy(config, context.user, process.env.DSH_MODEL_DEFAULT_RELEASE) })
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/publish` && method === 'POST') {
+      const body = await readJson(req)
+      sendJson(res, 200, { ok: true, assignment: publishModelPolicy(config, context.user, body?.tenant, body?.releaseId) })
       return
     }
     if (path === `${ADMIN_PATH}/api/models/credential` && method === 'PUT') {
@@ -976,15 +1062,7 @@ export async function handleAdminRequest(
 
     sendNotFound(res)
   } catch (error) {
-    if (error instanceof AdminAuthorizationError && error.refusal === 'not-admin') {
-      // Indistinguishable from any other unserved path, by design.
-      sendNotFound(res)
-      return
-    }
-    const status = error instanceof AdminAuthorizationError ? error.status : 400
-    const message = error instanceof Error ? error.message : String(error)
-    if (!res.headersSent) sendJson(res, status, { error: message })
-    else res.end()
+    sendAdminError(res, error)
   }
 }
 

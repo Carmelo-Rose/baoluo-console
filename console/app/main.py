@@ -12,10 +12,12 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import get_config
 from .hub import hub
+from . import proxy_health
 from .registry import get_registry, registry_mtime, reload_registry
 from .routes.api import router as api_router
 from .routes.auth_routes import router as auth_router
 from .routes.baoluo_routes import router as baoluo_router
+from .routes.test_models import router as test_models_router
 from .routes.admin_routes import router as admin_router
 from .routes.usage_routes import router as usage_router
 from .usage import scanner as usage_scanner
@@ -69,12 +71,14 @@ async def lifespan(app: FastAPI):
     reap_task = asyncio.create_task(hub.reap_stale_agents())
     watch_task = asyncio.create_task(_watch_registry_mtime())
     usage_task = asyncio.create_task(usage_scanner.loop())
+    checks_task = asyncio.create_task(proxy_health.run_checks_loop())
+    egress_task = asyncio.create_task(proxy_health.run_egress_loop())
     try:
         yield
     finally:
-        for task in (reap_task, watch_task, usage_task):
+        for task in (reap_task, watch_task, usage_task, checks_task, egress_task):
             task.cancel()
-        for task in (reap_task, watch_task, usage_task):
+        for task in (reap_task, watch_task, usage_task, checks_task, egress_task):
             try:
                 await task
             except asyncio.CancelledError:
@@ -85,6 +89,7 @@ app = FastAPI(title="Baoluo 管理台", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(api_router)
 app.include_router(baoluo_router)
+app.include_router(test_models_router)
 app.include_router(admin_router)
 app.include_router(usage_router)
 app.include_router(ws_router)

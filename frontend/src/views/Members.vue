@@ -65,6 +65,20 @@ async function changeRole(user: Member, value: unknown) {
   try { await send('PUT','/api/baoluo/users/' + encodeURIComponent(user.name),{role:value}); Message.success('角色已更新' + (user.running ? '，重启后端后生效' : '')); await store.refreshBaoluo(); }
   catch(e) { Message.error((e as Error).message); } finally { delete busy.value[user.name]; }
 }
+async function resetPassword(user: Member) {
+  if (busy.value[user.name]) return;
+  busy.value[user.name]=true;
+  try {
+    await send('PUT','/api/baoluo/users/' + encodeURIComponent(user.name),{resetDefaultPassword:true});
+    Message.success('密码已重置为 111111；已有登录会话继续有效');
+    await store.refreshBaoluo();
+  } catch(e) { Message.error((e as Error).message); } finally { delete busy.value[user.name]; }
+}
+function selectAction(value: unknown, user: Member) {
+  if (value === 'restart') restart(user);
+  else if (value === 'password' && user.hasPassword) void resetPassword(user);
+  else open(String(value),user);
+}
 function changeBatch(value: unknown) {
   if (typeof value !== 'string') return;
   batchRole.value='';
@@ -90,7 +104,7 @@ async function issue(names: string[]) {
 function makeLinks(names: string[]) {
   if (!names.length) return;
   if (names.length===1) {void issue(names);return;}
-  Modal.confirm({title:'生成登录链接',content:'为 ' + names.length + ' 位成员生成一次性链接，并为无密码账号设置初始密码 11111111；已有密码保留，尚未使用的旧链接会作废。',okText:'生成',cancelText:'取消',onOk:()=>issue(names)});
+  Modal.confirm({title:'生成登录链接',content:'为 ' + names.length + ' 位成员生成一次性链接，并为无密码账号设置初始密码 111111；已有密码保留，尚未使用的旧链接会作废。',okText:'生成',cancelText:'取消',onOk:()=>issue(names)});
 }
 async function copy(text: string) { if (await copyText(text)) Message.success('已复制');else Message.warning('请手动选中并复制链接'); }
 </script>
@@ -103,7 +117,7 @@ async function copy(text: string) { if (await copyText(text)) Message.success('�
       <a-table-column title="成员" :width="240"><template #cell="{record}"><div class="member-cell"><a-avatar :size="36">{{ (record.displayName || record.name).slice(0,1) }}</a-avatar><div><div class="table-name">{{ record.displayName || record.name }}</div><div class="secondary small mono">{{ record.name }}</div></div></div></template></a-table-column>
       <a-table-column title="角色" :width="205"><template #cell="{record}"><a-select :model-value="record.role" :loading="busy[record.name]" :disabled="busy[record.name]" style="width:140px" :aria-label="record.name + ' 的角色'" @change="value => changeRole(record,value)"><a-option v-for="r in store.roles.roles" :key="r.name" :value="r.name">{{ r.name }}</a-option></a-select><span v-if="!record.explicit" class="secondary small role-default">默认</span></template></a-table-column>
       <a-table-column title="状态" :width="150"><template #cell="{record}"><a-badge :status="memberStatus(record).status" :text="memberStatus(record).text" /></template></a-table-column>
-      <a-table-column title="操作" :width="200"><template #cell="{record}"><a-space><a-button type="text" size="small" @click="makeLinks([record.name])">登录链接</a-button><a-dropdown @select="value => value==='restart' ? restart(record) : open(String(value),record)"><a-button type="text" size="small" :aria-label="record.name + ' 的更多操作'"><IconMore /></a-button><template #content><a-doption value="rename">修改姓名</a-doption><a-doption value="password">{{ record.hasPassword ? '重置密码' : '设置密码' }}</a-doption><a-doption v-if="record.running" value="restart">重启后端</a-doption><a-doption value="delete" class="danger-text">删除成员</a-doption></template></a-dropdown></a-space></template></a-table-column>
+      <a-table-column title="操作" :width="200"><template #cell="{record}"><a-space><a-button type="text" size="small" @click="makeLinks([record.name])">登录链接</a-button><a-dropdown @select="value => selectAction(value,record)"><a-button type="text" size="small" :disabled="busy[record.name]" :aria-label="record.name + ' 的更多操作'"><IconMore /></a-button><template #content><a-doption value="rename">修改姓名</a-doption><a-doption value="password">{{ record.hasPassword ? '重置密码' : '设置密码' }}</a-doption><a-doption v-if="record.running" value="restart">重启后端</a-doption><a-doption value="delete" class="danger-text">删除成员</a-doption></template></a-dropdown></a-space></template></a-table-column>
     </template></a-table>
   </a-card></GatewayGuard>
   <a-modal :visible="!!modal" :title="titles[modal]" :on-before-ok="submit" :ok-text="modal==='delete' ? '永久删除' : modal==='import' ? '导入' : '保存'" :ok-button-props="{status:modal==='delete' ? 'danger' : 'normal'}" @cancel="modal='';form.password=''">
@@ -116,8 +130,8 @@ async function copy(text: string) { if (await copyText(text)) Message.success('�
     </a-form>
   </a-modal>
   <a-modal v-model:visible="linksVisible" title="登录链接与账号" :width="linksWidth" :footer="false" @close="links=[]">
-    <a-alert type="info" class="section-alert">无密码账号已设置初始密码 11111111，已有密码保留。复制内容包含账户信息和首页地址；每条链接只能使用一次。</a-alert>
-    <div v-for="link in links" :key="link.name" class="login-link-row"><strong>{{ link.displayName || link.name }}</strong><a-input :model-value="link.url" readonly :input-attrs="{'aria-label':link.name + ' 的登录链接'}" /><a-button @click="copy(message(link))">复制</a-button><span class="secondary small">账户名：{{ link.name }} · {{ link.initialPassword === null ? '已有密码保留' : '初始密码：' + link.initialPassword }} · 有效至 {{ new Date(link.expiresAt).toLocaleString('zh-CN') }}</span></div>
+    <a-alert type="info" class="section-alert">无密码账号已设置初始密码 111111，已有密码保留。复制内容包含账户信息和首页地址；每条链接只能使用一次。</a-alert>
+    <div v-for="link in links" :key="link.name" class="login-link-row"><strong>{{ link.displayName || link.name }}</strong><a-input :model-value="link.url" readonly :input-attrs="{'aria-label':link.name + ' 的登录链接'}" /><a-button @click="copy(message(link))">复制</a-button><span class="secondary small">账户名：{{ link.name }} · {{ link.initialPassword === null ? '已有密码保留' : link.initialPassword === undefined ? '密码未提供' : '初始密码：' + link.initialPassword }} · 有效至 {{ new Date(link.expiresAt).toLocaleString('zh-CN') }}</span></div>
     <a-space><a-button type="primary" @click="copy(links.map(message).join('\n'))">复制全部</a-button><a-button @click="linksVisible=false">完成</a-button></a-space>
   </a-modal>
 </template>

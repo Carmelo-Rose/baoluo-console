@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { GatewayConfig } from '../src/config.ts'
 import { consumeLoginLink, issueLoginLink, peekLoginLink } from '../src/login-links.ts'
 import { provisionTenantHome } from '../src/tenant-template.ts'
-import { ensureUser, labelOf, loadUsers, upsertUser, verifyPassword } from '../src/users.ts'
+import { captureUserSubject, ensureUser, labelOf, loadUsers, upsertUser, verifyPassword } from '../src/users.ts'
 
 const roots: string[] = []
 
@@ -26,37 +26,48 @@ function scratch(): string {
 
 function deployment(ttlMs = 3_600_000): GatewayConfig {
   const root = scratch()
-  return { loginLinksFile: join(root, 'login-links.json'), loginLinkTtlMs: ttlMs } as GatewayConfig
+  const usersFile = join(root, 'users.yaml')
+  ensureUser(usersFile, 'zhangsan')
+  ensureUser(usersFile, 'lisi')
+  return { usersFile, loginLinksFile: join(root, 'login-links.json'), loginLinkTtlMs: ttlMs } as GatewayConfig
+}
+
+function issue(config: GatewayConfig, name: string) {
+  return issueLoginLink(config, captureUserSubject(config.usersFile, name))
+}
+
+function linkSubject(config: GatewayConfig, name: string) {
+  return { user: name, sessionPrincipalId: captureUserSubject(config.usersFile, name).sessionPrincipalId }
 }
 
 describe('one-time login links', () => {
   it('signs in exactly once, and a peek does not consume', () => {
     const config = deployment()
-    const { token } = issueLoginLink(config, 'zhangsan')
-    expect(peekLoginLink(config, token)).toBe('zhangsan')
-    expect(peekLoginLink(config, token)).toBe('zhangsan')
-    expect(consumeLoginLink(config, token)).toBe('zhangsan')
+    const { token } = issue(config, 'zhangsan')
+    expect(peekLoginLink(config, token)).toEqual(linkSubject(config, 'zhangsan'))
+    expect(peekLoginLink(config, token)).toEqual(linkSubject(config, 'zhangsan'))
+    expect(consumeLoginLink(config, token)).toEqual(linkSubject(config, 'zhangsan'))
     expect(consumeLoginLink(config, token)).toBeUndefined()
     expect(peekLoginLink(config, token)).toBeUndefined()
   })
 
   it('revokes the previous link when a new one is issued for the same person', () => {
     const config = deployment()
-    const first = issueLoginLink(config, 'zhangsan')
-    const other = issueLoginLink(config, 'lisi')
-    const second = issueLoginLink(config, 'zhangsan')
+    const first = issue(config, 'zhangsan')
+    const other = issue(config, 'lisi')
+    const second = issue(config, 'zhangsan')
     expect(consumeLoginLink(config, first.token)).toBeUndefined()
-    expect(consumeLoginLink(config, other.token)).toBe('lisi')
-    expect(consumeLoginLink(config, second.token)).toBe('zhangsan')
+    expect(consumeLoginLink(config, other.token)).toEqual(linkSubject(config, 'lisi'))
+    expect(consumeLoginLink(config, second.token)).toEqual(linkSubject(config, 'zhangsan'))
   })
 
   it('refuses an expired, malformed or unknown token', () => {
     const expired = deployment(-1)
-    const { token } = issueLoginLink(expired, 'zhangsan')
+    const { token } = issue(expired, 'zhangsan')
     expect(consumeLoginLink(expired, token)).toBeUndefined()
 
     const config = deployment()
-    issueLoginLink(config, 'zhangsan')
+    issue(config, 'zhangsan')
     expect(consumeLoginLink(config, null)).toBeUndefined()
     expect(consumeLoginLink(config, 'short')).toBeUndefined()
     expect(consumeLoginLink(config, 'A'.repeat(43))).toBeUndefined()
@@ -64,7 +75,7 @@ describe('one-time login links', () => {
 
   it('stores only token digests', () => {
     const config = deployment()
-    const { token } = issueLoginLink(config, 'zhangsan')
+    const { token } = issue(config, 'zhangsan')
     expect(readFileSync(config.loginLinksFile, 'utf8')).not.toContain(token)
   })
 })
@@ -74,7 +85,7 @@ describe('link-only users', () => {
     const file = join(scratch(), 'users.yaml')
     expect(ensureUser(file, 'zhangsan', { displayName: '张三', role: 'admin' })).toBe(false)
     const row = loadUsers(file).get('zhangsan')
-    expect(row).toEqual({ name: 'zhangsan', displayName: '张三', role: 'admin' })
+    expect(row).toEqual({ name: 'zhangsan', displayName: '张三', role: 'admin', sessionPrincipalId: expect.any(String) })
     expect(await verifyPassword('anything-at-all', row?.password)).toBe(false)
     expect(labelOf(loadUsers(file), 'zhangsan')).toBe('张三（zhangsan）')
     expect(labelOf(loadUsers(file), 'nobody')).toBe('nobody')

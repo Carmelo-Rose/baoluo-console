@@ -3,7 +3,7 @@ import { computed, ref, watch, type Component } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { IconDashboard, IconUserGroup, IconSafe, IconCompass, IconThunderbolt, IconSettings, IconDesktop, IconCalendar, IconFile, IconUser, IconMessage, IconEdit, IconBarChart, IconDragDotVertical, IconUp, IconDown, IconCheck, IconRefresh } from '@arco-design/web-vue/es/icon';
 import { useConsole } from '../store';
-import { applyMenuLayout, menuLayoutStorageKey, moveTo, parseMenuLayout, toMenuLayout, type MenuGroupDef, type MenuLayout } from '../menu-layout';
+import { applyMenuLayout, menuCatalog, menuLayoutStorageKey, moveTo, parseMenuLayout, toMenuLayout, type MenuGroupDef, type MenuLayout } from '../menu-layout';
 const props = defineProps<{ collapsed?: boolean }>();
 const emit = defineEmits<{ navigate: [] }>();
 const route = useRoute();
@@ -12,29 +12,20 @@ const store = useConsole();
 function navigate(path: string) { void router.push(path); emit('navigate'); }
 
 interface Entry { key: string; title: string; icon: Component; show?: () => boolean }
-const defaults: MenuGroupDef<Entry>[] = [
-  { id: 'top', pinned: true, items: [{ key: '/overview', title: '综合概览', icon: IconDashboard }] },
-  { id: 'baoluo', title: 'Baoluo', items: [
-    { key: '/baoluo/status', title: '租户状态', icon: IconThunderbolt },
-    { key: '/baoluo/usage', title: '使用统计', icon: IconBarChart },
-    { key: '/baoluo/users', title: '成员管理', icon: IconUserGroup },
-    { key: '/baoluo/roles', title: '角色与权限', icon: IconSafe },
-    { key: '/baoluo/models', title: '模型管理', icon: IconSettings },
-    { key: '/baoluo/luopan', title: '罗盘报告', icon: IconCompass, show: () => !!store.settings?.luopan.enabled },
-    { key: '/baoluo/product-templates', title: '商品模板统计', icon: IconFile },
-    { key: '/baoluo/feedback', title: '反馈与评价', icon: IconMessage },
-    { key: '/baoluo/settings', title: '系统设置', icon: IconSettings },
-  ] },
-  { id: 'content', title: '内容管理', items: [{ key: '/content/template-names', title: '模板名称', icon: IconEdit }] },
-  { id: 'ops', title: '运维', items: [
-    { key: '/projects', title: '项目服务', icon: IconDesktop },
-    { key: '/tasks', title: '计划任务', icon: IconCalendar },
-  ] },
-  { id: 'admin', title: '管理', items: [
-    { key: '/baoluo/audit', title: '操作记录', icon: IconFile },
-    { key: '/admins', title: '管理员', icon: IconUser },
-  ] },
-];
+const icons: Record<string, Component> = {
+  '/overview': IconDashboard, '/baoluo/status': IconThunderbolt, '/baoluo/usage': IconBarChart,
+  '/baoluo/users': IconUserGroup, '/baoluo/roles': IconSafe, '/baoluo/models': IconSettings, '/baoluo/luopan': IconCompass,
+  '/baoluo/product-templates': IconFile, '/baoluo/feedback': IconMessage, '/baoluo/settings': IconSettings,
+  '/content/template-names': IconEdit, '/projects': IconDesktop, '/tasks': IconCalendar, '/proxy-health': IconThunderbolt,
+  '/baoluo/audit': IconFile, '/admins': IconUser,
+};
+const defaults: MenuGroupDef<Entry>[] = menuCatalog.map(group => ({
+  ...group,
+  items: group.items.map(item => ({
+    ...item, icon: icons[item.key],
+    ...(item.key === '/baoluo/luopan' ? { show: () => !!store.settings?.luopan.enabled } : {}),
+  })),
+}));
 
 function load(): MenuLayout | null {
   try { return parseMenuLayout(localStorage.getItem(menuLayoutStorageKey)); } catch { return null; }
@@ -51,7 +42,7 @@ const arranged = computed(() => applyMenuLayout(defaults, saved.value));
 const customized = computed(() => saved.value !== null);
 // Normal mode hides pages the current settings turn off; edit mode shows the same set so rows match what will appear.
 const groups = computed(() => arranged.value
-  .map(g => ({ ...g, items: g.items.filter(i => !i.show || i.show()) }))
+  .map(g => ({ ...g, items: g.items.filter(i => (store.visibleMenus === null || store.visibleMenus.includes(i.key)) && (!i.show || i.show())) }))
   .filter(g => g.items.length));
 
 const editing = ref(false);

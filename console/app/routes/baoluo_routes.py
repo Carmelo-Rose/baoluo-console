@@ -13,6 +13,7 @@ from .. import auth, authdb
 from ..config import get_config
 from ..hub import hub
 from ..registry import get_registry
+from .model_response import normalize_model_response
 
 router = APIRouter(prefix="/api/baoluo")
 
@@ -29,7 +30,8 @@ async def connection(actor: str = Depends(auth.require_session)):
 @router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def bridge(path: str, request: Request, actor: str = Depends(auth.require_session)):
     cfg = get_config().baoluo
-    parsed = urlparse(cfg.admin_url)
+    upstream_url = cfg.model_admin_url if path.split("/")[0] == "models" and cfg.model_admin_url else cfg.admin_url
+    parsed = urlparse(upstream_url)
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.path != "/internal/admin/v1":
         raise HTTPException(503, "Gateway 管理接口配置错误")
     if any(part in (".", "..", "") for part in path.split("/")) or path.split("/")[0] not in {
@@ -86,9 +88,11 @@ async def bridge(path: str, request: Request, actor: str = Depends(auth.require_
                 await upstream.aclose()
                 await client.aclose()
         return StreamingResponse(stream(), status_code=200, headers=outgoing)
+    content_type = upstream.headers.get("content-type") or ""
     try:
         content = await upstream.aread()
     finally:
         await upstream.aclose()
         await client.aclose()
-    return Response(content, status_code=upstream.status_code, headers=outgoing)
+    status, content, response_headers = normalize_model_response(path, upstream.status_code, content_type, content, outgoing)
+    return Response(content, status_code=status, headers=response_headers)

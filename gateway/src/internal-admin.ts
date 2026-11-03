@@ -6,8 +6,11 @@ import { handleAdminRequest } from './admin-routes.ts'
 import { withConsoleAdmin } from './admin-principal.ts'
 import { adminRevision, registerRevisionResponse } from './admin-revision.ts'
 import { cacheBody, readBody } from './http-body.ts'
+import { ModelMutationBusyError, withModelMutationLock } from './model-mutation-lock.ts'
 import type { GatewayConfig } from './config.ts'
 import type { Supervisor } from './supervisor.ts'
+
+export type AdminDispatcher = (req: IncomingMessage, res: ServerResponse, actor: string) => Promise<void>
 
 const PREFIX = '/internal/admin/v1'
 
@@ -22,7 +25,7 @@ export class InternalAdmin {
   private readonly nonces = new Map<string, number>()
   private mutations: Promise<void> = Promise.resolve()
 
-  constructor(private readonly config: GatewayConfig, private readonly supervisor: Supervisor) {
+  constructor(private readonly config: GatewayConfig, private readonly supervisor?: Supervisor, private readonly dispatcher?: AdminDispatcher) {
     if (config.internalAdmin === undefined) throw new Error('internalAdmin is required')
     this.key = readFileSync(config.internalAdmin.credentialFile, 'utf8').trim()
     if (this.key.length < 32) throw new Error('admin service credential must have at least 32 characters')
@@ -92,11 +95,30 @@ export class InternalAdmin {
       registerRevisionResponse(res, this.config)
       req.url = '/__gw/admin/api' + path.slice(PREFIX.length)
       req.headers.origin = `http://${req.headers.host}`
-      await withConsoleAdmin(actor, () => handleAdminRequest(req, res, { config: this.config, supervisor: this.supervisor, user: actor }))
+      await withConsoleAdmin(actor, async () => {
+        if (this.dispatcher !== undefined) await this.dispatcher(req, res, actor)
+        else if (this.supervisor !== undefined) await handleAdminRequest(req, res, { config: this.config, supervisor: this.supervisor, user: actor })
+        else this.reply(res, 503, 'management handler is unavailable')
+      })
+    }
+    const dispatchMutation = async (): Promise<void> => {
+      const endpoint = path.split('?', 1)[0]
+      if (endpoint !== `${PREFIX}/models` && !endpoint.startsWith(`${PREFIX}/models/`)) {
+        await dispatch()
+        return
+      }
+      // A missing precondition remains a 428 even while another writer owns
+      // the lock. The revision comparison itself must run inside the lock.
+      if (!header('if-match')) { this.reply(res, 428, '请先刷新管理数据'); return }
+      try { await withModelMutationLock(this.config, dispatch) }
+      catch (error) {
+        if (!(error instanceof ModelMutationBusyError)) throw error
+        this.reply(res, 409, '配置正在更新，请刷新后重试')
+      }
     }
     if (req.method === 'GET' || req.method === 'HEAD') await dispatch()
     else {
-      const current = this.mutations.then(dispatch, dispatch)
+      const current = this.mutations.then(dispatchMutation, dispatchMutation)
       this.mutations = current.catch(() => undefined)
       await current
     }

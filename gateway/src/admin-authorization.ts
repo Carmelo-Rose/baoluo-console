@@ -307,13 +307,29 @@ export function applyUserRoleChange(
  * @throws {Error} when the target does not exist.
  */
 export function applyUserDelete(config: GatewayConfig, actor: string, target: string): void {
-  assertAdmin(config, actor)
   const before = loadUsers(config.usersFile)
+  const after = prepareUserDelete(config, actor, target, before)
+  writeUsers(config.usersFile, after)
+}
+
+/** Validate and prepare a user deletion without reading or writing any files. */
+export function prepareUserDelete(
+  config: GatewayConfig,
+  actor: string,
+  target: string,
+  before: ReadonlyMap<string, GatewayUser>,
+): Map<string, GatewayUser> {
+  if (!isConsoleAdmin(actor) && !isAdminIn(config, before, actor)) {
+    throw new AdminAuthorizationError(
+      'not-admin',
+      `gateway admin: ${JSON.stringify(actor)} holds no role in admin.roles`,
+    )
+  }
   if (!before.has(target)) throw new Error(`gateway admin: no user named ${JSON.stringify(target)}`)
   const after = new Map(before)
   after.delete(target)
   assertAdminSurvives(config, before, after, actor)
-  writeUsers(config.usersFile, after)
+  return after
 }
 
 /** Everything that still points at a role, and therefore blocks deleting it. */

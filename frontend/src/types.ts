@@ -30,7 +30,7 @@ export interface Settings {
 export type ReasoningEffort = 'off' | 'low' | 'high' | 'max';
 export interface AuditEntry { ts: string; actor: string; action: string; target: string; summary: string }
 export interface Operation { ts: number; username: string; project_id: string; host_id: string; action: string; ok: boolean; message: string }
-export interface Admin { username: string; enabled: boolean }
+export interface Admin { username: string; enabled: boolean; visibleMenus: string[] | null }
 
 export interface TemplateTenantUsage {
   user: string; displayName: string; useCount: number; firstUsedAt: number; lastUsedAt: number;

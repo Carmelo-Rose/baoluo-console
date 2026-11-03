@@ -11,6 +11,7 @@ const loading = ref(false);
 const error = ref('');
 const filters = reactive({ q: '', tenant: '', kind: '', rating: '', category: '', status: '', tag: '', model: '' });
 const range = ref<string[]>([]);
+const advancedFiltersOpen = ref(false);
 const page = ref(1);
 const pageSize = ref(20);
 const exporting = ref(false);
@@ -61,6 +62,7 @@ const stats = computed(() => report.value?.stats);
 const rate = computed(() => stats.value?.positiveRate == null ? null : Math.round(stats.value.positiveRate * 100));
 const issues = computed(() => (report.value?.tenants || []).filter(item => item.error || item.invalidLines > 0));
 const unrecorded = computed(() => (report.value?.tenants || []).filter(item => !item.recorded && !item.error).length);
+const advancedFilterCount = computed(() => [filters.kind, filters.category, filters.status, filters.tag, filters.model].filter(Boolean).length);
 const dailyMax = computed(() => Math.max(1, ...(stats.value?.daily || []).map(day => day.positive + day.negative + day.session)));
 const total = (row: FeedbackTally) => row.positive + row.negative + row.session;
 const rowRate = (row: FeedbackTally) => row.positive + row.negative === 0 ? '—' : `${Math.round(row.positive / (row.positive + row.negative) * 100)}%`;
@@ -120,7 +122,7 @@ async function exportAs(format: 'jsonl' | 'csv') {
 </script>
 
 <template>
-  <PageHead title="反馈与评价" description="汇总成员的好评、差评和反馈，连同被评价的那一轮问答，用于改进业务和优化效果。数据只保存在本机。">
+  <PageHead title="反馈与评价" description="查看并处理成员反馈，数据仅保存在本机。">
     <a-space>
       <a-dropdown @select="(value: any) => exportAs(value)">
         <a-button :loading="exporting">导出当前筛选</a-button>
@@ -204,6 +206,11 @@ async function exportAs(format: 'jsonl' | 'csv') {
       <a-select v-model="filters.rating" class="filter-input" aria-label="筛选评价">
         <a-option value="">全部评价</a-option><a-option value="positive">好评</a-option><a-option value="negative">差评</a-option>
       </a-select>
+      <a-range-picker v-model="range" value-format="YYYY-MM-DD" class="filter-input" aria-label="筛选提交日期" />
+      <a-button type="outline" :aria-expanded="advancedFiltersOpen" aria-controls="feedback-advanced-filters" @click="advancedFiltersOpen = !advancedFiltersOpen">
+        {{ advancedFiltersOpen ? '收起筛选' : '更多筛选' }}<span v-if="advancedFilterCount" class="active-filter-count">已选 {{ advancedFilterCount }}</span>
+      </a-button>
+      <div v-if="advancedFiltersOpen" id="feedback-advanced-filters" class="feedback-advanced-filters">
       <a-select v-model="filters.kind" class="filter-input" aria-label="筛选类型">
         <a-option value="">全部类型</a-option><a-option value="message">消息评价</a-option><a-option value="session">会话反馈</a-option>
       </a-select>
@@ -221,7 +228,7 @@ async function exportAs(format: 'jsonl' | 'csv') {
       <a-select v-model="filters.model" allow-search class="filter-input" aria-label="筛选模型">
         <a-option value="">全部模型</a-option><a-option v-for="model in report.models" :key="model" :value="model">{{ model }}</a-option>
       </a-select>
-      <a-range-picker v-model="range" value-format="YYYY-MM-DD" class="filter-input" aria-label="筛选提交日期" />
+      </div>
       <span class="toolbar-count">{{ report.total }} 条</span>
     </div>
     <a-table :data="report.items" row-key="key" :loading="loading" :bordered="false" :scroll="{x:1200}"
@@ -294,6 +301,8 @@ async function exportAs(format: 'jsonl' | 'csv') {
 </template>
 
 <style scoped>
+.feedback-advanced-filters { display: flex; align-items: center; flex-wrap: wrap; flex-basis: 100%; gap: 12px; }
+.active-filter-count { margin-left: 6px; color: var(--color-text-3); font-size: 12px; }
 .feedback-text { white-space: pre-wrap; word-break: break-word; background: var(--color-fill-2); border-radius: 4px; padding: 8px 12px; max-height: 320px; overflow: auto; margin-bottom: 12px; }
 .feedback-daily { display: grid; gap: 6px; }
 .feedback-day { display: grid; grid-template-columns: 96px 1fr auto; align-items: center; gap: 12px; }
