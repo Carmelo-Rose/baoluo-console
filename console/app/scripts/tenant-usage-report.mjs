@@ -33,6 +33,7 @@ const CATEGORY_LABELS = {
   skill: '技能',
   model: '模型',
   image2Model: 'Image2模型',
+  image2ModelImages: 'Image2模型出图',
   image2Ratio: 'Image2比例',
   productTemplate: '商品套图模板',
   productRange: '商品套图范围',
@@ -344,10 +345,16 @@ function countImage2(tenant, args, warnings) {
     const time = job.createdAt
     if (!inWindow(time, args)) continue
     const succeeded = job.snapshot?.succeeded ?? 0
+    const selectedModel = job.model?.model
+    const snapshotModel = job.snapshot?.model
+    const model = typeof selectedModel === 'string' && selectedModel.trim()
+      ? selectedModel
+      : typeof snapshotModel === 'string' && snapshotModel.trim() ? snapshotModel : '未知模型'
     add(tenant, time, 'image2Jobs')
     add(tenant, time, 'image2Images', succeeded)
     add(tenant, time, 'image2Failed', job.snapshot?.failed ?? 0)
-    bump(tenant, time, 'image2Model', job.model?.model ?? job.snapshot?.model ?? '?', 1, succeeded === 0 ? 1 : 0)
+    bump(tenant, time, 'image2Model', model, 1, succeeded === 0 ? 1 : 0)
+    bump(tenant, time, 'image2ModelImages', model, succeeded)
     if (job.aspectRatio) bump(tenant, time, 'image2Ratio', job.aspectRatio)
     markActive(tenant, time)
   }

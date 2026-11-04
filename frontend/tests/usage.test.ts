@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import ArcoVue from '@arco-design/web-vue';
 import Usage from '../src/views/Usage.vue';
 import { useConsole } from '../src/store';
-import { attention, lastActiveText, rangeDays, rankFeatures, tenantRows } from '../src/usage';
+import { attention, imageModelUsage, lastActiveText, rangeDays, rankFeatures, tenantRows } from '../src/usage';
 import type { UsageDay, UsageReportData, UsageResponse } from '../src/types';
 import { clearRevision, onUnauthorized } from '../src/api';
 
@@ -58,6 +58,30 @@ it('ranks business features, folds Image2 jobs in, and flags error rates and idl
   expect(lastActiveText(NOW - 86_400_000 * 9, NOW)).toBe('9 天前');
 });
 
+it('groups image jobs and output by tenant and selected dates, including zero and unknown models', () => {
+  const imageReport: UsageReportData = {
+    ...report,
+    categories: { ...report.categories, image2ModelImages: 'Image2模型出图' },
+    tenants: [
+      { ...report.tenants[0]!, days: [
+        day('2026-10-21', { features: [['image2Model', 'z-model', 1, 0], ['image2ModelImages', 'z-model', 2, 0], ['image2Model', 'a-model', 1, 1], ['image2ModelImages', 'a-model', 0, 0], ['image2Model', '?', 1, 0], ['image2ModelImages', '?', 1, 0], ['model', 'chat', 9, 0]] }),
+        day('2026-10-12', { features: [['image2Model', 'z-model', 2, 0], ['image2ModelImages', 'z-model', 3, 0]] }),
+      ] },
+      { ...report.tenants[1]!, days: [day('2026-10-21', { features: [['image2Model', 'z-model', 4, 0], ['image2ModelImages', 'z-model', 8, 0]] })] },
+    ],
+  };
+  const week = tenantRows(imageReport, dates(7), members);
+  expect(imageModelUsage(week.find(row => row.user === 'alice')!)).toEqual([
+    { model: 'a-model', jobs: 1, images: 0 },
+    { model: 'z-model', jobs: 1, images: 2 },
+    { model: '未知模型', jobs: 1, images: 1 },
+  ]);
+  expect(imageModelUsage(week.find(row => row.user === 'bob')!)).toEqual([{ model: 'z-model', jobs: 4, images: 8 }]);
+  const month = tenantRows(imageReport, dates(30), members);
+  expect(imageModelUsage(month.find(row => row.user === 'alice')!)[0]).toEqual({ model: 'z-model', jobs: 3, images: 5 });
+  expect(rankFeatures(month, 'biz').find(item => item.id === 'image2')?.count).toBe(9);
+});
+
 const wrappers: ReturnType<typeof mount>[] = [];
 afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); vi.restoreAllMocks(); clearRevision(); });
 async function render(body: UsageResponse) {
@@ -80,6 +104,35 @@ it('renders counters, the ranking and member names, and opens the tenant drawer'
   await flushPromises();
   expect(document.body.textContent).toContain('功能使用');
   expect(document.body.textContent).toContain('deepseek/deepseek-flash');
+  expect(document.body.textContent).toContain('对话模型占比');
+  expect(document.body.textContent).toContain('所选时间内没有图片生成任务');
+});
+
+it('shows model job counts from an old cache while output waits for refresh', async () => {
+  const wrapper = await render({ status, report });
+  const bobRow = wrapper.findAll('tr').find(row => row.text().includes('bob'))!;
+  await bobRow.find('button').trigger('click');
+  await flushPromises();
+  expect(document.body.textContent).toContain('图片生成模型');
+  expect(document.body.textContent).toContain('gpt-image-2.5');
+  expect(document.body.textContent).toContain('待刷新');
+});
+
+it('shows a zero output count after a fresh scan', async () => {
+  const fresh: UsageReportData = {
+    ...report,
+    categories: { ...report.categories, image2ModelImages: 'Image2模型出图' },
+    tenants: report.tenants.map(tenant => tenant.user !== 'bob' ? tenant : {
+      ...tenant,
+      days: [day('2026-10-12', { features: [['image2Model', 'gpt-image-2.5', 1, 1], ['image2ModelImages', 'gpt-image-2.5', 0, 0]] })],
+    }),
+  };
+  const wrapper = await render({ status, report: fresh });
+  await wrapper.findAll('tr').find(row => row.text().includes('bob'))!.find('button').trigger('click');
+  await flushPromises();
+  const row = [...document.querySelectorAll('tr')].find(item => item.textContent?.includes('gpt-image-2.5'))!;
+  expect([...row.querySelectorAll('td')].map(cell => cell.textContent?.trim())).toEqual(['gpt-image-2.5', '1', '0']);
+  expect(document.body.textContent).not.toContain('待刷新');
 });
 
 it('caps the idle list and ignores members without a data directory', () => {

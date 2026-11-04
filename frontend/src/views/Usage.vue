@@ -6,7 +6,7 @@ import PageHead from '../components/PageHead.vue';
 import { api, send } from '../api';
 import { useConsole } from '../store';
 import type { UsageResponse } from '../types';
-import { attention, dayOf, formatMs, lastActiveText, modelShare, rangeDays, rankFeatures, rowsCsv, tenantRows, trend, type RankTab, type TenantRow, type TrendMetric } from '../usage';
+import { attention, dayOf, formatMs, imageModelUsage, lastActiveText, modelShare, rangeDays, rankFeatures, rowsCsv, tenantRows, trend, type RankTab, type TenantRow, type TrendMetric } from '../usage';
 
 const store = useConsole();
 const data = ref<UsageResponse | null>(null);
@@ -98,6 +98,13 @@ const detailTrend = computed(() => report.value && detail.value ? trend(report.v
 const detailTrendMax = computed(() => Math.max(1, ...detailTrend.value.map(day => day.value)));
 const detailRank = computed(() => detail.value ? rankFeatures([detail.value], 'all', 50) : []);
 const detailShare = computed(() => detail.value ? modelShare([detail.value]) : []);
+const detailImageModels = computed(() => detail.value ? imageModelUsage(detail.value) : []);
+const hasImageModelImages = computed(() => Object.hasOwn(report.value?.categories ?? {}, 'image2ModelImages'));
+const imageModelColumns: TableColumnData[] = [
+  { title: '模型', dataIndex: 'model' },
+  { title: '任务数', dataIndex: 'jobs', align: 'right', width: 100 },
+  { title: '成功出图张数', slotName: 'images', align: 'right', width: 140 },
+];
 
 function lastStatus(lastActive: number | null) {
   if (lastActive === null) return 'normal';
@@ -253,8 +260,13 @@ const columns = computed((): TableColumnData[] => [
         <span class="num" :class="item.errors ? 'danger-text' : 'secondary'">{{ item.errors ? '错 ' + item.errors : '—' }}</span>
       </div>
       <a-empty v-if="!detailRank.length" description="所选时间内没有使用记录" />
+      <div class="usage-drawer-section">图片生成模型</div>
+      <a-table v-if="detailImageModels.length" :data="detailImageModels" :columns="imageModelColumns" row-key="model" :pagination="false" :bordered="false" size="small">
+        <template #images="{ record }">{{ hasImageModelImages ? fmt(record.images) : '待刷新' }}</template>
+      </a-table>
+      <a-empty v-else description="所选时间内没有图片生成任务" />
       <template v-if="detailShare.length">
-        <div class="usage-drawer-section">模型占比</div>
+        <div class="usage-drawer-section">对话模型占比</div>
         <div class="usage-share"><span v-for="(item, i) in detailShare" :key="item.id" :style="{ width: item.pct + '%', background: SHARE_COLORS[i % SHARE_COLORS.length] }" /></div>
         <div class="usage-legend"><div v-for="(item, i) in detailShare" :key="item.id"><i :style="{ background: SHARE_COLORS[i % SHARE_COLORS.length] }" /><b class="mono">{{ item.id }}</b><em>{{ item.pct.toFixed(0) }}%</em></div></div>
       </template>

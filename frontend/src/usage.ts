@@ -130,6 +130,24 @@ export function modelShare(rows: TenantRow[]): ShareItem[] {
   return [...counts].sort((a, b) => b[1] - a[1]).map(([id, count]) => ({ id, count, pct: count / sum * 100 }));
 }
 
+export interface ImageModelUsage { model: string; jobs: number; images: number }
+
+/** Image2 jobs and their current output, grouped by the original selected model. */
+export function imageModelUsage(row: TenantRow): ImageModelUsage[] {
+  const models = new Map<string, ImageModelUsage>();
+  for (const [key, total] of row.features) {
+    const [category, feature] = key.split('\u0000') as [string, string];
+    if (category !== 'image2Model' && category !== 'image2ModelImages') continue;
+    const model = feature === '?' || !feature ? '未知模型' : feature;
+    const item = models.get(model) ?? { model, jobs: 0, images: 0 };
+    if (category === 'image2Model') item.jobs += total.count;
+    else item.images += total.count;
+    models.set(model, item);
+  }
+  return [...models.values()].filter(item => item.jobs > 0)
+    .sort((a, b) => b.jobs - a.jobs || a.model.localeCompare(b.model, 'en'));
+}
+
 export type TrendMetric = 'userMessages' | 'tenants' | 'toolCalls';
 /** Per-day totals across tenants (or the active-tenant count). */
 export function trend<D extends { date: string }>(report: UsageReportData, days: D[], metric: TrendMetric, user?: string): (D & { value: number })[] {

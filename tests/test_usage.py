@@ -31,10 +31,29 @@ def write_tenant_fixture(root: Path, now_ms: int) -> None:
         {"type": "tool/result", "seq": 5, "time": now_ms + 5, "data": {"message": {"toolCallId": "c1", "isError": True}}},
     ]
     (session / "session.v4.jsonl").write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n", encoding="utf-8")
-    storages = root / "bob" / "storages"
-    storages.mkdir(parents=True)
-    (storages / "image2_history.json").write_text(json.dumps({"unit": {"name": "image2_history", "version": 2}, "tables": {"jobs": {
-        "j1": {"createdAt": now_ms, "model": {"model": "gpt-image-2.5"}, "aspectRatio": "3:4", "snapshot": {"succeeded": 2, "failed": 0}}}}}), encoding="utf-8")
+    histories = {
+        "alice": {
+            "j1": {"createdAt": now_ms, "model": {"model": "gpt-image-2.5"}, "snapshot": {"succeeded": 1}},
+        },
+        "bob": {
+            "j1": {"createdAt": now_ms, "model": {"model": "gpt-image-2.5"}, "aspectRatio": "3:4",
+                   "snapshot": {"succeeded": 2, "failed": 0,
+                                "slots": [{"model": {"model": "retry-model"}}],
+                                "referenceModels": [{"model": "reference-model", "status": "succeeded"}]}},
+            "j2": {"createdAt": now_ms, "model": {"model": "gpt-image-2.5"}, "snapshot": {"succeeded": 0, "failed": 1}},
+            "j3": {"createdAt": now_ms - 86_400_000, "snapshot": {"model": "legacy-model", "succeeded": 3}},
+            "j4": {"createdAt": now_ms, "snapshot": {"succeeded": 1}},
+            "j5": {"createdAt": now_ms, "model": {"model": "zero-model"}, "snapshot": {"succeeded": 0, "failed": 1}},
+            "j6": {"createdAt": now_ms, "model": {"model": "  "}, "snapshot": {"model": "legacy-space", "succeeded": 0}},
+            "j7": {"createdAt": now_ms, "model": {"model": ""}, "snapshot": {"model": " ", "succeeded": 0}},
+        },
+    }
+    for user, jobs in histories.items():
+        storages = root / user / "storages"
+        storages.mkdir(parents=True)
+        (storages / "image2_history.json").write_text(
+            json.dumps({"unit": {"name": "image2_history", "version": 2}, "tables": {"jobs": jobs}}), encoding="utf-8"
+        )
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for the usage scanner")
@@ -69,7 +88,19 @@ def test_usage_scan_requires_login_runs_the_scanner_and_serves_the_cached_report
         assert tenants["alice"]["totals"]["toolErrors"] == 1
         assert ["tool", "product_set", 1, 1] in tenants["alice"]["features"]
         assert ["model", "deepseek/deepseek-flash", 1, 0] in tenants["alice"]["features"]
-        assert tenants["bob"]["totals"]["image2Images"] == 2
+        assert report["categories"]["image2ModelImages"] == "Image2模型出图"
+        assert tenants["bob"]["totals"]["image2Images"] == 6
+        assert ["image2Model", "gpt-image-2.5", 2, 1] in tenants["bob"]["features"]
+        assert ["image2ModelImages", "gpt-image-2.5", 2, 0] in tenants["bob"]["features"]
+        assert ["image2Model", "legacy-model", 1, 0] in tenants["bob"]["features"]
+        assert ["image2ModelImages", "legacy-model", 3, 0] in tenants["bob"]["features"]
+        assert ["image2ModelImages", "未知模型", 1, 0] in tenants["bob"]["features"]
+        assert ["image2ModelImages", "zero-model", 0, 0] in tenants["bob"]["features"]
+        assert ["image2Model", "legacy-space", 1, 1] in tenants["bob"]["features"]
+        assert ["image2Model", "未知模型", 2, 1] in tenants["bob"]["features"]
+        assert ["image2ModelImages", "gpt-image-2.5", 1, 0] in tenants["alice"]["features"]
+        assert all(feature[1] not in {"retry-model", "reference-model"} for feature in tenants["bob"]["features"])
+        assert len(tenants["bob"]["days"]) == 2
         assert len(tenants["alice"]["days"]) == 1
         assert "不会被统计的内容" not in json.dumps(report, ensure_ascii=False)
         assert (tmp_path / "cache" / "usage-report.json").exists()
