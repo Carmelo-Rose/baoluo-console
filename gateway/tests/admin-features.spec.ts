@@ -157,7 +157,8 @@ describe('checking the catalog against the tenant composition', () => {
 
   it('holds for the catalog and composition this repository ships', () => {
     // The real gateway.config.yaml stays out of the repository.
-    // The fixture is the base and web composition from the 2026-10-31 DSH runtime.
+    // The fixture is the base and web composition from the 2026-10-31 DSH runtime,
+    // plus the inventory reconciliation row added by the 2026-11-05 runtime.
     const shipped = loadGatewayConfig(resolve(REPO_ROOT, 'gateway.config.example.yaml'))
     shipped.baseCompositionFiles = ['tests/fixtures/base.cordis.patch.yml', 'tests/fixtures/web.cordis.patch.yml']
     const catalog = loadFeatureCatalog(shipped)
@@ -166,6 +167,8 @@ describe('checking the catalog against the tenant composition', () => {
       .toEqual(['ui-product-compliance', 'tool-product-compliance', 'product-compliance'])
     expect(catalog.features.find(feature => feature.id === 'script-cut')?.rows)
       .toEqual(['script-cut', 'ui-script-cut'])
+    expect(catalog.features.find(feature => feature.id === 'inventory-reconciliation')?.rows)
+      .toEqual(['ui-inventory-reconciliation'])
     expect(() => { assertFeaturesComposed(shipped, catalog) }).not.toThrow()
   })
 })
