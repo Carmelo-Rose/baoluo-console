@@ -80,6 +80,12 @@ features:
     description: 剪掉口播视频中的空白停顿并生成成片。
     rows: [script-cut, ui-script-cut]
 
+  - id: inventory-reconciliation
+    kind: chip
+    name: 库存往来核对
+    description: 在对话里核对库存工作簿，按项目生成往来月报并提供下载（浏览器本地计算，不调用模型）。
+    rows: [ui-inventory-reconciliation]
+
 # Deployment rows that provide shared infrastructure rather than a business permission.
 unmanagedRows:
   - id: tool-jobs
