@@ -121,6 +121,7 @@ describe('the admin role overlay', () => {
     expect(allow['image2.hdSize']).toEqual(['1K', '2K', '4K'])
     const catalog = JSON.parse(await readFile(fileURLToPath(new URL('../catalog/entitlement-catalog.json', import.meta.url)), 'utf8')) as { keys: { key: string; values: string[] }[] }
     expect(catalog.keys.find(entry => entry.key === 'image2.model')?.values).toContain('gpt-image-2.6')
+    expect(catalog.keys.find(entry => entry.key === 'image2.referenceModel')?.values).toContain('gpt-image-2.6')
     expect(catalog.keys.find(entry => entry.key === 'image2.hdSize')?.values).toEqual(['1K', '2K', '4K'])
   })
 })
