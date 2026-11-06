@@ -47,5 +47,6 @@
       image2.model:
         - gpt-image-2.5
         - gpt-image-2.5-sunburst
-      image2.hdSize: ['2K', '4K']
+        - gpt-image-2.6
+      image2.hdSize: ['1K', '2K', '4K']
       image2.variants: [1, 2, 4, 6, 8]
