@@ -3,13 +3,19 @@ import { open, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { assertAdmin } from './admin-authorization.ts'
 import type { GatewayConfig } from './config.ts'
-import { loadUsers } from './users.ts'
+import { isValidUsername, loadUsers } from './users.ts'
 import { readTemplateCreators, validTemplateId } from './product-template-metadata.ts'
 
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
+const PRODUCT_USAGE_FILE = 'product_template_usage.json'
+const INSPIRATION_USAGE_FILE = 'image_inspiration_template_usage.json'
 const validId = validTemplateId
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+const validName = (value: unknown): value is string => typeof value === 'string' && value.length <= 200 && !/[\u0000-\u001f\u007f]/u.test(value)
+const inspirationId = (value: unknown): value is string => typeof value === 'string' && validId(value)
+const inspirationOrigin = (value: unknown): value is 'builtin' | 'saved' => value === 'builtin' || value === 'saved'
+const isoTime = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/u.test(value) && Number.isFinite(Date.parse(value))
 
 interface Counter { workflowId: string; useCount: number; firstUsedAt: number; lastUsedAt: number }
 type TemplateRelease = 'stable' | 'beta'
@@ -20,10 +26,23 @@ interface TemplateUsage extends CatalogTemplate {
   useCount: number; tenantCount: number; firstUsedAt: number | null; lastUsedAt: number | null; tenants: TenantUsage[]
 }
 interface TenantStatus { user: string; displayName: string; recorded: boolean; error?: string }
+export interface ImageInspirationUsage {
+  id: string; origin: 'builtin' | 'saved'; name: string; count: number; updatedAt: string
+}
+export interface TenantImageInspirationUsage {
+  user: string; displayName: string; entries: ImageInspirationUsage[]; error?: string
+}
 
 /** Management response includes read failures so missing evidence is not presented as zero usage. */
 export interface ProductTemplateUsageReport {
   generatedAt: number; catalogError?: string; metadataError?: string; templates: TemplateUsage[]; tenants: TenantStatus[]
+  imageInspirations: TenantImageInspirationUsage[]
+}
+
+/** Login names are the only path segment under tenantRoot. Both usage files share this. */
+function tenantStorageFile(tenantRoot: string, user: string, file: typeof PRODUCT_USAGE_FILE | typeof INSPIRATION_USAGE_FILE): string {
+  if (!isValidUsername(user)) throw new Error('租户名称无效')
+  return join(tenantRoot, user, 'storages', file)
 }
 
 /** Read one atomically published JSON document with a fixed allocation limit. */
@@ -84,6 +103,21 @@ function counters(raw: unknown): Counter[] {
   })
 }
 
+/** Sibling counter written by dsh. A missing file is no usage, not a page failure. */
+function inspirationEntries(raw: unknown): ImageInspirationUsage[] {
+  if (!object(raw) || raw.version !== 1 || !Array.isArray(raw.entries)) throw new Error('灵感模板统计文件格式或版本无效')
+  const entries: ImageInspirationUsage[] = []
+  for (const value of raw.entries) {
+    if (!object(value) || !inspirationId(value.id) || !inspirationOrigin(value.origin)
+      || (value.name !== undefined && !validName(value.name)) || !integer(value.count) || !isoTime(value.updatedAt)) {
+      throw new Error('灵感模板使用记录中的字段无效')
+    }
+    entries.push({ id: value.id, origin: value.origin, name: typeof value.name === 'string' ? value.name.trim() : '',
+      count: value.count, updatedAt: value.updatedAt })
+  }
+  return entries.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id))
+}
+
 /**
  * Aggregate counters across registered Baoluo tenant homes, including offline tenants.
  * Tenant identity is the Gateway user directory, independent of Workbench workspace ids.
@@ -96,7 +130,7 @@ export async function readProductTemplateUsage(config: GatewayConfig, actor: str
   assertAdmin(config, actor)
   const users = loadUsers(config.usersFile)
   if (tenant !== undefined && !users.has(tenant)) throw new Error('所选租户不存在')
-  const report: ProductTemplateUsageReport = { generatedAt: Date.now(), templates: [], tenants: [] }
+  const report: ProductTemplateUsageReport = { generatedAt: Date.now(), templates: [], tenants: [], imageInspirations: [] }
   const rows = new Map<string, TemplateUsage>()
   let releases = new Map<string, TemplateRelease>(), creators: Record<string, string> = {}
   try { creators = readTemplateCreators(config) }
@@ -114,17 +148,24 @@ export async function readProductTemplateUsage(config: GatewayConfig, actor: str
   const selected = [...users.values()].filter(user => tenant === undefined || user.name === tenant)
   const reads = await Promise.all(selected.map(async user => {
     const status: TenantStatus = { user: user.name, displayName: user.displayName ?? '', recorded: false }
+    const inspiration: TenantImageInspirationUsage = { user: user.name, displayName: user.displayName ?? '', entries: [] }
+    let records: Counter[] = []
     try {
-      const records = counters(await document(join(config.tenantRoot, user.name, 'storages', 'product_template_usage.json')))
+      records = counters(await document(tenantStorageFile(config.tenantRoot, user.name, PRODUCT_USAGE_FILE)))
       status.recorded = true
-      return { status, records }
     } catch (error) {
       if (!object(error) || error.code !== 'ENOENT') status.error = '统计文件无法读取或格式无效'
-      return { status, records: [] }
     }
+    try {
+      inspiration.entries = inspirationEntries(await document(tenantStorageFile(config.tenantRoot, user.name, INSPIRATION_USAGE_FILE)))
+    } catch (error) {
+      if (!object(error) || error.code !== 'ENOENT') inspiration.error = '灵感模板统计文件无法读取或格式无效'
+    }
+    return { status, records, inspiration }
   }))
-  for (const { status, records } of reads) {
+  for (const { status, records, inspiration } of reads) {
     report.tenants.push(status)
+    report.imageInspirations.push(inspiration)
     for (const record of records) {
       let row = rows.get(record.workflowId)
       if (row === undefined) {

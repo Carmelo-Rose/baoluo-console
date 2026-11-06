@@ -20,6 +20,7 @@ const data: ProductTemplateUsageReport = {
   ],
   tenants: [{ user: 'alice', displayName: '小张', recorded: true }, { user: 'bob', displayName: '小李', recorded: true },
     { user: 'carol', displayName: '', recorded: false }],
+  imageInspirations: [],
 };
 const wrappers: ReturnType<typeof mount>[] = [];
 afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); vi.restoreAllMocks(); clearRevision(); });
@@ -100,6 +101,42 @@ it('filters by template release and saves a trimmed creator with the current rev
   expect(put[0]).toBe('/api/baoluo/product-template-usage/cap-v2/creator');
   expect(JSON.parse(String(put[1]!.body))).toEqual({ creator: '小李' });
   expect(new Headers(put[1]!.headers).get('if-match')).toBe('"r1"');
+});
+
+it('shows builtin and saved inspiration counts, and an empty state for tenants with no file', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+    ...data,
+    imageInspirations: [
+      { user: 'alice', displayName: '小张', entries: [
+        { id: 'studio-soft', origin: 'builtin', name: '柔光棚拍', count: 12, updatedAt: '2026-11-01T08:00:00.000Z' },
+        { id: 'saved-night', origin: 'saved', name: '', count: 3, updatedAt: '2026-11-02T08:00:00.000Z' },
+      ] },
+      { user: 'bob', displayName: '小李', entries: [] },
+      { user: 'carol', displayName: '', entries: [], error: '灵感模板统计文件无法读取或格式无效' },
+    ],
+  })));
+  const wrapper = await render();
+  expect(wrapper.text()).toContain('商品模板统计');
+  expect(wrapper.text()).toContain('棒球帽模板');
+  expect(wrapper.text()).toContain('图片灵感模板');
+  expect(wrapper.text()).toContain('柔光棚拍');
+  expect(wrapper.text()).toContain('内置');
+  expect(wrapper.text()).toContain('saved-night');
+  expect(wrapper.text()).toContain('自存');
+  const inspiration = wrapper.findAllComponents({ name: 'Table' }).at(1)!;
+  expect(inspiration.props('data')).toEqual([
+    expect.objectContaining({ user: 'alice', label: '柔光棚拍', origin: 'builtin', count: 12 }),
+    expect.objectContaining({ user: 'alice', label: 'saved-night', origin: 'saved', count: 3 }),
+  ]);
+  expect(wrapper.text()).toContain('1 个租户的灵感模板统计读取失败');
+  expect(wrapper.text()).not.toContain('模板统计暂时不可用');
+  const selects = wrapper.findAllComponents({ name: 'Select' });
+  await selects[0]!.vm.$emit('update:modelValue', 'bob');
+  await flushPromises();
+  expect(wrapper.text()).toContain('暂无图片灵感模板使用记录');
+  expect(wrapper.text()).not.toContain('柔光棚拍');
+  expect(wrapper.text()).toContain('棒球帽模板');
+  expect(wrapper.text()).not.toContain('灵感模板统计读取失败');
 });
 
 it('cancels outstanding reads when leaving the page', async () => {

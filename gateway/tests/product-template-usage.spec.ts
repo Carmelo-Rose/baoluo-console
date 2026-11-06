@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, it } from 'vitest'
@@ -84,4 +84,34 @@ it('refuses future storage versions and fractional or overflowing counters', asy
   await usage(cfg, 'alice', [count('cap-v2', Number.MAX_SAFE_INTEGER)])
   await usage(cfg, 'bob', [count('cap-v2', 1)])
   await expect(read(cfg)).rejects.toThrow('超过可表示范围')
+})
+
+it('reads sibling inspiration counters without failing the page when a tenant file is missing or empty', async () => {
+  const cfg = await setup()
+  await usage(cfg, 'alice', [count('cap-v2', 2)])
+  const alice = join(cfg.tenantRoot, 'alice', 'storages', 'image_inspiration_template_usage.json')
+  await writeFile(alice, JSON.stringify({ version: 1, entries: [
+    { id: 'studio-soft', origin: 'builtin', name: '柔光棚拍', count: 12, updatedAt: '2026-11-01T08:00:00.000Z' },
+    { id: 'saved-night', origin: 'saved', name: '  ', count: 3, updatedAt: '2026-11-02T09:30:00+08:00' },
+  ] }))
+  const before = await readFile(alice, 'utf8')
+  await mkdir(join(cfg.tenantRoot, 'bob', 'storages'), { recursive: true })
+  await writeFile(join(cfg.tenantRoot, 'bob', 'storages', 'image_inspiration_template_usage.json'), JSON.stringify({ version: 1, entries: [] }))
+  const result = await read(cfg)
+  expect(result.templates.find(row => row.workflowId === 'cap-v2')).toMatchObject({ useCount: 2 })
+  expect(result.imageInspirations.find(row => row.user === 'alice')?.entries).toEqual([
+    { id: 'studio-soft', origin: 'builtin', name: '柔光棚拍', count: 12, updatedAt: '2026-11-01T08:00:00.000Z' },
+    { id: 'saved-night', origin: 'saved', name: '', count: 3, updatedAt: '2026-11-02T09:30:00+08:00' },
+  ])
+  expect(result.imageInspirations.find(row => row.user === 'bob')).toEqual({ user: 'bob', displayName: '', entries: [] })
+  expect(result.imageInspirations.find(row => row.user === 'carol')).toEqual({ user: 'carol', displayName: '', entries: [] })
+  expect(result.tenants.find(row => row.user === 'carol')).toEqual({ user: 'carol', displayName: '', recorded: false })
+  expect(await readFile(alice, 'utf8')).toBe(before)
+  await expect(access(join(cfg.tenantRoot, 'carol', 'storages', 'image_inspiration_template_usage.json'))).rejects.toThrow()
+  await writeFile(join(cfg.tenantRoot, 'bob', 'storages', 'image_inspiration_template_usage.json'), '{')
+  const broken = await read(cfg)
+  expect(broken.templates.find(row => row.workflowId === 'cap-v2')).toMatchObject({ useCount: 2 })
+  expect(broken.imageInspirations.find(row => row.user === 'alice')?.entries).toHaveLength(2)
+  expect(broken.imageInspirations.find(row => row.user === 'bob')).toMatchObject({ entries: [], error: '灵感模板统计文件无法读取或格式无效' })
+  expect(broken.tenants.find(row => row.user === 'bob')?.error).toBeUndefined()
 })
