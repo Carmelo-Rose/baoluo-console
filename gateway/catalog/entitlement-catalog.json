@@ -29,6 +29,7 @@
       "axisNameZh": "高清尺寸",
       "valueKind": "string",
       "values": [
+        "1K",
         "2K",
         "4K"
       ]
@@ -48,6 +49,7 @@
         "gpt-image-2",
         "gpt-image-2.5",
         "gpt-image-2.5-sunburst",
+        "gpt-image-2.6",
         "nano-banana-2.1"
       ]
     },
