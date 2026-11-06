@@ -61,6 +61,21 @@ const totals = computed(() => ({
   tenants: new Set(scoped.value.flatMap(row => row.tenants.map(item => item.user))).size,
 }));
 const issues = computed(() => (report.value?.tenants || []).filter(item => (!tenant.value || item.user === tenant.value) && item.error));
+const inspirationRows = computed(() => (report.value?.imageInspirations ?? []).flatMap(item => {
+  if (tenant.value && item.user !== tenant.value) return [];
+  return item.entries.map((entry, index) => ({
+    key: `${item.user}:${entry.origin}:${entry.id}:${index}`,
+    user: item.user, displayName: item.displayName, label: entry.name.trim() || entry.id, id: entry.id,
+    origin: entry.origin, count: entry.count, updatedAt: entry.updatedAt,
+  }));
+}).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh') || a.user.localeCompare(b.user)));
+const inspirationIssues = computed(() => (report.value?.imageInspirations ?? []).filter(item =>
+  (!tenant.value || item.user === tenant.value) && item.error));
+const inspirationTime = (value: string) => {
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? value : new Date(parsed).toLocaleString('zh-CN', { hour12: false });
+};
+const originLabel = (origin: 'builtin' | 'saved') => origin === 'builtin' ? '内置' : '自存';
 const unrecorded = computed(() => (report.value?.tenants || []).filter(item =>
   (!tenant.value || item.user === tenant.value) && !item.recorded && !item.error).length);
 const time = (value: number | null) => value === null ? '—' : new Date(value).toLocaleString('zh-CN', { hour12: false });
@@ -150,6 +165,31 @@ async function saveCreator(): Promise<boolean> {
         <template #empty><a-empty description="没有符合条件的模板" /></template>
       </a-table>
       <div class="secondary small">更新于 {{ time(report.generatedAt) }}<template v-if="unrecorded"> · {{ unrecorded }} 个租户暂无采集记录</template></div>
+    </a-card>
+    <a-card :bordered="false" class="section-card" title="图片灵感模板">
+      <a-alert type="info" class="section-alert" title="统计口径">
+        实际发出图片生成且带了该模板计 1 次，生成失败也计入；预览不计。次数来自各租户已有记录，本页只读汇总。
+      </a-alert>
+      <a-alert v-if="inspirationIssues.length" type="warning" class="section-alert" :title="inspirationIssues.length + ' 个租户的灵感模板统计读取失败'">
+        {{ inspirationIssues.map(item => (item.displayName || item.user) + '：' + item.error).join('；') }}。当前列表未包含这些租户。
+      </a-alert>
+      <div class="secondary small">跟随上方的租户筛选。内置与租户自存模板都列在这里。</div>
+      <a-table :data="inspirationRows" row-key="key" :bordered="false" :pagination="{pageSize:20}" :scroll="{x:860}">
+        <template #columns>
+          <a-table-column title="租户" :width="180"><template #cell="{record}">
+            <div>{{ record.displayName || record.user }}</div><div class="secondary small">{{ record.user }}</div>
+          </template></a-table-column>
+          <a-table-column title="模板" :width="260"><template #cell="{record}">
+            <div class="table-name">{{ record.label }}</div><div v-if="record.label !== record.id" class="secondary small">{{ record.id }}</div>
+          </template></a-table-column>
+          <a-table-column title="来源" :width="100"><template #cell="{record}">
+            <a-tag :color="record.origin === 'builtin' ? 'green' : 'arcoblue'">{{ originLabel(record.origin) }}</a-tag>
+          </template></a-table-column>
+          <a-table-column title="使用次数" data-index="count" :width="110" :sortable="{sortDirections:['descend','ascend']}" />
+          <a-table-column title="最近记录" :width="190"><template #cell="{record}">{{ inspirationTime(record.updatedAt) }}</template></a-table-column>
+        </template>
+        <template #empty><a-empty description="暂无图片灵感模板使用记录" /></template>
+      </a-table>
     </a-card>
   </template>
   <a-drawer :visible="selected !== null" :width="640" title="模板使用明细" :footer="false" @cancel="selectedId = null">

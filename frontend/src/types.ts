@@ -41,9 +41,16 @@ export interface ProductTemplateUsage {
   release: TemplateRelease | null; creator: string;
   useCount: number; tenantCount: number; firstUsedAt: number | null; lastUsedAt: number | null; tenants: TemplateTenantUsage[];
 }
+export interface ImageInspirationUsage {
+  id: string; origin: 'builtin' | 'saved'; name: string; count: number; updatedAt: string;
+}
+export interface TenantImageInspirationUsage {
+  user: string; displayName: string; entries: ImageInspirationUsage[]; error?: string;
+}
 export interface ProductTemplateUsageReport {
   generatedAt: number; catalogError?: string; metadataError?: string; templates: ProductTemplateUsage[];
   tenants: { user: string; displayName: string; recorded: boolean; error?: string }[];
+  imageInspirations: TenantImageInspirationUsage[];
 }
 export type FeedbackStatus = 'new' | 'confirmed' | 'planned' | 'resolved' | 'ignored';
 export interface FeedbackTriage {
