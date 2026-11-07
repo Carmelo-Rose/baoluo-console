@@ -15,7 +15,7 @@ import type { GatewayConfig } from '../src/config.ts'
 import { handleReportShare, REPORT_SHARES_PATH } from '../src/report-shares.ts'
 import { Gateway } from '../src/server.ts'
 import { GATEWAY_COOKIE, mintSession } from '../src/session-cookie.ts'
-import { authenticateShareToken, issueShareToken } from '../src/share-token.ts'
+import { authenticateShareToken, issueShareToken, revokeShareToken } from '../src/share-token.ts'
 import { launchSignature, Supervisor, tenantLaunch, type TenantBackend } from '../src/supervisor.ts'
 
 const ADA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
@@ -259,9 +259,10 @@ describe('POST /__gw/internal/report-shares', () => {
     expect(authenticateShareToken(token, config.usersFile)?.name).toBe('mina')
   })
 
-  it('takes the sender from the token and delivers with the recipient session', async () => {
+  it('takes the sender from the token and delivers with the recipient bearer', async () => {
     const config = deployment(PEOPLE)
     const token = issueShareToken('mina', undefined)
+    const recipientToken = issueShareToken('nils', undefined)
     const { backend, captured } = await fakeBackend()
     const { supervisor, seen } = pool(config, backend)
     const lines: string[] = []
@@ -269,7 +270,17 @@ describe('POST /__gw/internal/report-shares', () => {
     console.log = (...args: unknown[]) => { lines.push(args.map(part => String(part)).join(' ')) }
     const res = new Recorder()
     try {
-      await handleReportShare(incoming('POST', shareBody(['nils', 'nils'], { from: { name: 'nils' } }), {
+      await handleReportShare(incoming('POST', JSON.stringify({
+        from: { name: 'nils' },
+        note: 'not forwarded',
+        recipients: ['nils', 'nils'],
+        report: {
+          id: 'report-id-9f3a',
+          title: 'title-should-not-be-logged',
+          extra: true,
+          payload: { secret: 'payload-should-not-be-logged' },
+        },
+      }), {
         authorization: `Bearer ${token}`,
         cookie: 'dsh-gw=browser-session; dsh-auth-nils=stolen',
         'x-forwarded-user': 'nils',
@@ -278,12 +289,20 @@ describe('POST /__gw/internal/report-shares', () => {
       console.log = original
     }
     expect(res.status).toBe(200)
-    expect(JSON.parse(res.body)).toEqual({ results: [{ name: 'nils', ok: true, error: '' }] })
+    const reply = JSON.parse(res.body) as { results: Array<Record<string, unknown>> }
+    expect(Object.keys(reply)).toEqual(['results'])
+    expect(reply.results).toEqual([{ name: 'nils', ok: true, error: '' }])
+    expect(Object.keys(reply.results[0] ?? {}).sort()).toEqual(['error', 'name', 'ok'])
     expect(seen).toEqual(['nils'])
     expect(captured.path).toBe('/__share/internal/deliveries')
     expect(captured.cookie).toBe('dsh-auth-nils=recipient-session')
-    expect(captured.authorization).toBeUndefined()
-    expect(JSON.parse(captured.body)).toEqual({
+    expect(captured.authorization === `Bearer ${recipientToken}`).toBe(true)
+    expect(captured.authorization === `Bearer ${token}`).toBe(false)
+    const delivered = JSON.parse(captured.body) as { from: Record<string, unknown>, report: Record<string, unknown> }
+    expect(Object.keys(delivered).sort()).toEqual(['from', 'report'])
+    expect(Object.keys(delivered.from).sort()).toEqual(['displayName', 'name'])
+    expect(Object.keys(delivered.report).sort()).toEqual(['id', 'payload', 'title'])
+    expect(delivered).toEqual({
       from: { name: 'mina', displayName: 'Mina' },
       report: {
         id: 'report-id-9f3a',
@@ -300,11 +319,13 @@ describe('POST /__gw/internal/report-shares', () => {
     expect(line.includes('title-should-not-be-logged')).toBe(false)
     expect(line.includes('payload-should-not-be-logged')).toBe(false)
     expect(line.includes(token)).toBe(false)
+    expect(line.includes(recipientToken)).toBe(false)
   })
 
   it('fails an unknown recipient without failing the others', async () => {
     const config = deployment(PEOPLE)
     const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
     const { backend } = await fakeBackend()
     const { supervisor, seen } = pool(config, backend)
     const res = new Recorder()
@@ -324,6 +345,7 @@ describe('POST /__gw/internal/report-shares', () => {
   it('rejects a share to the sender', async () => {
     const config = deployment(PEOPLE)
     const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
     const { backend } = await fakeBackend()
     const { supervisor, seen } = pool(config, backend)
     const res = new Recorder()
@@ -337,6 +359,51 @@ describe('POST /__gw/internal/report-shares', () => {
       ],
     })
     expect(seen).toEqual(['nils'])
+  })
+
+  it('does not call a recipient whose launch has no share token', async () => {
+    const config = deployment(`users:
+  - name: mina
+  - name: idle
+`)
+    const token = issueShareToken('mina', undefined)
+    revokeShareToken('idle')
+    const { backend, captured } = await fakeBackend()
+    const { supervisor, seen } = pool(config, backend)
+    const res = new Recorder()
+    await handleReportShare(incoming('POST', shareBody(['idle']), {
+      authorization: `Bearer ${token}`,
+    }), res, { config, supervisor })
+    expect(res.status).toBe(200)
+    expect(JSON.parse(res.body)).toEqual({
+      results: [{ name: 'idle', ok: false, error: 'backend unavailable' }],
+    })
+    expect(seen).toEqual(['idle'])
+    expect(captured.path).toBeUndefined()
+  })
+
+  it('sends an empty displayName when the sender has none', async () => {
+    const config = deployment(`users:
+  - name: mina
+  - name: nils
+`)
+    const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
+    const { backend, captured } = await fakeBackend()
+    const { supervisor } = pool(config, backend)
+    const res = new Recorder()
+    await handleReportShare(incoming('POST', shareBody(['nils']), {
+      authorization: `Bearer ${token}`,
+    }), res, { config, supervisor })
+    expect(JSON.parse(captured.body)).toEqual({
+      from: { name: 'mina', displayName: '' },
+      report: {
+        id: 'report-id-9f3a',
+        title: 'title-should-not-be-logged',
+        payload: { secret: 'payload-should-not-be-logged' },
+      },
+    })
+    expect(res.status).toBe(200)
   })
 
   it('rejects a body over 2MB', async () => {

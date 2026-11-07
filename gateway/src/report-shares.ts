@@ -11,13 +11,14 @@
  * cannot name a sender. Each recipient is delivered, or refused, on its own:
  * the gateway starts that recipient's backend the way luopan delivery does,
  * then POSTs to that backend's `/__share/internal/deliveries` with that
- * backend's own handshake cookie.
+ * backend's handshake cookie and `Authorization: Bearer` set to the token
+ * minted for the recipient's current launch.
  */
 
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { GatewayConfig } from './config.ts'
 import { readBody } from './http-body.ts'
-import { authenticateShareToken } from './share-token.ts'
+import { authenticateShareToken, currentShareToken, userPrincipal } from './share-token.ts'
 import type { Supervisor, TenantBackend } from './supervisor.ts'
 import { loadUsers } from './users.ts'
 
@@ -88,15 +89,17 @@ function parseShare(raw: string): ShareRequest | undefined {
   }
   const card = report as Record<string, unknown>
   if (typeof card.id !== 'string' || typeof card.title !== 'string' || !Object.hasOwn(card, 'payload')) return undefined
-  return { recipients: names, report: card as unknown as ShareReport }
+  // The recipient schema rejects any extra report field, so keep only these three.
+  return { recipients: names, report: { id: card.id, title: card.title, payload: card.payload } }
 }
 
 /** POST one copy to the recipient backend. Resolves with the status, or rejects on transport failure. */
-function postToRecipient(backend: TenantBackend, payload: string): Promise<number> {
+function postToRecipient(backend: TenantBackend, payload: string, token: string): Promise<number> {
   backend.activeSockets += 1
   return new Promise<number>((settle, fail) => {
     const headers: Record<string, string> = {
       host: `127.0.0.1:${String(backend.port)}`,
+      authorization: `Bearer ${token}`,
       'content-type': 'application/json; charset=utf-8',
       'content-length': String(Buffer.byteLength(payload)),
     }
@@ -176,7 +179,7 @@ export async function handleReportShare(
   console.log(`gateway: report-share from ${JSON.stringify(sender.name)} to ${JSON.stringify(share.recipients)} report ${JSON.stringify(share.report.id)}`)
   const envelope = JSON.stringify({
     from: { name: sender.name, displayName: account.displayName ?? '' },
-    report: share.report,
+    report: { id: share.report.id, title: share.report.title, payload: share.report.payload },
   })
   const results: ShareResult[] = []
   for (const name of share.recipients) {
@@ -190,7 +193,13 @@ export async function handleReportShare(
     }
     try {
       const backend = await context.supervisor.ensureReady(name)
-      const status = await postToRecipient(backend, envelope)
+      // The token from this launch, not the sender's. A cold start has already minted it.
+      const token = currentShareToken(name, userPrincipal(context.config, name))
+      if (token === undefined) {
+        results.push({ name, ok: false, error: 'backend unavailable' })
+        continue
+      }
+      const status = await postToRecipient(backend, envelope, token)
       context.supervisor.touch(backend)
       results.push(status === 200
         ? { name, ok: true, error: '' }
