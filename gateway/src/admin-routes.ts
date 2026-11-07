@@ -38,6 +38,7 @@ import { cacheBody, readBody } from './http-body.ts'
 import { getLuopanBackfill, previewLuopanBackfill, startLuopanBackfill } from './luopan-backfill.ts'
 import { ModelMutationBusyError, withModelMutationLock } from './model-mutation-lock.ts'
 import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
+import { revokeShareToken } from './share-token.ts'
 import { resolveRolePatches, resolveTenantManagedRoots, type Supervisor } from './supervisor.ts'
 import { deleteTenantHome, describeTemplate } from './tenant-template.ts'
 import { ensureUser, isValidUsername, loadUsers, resetUserPasswordToDefault, upsertUser } from './users.ts'
@@ -620,6 +621,8 @@ function deleteUser(context: AdminContext, name: string): DeleteResult {
   const { config, supervisor, user: actor } = context
   preflightUserDelete(config, actor, name)
   withTenantModelAssignmentRemoved(config, name, () => applyUserDelete(config, actor, name))
+  // Bound to the deleted incarnation. A recreated row gets a token only on its next launch.
+  revokeShareToken(name)
   const done: string[] = ['users.yaml 中的账号已删除']
   const warnings: string[] = []
 

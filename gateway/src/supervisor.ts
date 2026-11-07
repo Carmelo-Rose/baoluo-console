@@ -21,6 +21,7 @@ import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
 import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, type ReasoningEffort } from './console-settings.ts'
 import { modelProviderLaunch, syncModelCredentials } from './model-providers.ts'
 import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
+import { currentShareToken, issueShareToken, shareTokenFor, userPrincipal } from './share-token.ts'
 import { provisionTenantHome } from './tenant-template.ts'
 import { ensureTenantProfile } from './tenant-profile.ts'
 import { loadUsers } from './users.ts'
@@ -164,6 +165,9 @@ export interface TenantComposition {
  * @param record - the tenant's login name, home, and allocated port.
  * @param managed - the tenant's managed Workspace roots.
  * @param composition - the tenant's role overlays and administrator status.
+ * @param shareToken - bearer token for this launch. Omitted reuses or mints the
+ *   in-memory token for the account. Callers that are about to spawn pass the
+ *   token from {@link issueShareToken} so a staleness probe does not rotate it.
  * @returns child arguments for the installed DSH CLI and the child environment.
  */
 export function tenantLaunch(
@@ -171,6 +175,7 @@ export function tenantLaunch(
   record: Pick<TenantBackend, 'user' | 'home' | 'port'>,
   managed: TenantManagedRoots,
   composition: TenantComposition,
+  shareToken?: string,
 ): { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv; readonly cwd?: string } {
   const managedModels = modelProviderLaunch(config, record.home, composition.rolePatches)
   const args = [
@@ -218,6 +223,15 @@ export function tenantLaunch(
   if (!composition.isAdmin && composition.reasoningEffort !== undefined) {
     env.DEEPSEEK_REASONING_EFFORT = composition.reasoningEffort
   }
+  // Drop inherited copies first, then write the gateway's own values. An
+  // operator shell must not be able to name the tenant or present a token.
+  const token = shareToken ?? shareTokenFor(record.user, userPrincipal(config, record.user))
+  delete env.DSH_GATEWAY_USER
+  delete env.DSH_GATEWAY_SHARE_TOKEN
+  delete env.DSH_GATEWAY_INTERNAL_URL
+  env.DSH_GATEWAY_USER = record.user
+  env.DSH_GATEWAY_SHARE_TOKEN = token
+  env.DSH_GATEWAY_INTERNAL_URL = `http://127.0.0.1:${String(config.listenPort)}`
   // Unassigned tenants retain their legacy launch contract. These legacy files
   // are separate from the management plane's model-drafts directory. An
   // explicit assignment below replaces both paths with immutable snapshots.
@@ -255,6 +269,8 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv)
     .update('\0').update(env.DSH_TENANT_RELEASE_ID ?? '').update('\0').update(env.DSH_MODEL_POLICY_REVISION ?? '')
     .update('\0').update(env.DSH_MODEL_ROUTING_FILE ?? '').update('\0').update(env.DSH_QIANWEN_KEY_FILE ?? '')
     .update('\0').update(env.DSH_BAOLUO_MODEL_REVISION ?? '')
+  // DSH_GATEWAY_SHARE_TOKEN is random per launch. Hashing it would mark every
+  // running backend stale and restart it on the next admin status poll.
   return hash.digest('hex')
 }
 
@@ -392,7 +408,10 @@ export class Supervisor {
   isStale(backend: TenantBackend): boolean {
     if (backend.signature === undefined) return false
     try {
-      const { args, env } = this.launchOf(backend)
+      // Probe with the token the running process already has. A fresh spawn
+      // mints a new one in start(); that difference is not part of the signature.
+      const shareToken = currentShareToken(backend.user, userPrincipal(this.config, backend.user)) ?? ''
+      const { args, env } = this.launchOf(backend, shareToken)
       return launchSignature(args, env) !== backend.signature
     } catch {
       // A role that no longer resolves will refuse the next spawn; flagging
@@ -476,11 +495,11 @@ export class Supervisor {
    * @returns child arguments and environment.
    * @throws when the tenant's role does not resolve.
    */
-  private launchOf(record: Pick<TenantBackend, 'user' | 'home' | 'port'>): ReturnType<typeof tenantLaunch> {
+  private launchOf(record: Pick<TenantBackend, 'user' | 'home' | 'port'>, shareToken: string): ReturnType<typeof tenantLaunch> {
     const composition = this.compositionOf(record.user)
     const luopan = effectiveLuopan(this.config)
     const launchConfig = luopan === undefined ? this.config : { ...this.config, luopan }
-    return tenantLaunch(launchConfig, record, resolveTenantManagedRoots(record.home), composition)
+    return tenantLaunch(launchConfig, record, resolveTenantManagedRoots(record.home), composition, shareToken)
   }
 
   private async start(record: TenantBackend): Promise<TenantBackend> {
@@ -510,7 +529,9 @@ export class Supervisor {
     log.write(`\n=== ${new Date().toISOString()} spawn on port ${String(record.port)} ===\n`)
     let launch: ReturnType<Supervisor['launchOf']>
     try {
-      launch = this.launchOf(record)
+      // New token per launch. The previous grant for this name stops working.
+      const shareToken = issueShareToken(record.user, userPrincipal(this.config, record.user))
+      launch = this.launchOf(record, shareToken)
     } catch (error) {
       // Fail loud in the tenant's own log as well as to the caller: a role
       // typo must never read as a silent downgrade to some other entitlement.
