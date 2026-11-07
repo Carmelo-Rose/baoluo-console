@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadGatewayConfig, type GatewayConfig } from './config.ts'
 import { InternalAdmin } from './internal-admin.ts'
-import { readBody } from './http-body.ts'
+import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { initializeModelPolicy, modelPayload, modelSecretFile, setModelCredential, setModelRoute } from './admin-models.ts'
 import { deploymentPayload, publishModelPolicy, publishAllModelPolicy } from './admin-model-deployments.ts'
 import { sendRevision } from './admin-revision.ts'
@@ -27,6 +27,7 @@ export function createModelControl(config: GatewayConfig, defaultReleaseId?: str
       ])
       if (allowed.get(path) !== req.method) { reply(404, { error: 'not found' }); return }
       const raw = await readBody(req, 256 * 1024)
+      if (raw === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
       const body: unknown = raw === undefined ? undefined : JSON.parse(raw)
       if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new Error('请填写有效配置')
       const data = body as Record<string, unknown>

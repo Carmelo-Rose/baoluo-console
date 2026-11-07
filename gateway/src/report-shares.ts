@@ -17,7 +17,7 @@
 
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { GatewayConfig } from './config.ts'
-import { readBody } from './http-body.ts'
+import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { authenticateShareToken, currentShareToken } from './share-token.ts'
 import type { Supervisor, TenantBackend } from './supervisor.ts'
 import { loadUsers } from './users.ts'
@@ -160,8 +160,8 @@ export async function handleReportShare(
     return
   }
   const raw = await readBody(req, MAX_BODY_BYTES)
-  if (raw === undefined) {
-    sendJson(res, 413, { error: 'payload too large' })
+  if (raw === undefined || raw === BODY_TOO_LARGE) {
+    sendPayloadTooLarge(res)
     return
   }
   const share = parseShare(raw)

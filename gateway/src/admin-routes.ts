@@ -34,7 +34,7 @@ import {
   loadConsoleSettings, REASONING_EFFORTS, removeLuopanRecipientEverywhere, setLuopanRecipients, setReasoningEffort,
   setTenantTemplate,
 } from './console-settings.ts'
-import { cacheBody, readBody } from './http-body.ts'
+import { BODY_TOO_LARGE, cacheBody, PayloadTooLargeError, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { getLuopanBackfill, previewLuopanBackfill, startLuopanBackfill } from './luopan-backfill.ts'
 import { ModelMutationBusyError, withModelMutationLock } from './model-mutation-lock.ts'
 import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
@@ -93,6 +93,7 @@ function sendNotFound(res: ServerResponse): void {
 /** Read and parse a JSON body, or undefined when it is absent or malformed. */
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
   const body = await readBody(req, MAX_BODY_BYTES)
+  if (body === BODY_TOO_LARGE) throw new PayloadTooLargeError()
   if (body === undefined || body.trim() === '') return undefined
   try {
     const parsed: unknown = JSON.parse(body)
@@ -711,6 +712,7 @@ export async function handleAdminRequest(
     // Finish receiving the body before owning the cross-process lock. The
     // dispatcher will read these same bytes after its locked revision check.
     const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
     if (body === undefined) { sendJson(res, 400, { error: 'invalid request body' }); return }
     cacheBody(req, body)
     await withModelMutationLock(context.config, async () => {
@@ -724,6 +726,11 @@ export async function handleAdminRequest(
 }
 
 function sendAdminError(res: ServerResponse, error: unknown): void {
+  if (error instanceof PayloadTooLargeError) {
+    if (!res.headersSent) sendPayloadTooLarge(res)
+    else res.end()
+    return
+  }
   if (error instanceof AdminAuthorizationError && error.refusal === 'not-admin') {
     sendNotFound(res)
     return

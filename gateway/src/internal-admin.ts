@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { handleAdminRequest } from './admin-routes.ts'
 import { withConsoleAdmin } from './admin-principal.ts'
 import { adminRevision, registerRevisionResponse } from './admin-revision.ts'
-import { cacheBody, readBody } from './http-body.ts'
+import { BODY_TOO_LARGE, cacheBody, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { ModelMutationBusyError, withModelMutationLock } from './model-mutation-lock.ts'
 import type { GatewayConfig } from './config.ts'
 import type { Supervisor } from './supervisor.ts'
@@ -77,6 +77,7 @@ export class InternalAdmin {
       this.reply(res, 401, 'invalid service authentication'); return
     }
     const body = await readBody(req, 256 * 1024)
+    if (body === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
     if (body === undefined) { this.reply(res, 400, 'invalid request body'); return }
     const digest = createHash('sha256').update(body).digest('hex')
     const signed = [req.method ?? 'GET', path, actor, timestamp, nonce, digest, header('if-match')].join('\n')

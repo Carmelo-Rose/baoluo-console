@@ -4,7 +4,7 @@
  * asserted as literals.
  */
 
-import { createServer, IncomingMessage, type Server, ServerResponse } from 'node:http'
+import { createServer, IncomingMessage, request as httpRequest, type Server, ServerResponse } from 'node:http'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { Socket, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -136,6 +136,30 @@ function shareBody(recipients: string[], extra: Record<string, unknown> = {}): s
       title: 'title-should-not-be-logged',
       payload: { secret: 'payload-should-not-be-logged' },
     },
+  })
+}
+
+function postReport(port: number, token: string, body: string): Promise<{ status: number, headers: IncomingMessage['headers'], body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path: REPORT_SHARES_PATH,
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body),
+      },
+    }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+      res.on('end', () => {
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') })
+      })
+    })
+    req.on('error', reject)
+    req.end(body)
   })
 }
 
@@ -589,6 +613,37 @@ describe('POST /__gw/internal/report-shares', () => {
     } finally {
       await stop(gateway)
     }
+  })
+
+  it('returns 413 and the JSON body on a real socket when the body exceeds 2MiB', async () => {
+    const config = deployment(PEOPLE)
+    const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
+    const { backend } = await fakeBackend()
+    const { supervisor } = pool(config, backend)
+    const server = createServer((req, res) => {
+      handleReportShare(req, res, { config, supervisor }).catch(() => {
+        if (!res.headersSent) res.destroy()
+      })
+    })
+    servers.push(server)
+    await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    const send = (body: string) => postReport(port, token, body)
+
+    const ok = await send(shareBody(['nils']))
+    expect(ok.status).toBe(200)
+    expect(JSON.parse(ok.body)).toEqual({ results: [{ name: 'nils', ok: true, error: '' }] })
+
+    const oversized = JSON.stringify({
+      recipients: ['nils'],
+      report: { id: 'r', title: 't', payload: 'x'.repeat(MAX_OVER) },
+    })
+    expect(Buffer.byteLength(oversized) > MAX_OVER).toBe(true)
+    const tooBig = await send(oversized)
+    expect(tooBig.status).toBe(413)
+    expect(tooBig.headers.connection).toBe('close')
+    expect(JSON.parse(tooBig.body)).toEqual({ error: 'payload too large' })
   })
 })
 

@@ -28,7 +28,7 @@ import { readFileSync } from 'node:fs'
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { GatewayConfig, LuopanLaneConfig, LuopanRecipientConfig } from './config.ts'
 import { effectiveLuopan } from './console-settings.ts'
-import { readBody } from './http-body.ts'
+import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
 import type { Supervisor, TenantBackend } from './supervisor.ts'
 import { loadUsers } from './users.ts'
 
@@ -198,6 +198,7 @@ export async function handleLuopanDelivery(
     return
   }
   const raw = await readBody(req, MAX_BODY_BYTES)
+  if (raw === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
   const delivery = raw === undefined ? undefined : parseDelivery(raw)
   if (delivery === undefined) {
     sendJson(res, 400, { error: 'expected { version: 1, lane, batchId }' })

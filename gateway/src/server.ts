@@ -27,7 +27,7 @@ import { effectiveRole } from './admin-authorization.ts'
 import { handleAdminRequest, isAdminPath, shouldOfferConsole } from './admin-routes.ts'
 import type { GatewayConfig } from './config.ts'
 import { effectiveLuopan } from './console-settings.ts'
-import { readBody } from './http-body.ts'
+import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { InternalAdmin } from './internal-admin.ts'
 import { consumeLoginLink, LOGIN_LINK_PATH, peekLoginLink } from './login-links.ts'
 import { renderAccountPage, renderLinkConfirmPage, renderLoginPage, renderStatusPage, renderWaitingPage } from './login-page.ts'
@@ -299,6 +299,7 @@ export class Gateway {
 
   private async login(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
     if (body === undefined) {
       sendHtml(res, 400, renderLoginPage('请求无效，请重试。'))
       return
@@ -355,6 +356,7 @@ export class Gateway {
       return
     }
     const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
     const link = consumeLoginLink(this.config, body === undefined ? undefined : new URLSearchParams(body).get('t'))
     const account = link === undefined ? undefined : loadUsers(this.config.usersFile).get(link.user)
     // A link issued for an older account incarnation signs nobody in.
@@ -432,6 +434,7 @@ export class Gateway {
       return
     }
     const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
     if (body === undefined) {
       sendJson(res, 400, { error: 'invalid', message: '请求无效，请重试。' })
       return
