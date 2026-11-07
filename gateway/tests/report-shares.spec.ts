@@ -9,10 +9,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { Socket, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { GatewayConfig } from '../src/config.ts'
-import { handleReportShare, REPORT_SHARES_PATH } from '../src/report-shares.ts'
+import { handleReportShare, REPORT_SHARES_PATH, resetShareBudgetsForTests, SHARE_MAX_ATTACHMENT_BYTES, SHARE_MAX_ATTACHMENTS, SHARE_MAX_BODY_BYTES, SHARE_MAX_CHUNK_BYTES, SHARE_PROTOCOL, SHARE_REASONS } from '../src/report-shares.ts'
+import { beginDeleting, resetTenantLifecycleForTests } from '../src/tenant-lifecycle.ts'
 import { Gateway } from '../src/server.ts'
 import { GATEWAY_COOKIE, mintSession } from '../src/session-cookie.ts'
 import { authenticateShareToken, issueShareToken, revokeShareToken } from '../src/share-token.ts'
@@ -27,6 +28,8 @@ const roots: string[] = []
 const servers: Server[] = []
 
 afterEach(async () => {
+  resetTenantLifecycleForTests()
+  resetShareBudgetsForTests()
   for (const server of servers.splice(0)) {
     await new Promise<void>(resolve => { server.close(() => { resolve() }) })
   }
@@ -333,8 +336,8 @@ describe('POST /__gw/internal/report-shares', () => {
     expect(res.status).toBe(200)
     const reply = JSON.parse(res.body) as { results: Array<Record<string, unknown>> }
     expect(Object.keys(reply)).toEqual(['results'])
-    expect(reply.results).toEqual([{ name: 'nils', ok: true, error: '' }])
-    expect(Object.keys(reply.results[0] ?? {}).sort()).toEqual(['error', 'name', 'ok'])
+    expect(reply.results).toEqual([{ name: 'nils', ok: true }])
+    expect(Object.keys(reply.results[0] ?? {}).sort()).toEqual(['name', 'ok'])
     expect(seen).toEqual(['nils'])
     expect(captured.path).toBe('/__share/internal/deliveries')
     expect(captured.cookie).toBe('dsh-auth-nils=recipient-session')
@@ -377,8 +380,8 @@ describe('POST /__gw/internal/report-shares', () => {
     expect(res.status).toBe(200)
     expect(JSON.parse(res.body)).toEqual({
       results: [
-        { name: 'ghost', ok: false, error: 'unknown user' },
-        { name: 'nils', ok: true, error: '' },
+        { name: 'ghost', ok: false, reason: 'unknown_user' },
+        { name: 'nils', ok: true },
       ],
     })
     expect(seen).toEqual(['nils'])
@@ -396,8 +399,8 @@ describe('POST /__gw/internal/report-shares', () => {
     }), res, { config, supervisor })
     expect(JSON.parse(res.body)).toEqual({
       results: [
-        { name: 'mina', ok: false, error: 'cannot share with yourself' },
-        { name: 'nils', ok: true, error: '' },
+        { name: 'mina', ok: false, reason: 'self' },
+        { name: 'nils', ok: true },
       ],
     })
     expect(seen).toEqual(['nils'])
@@ -418,7 +421,7 @@ describe('POST /__gw/internal/report-shares', () => {
     }), res, { config, supervisor })
     expect(res.status).toBe(200)
     expect(JSON.parse(res.body)).toEqual({
-      results: [{ name: 'idle', ok: false, error: 'backend unavailable' }],
+      results: [{ name: 'idle', ok: false, reason: 'recipient_unavailable' }],
     })
     expect(seen).toEqual(['idle'])
     expect(captured.path).toBeUndefined()
@@ -453,7 +456,7 @@ describe('POST /__gw/internal/report-shares', () => {
       authorization: `Bearer ${token}`,
     }), res, { config, supervisor })
     expect(JSON.parse(res.body)).toEqual({
-      results: [{ name: 'nils', ok: false, error: 'backend unavailable' }],
+      results: [{ name: 'nils', ok: false, reason: 'recipient_unavailable' }],
     })
     expect(seen).toEqual(['nils'])
     expect(captured.path).toBeUndefined()
@@ -490,8 +493,8 @@ describe('POST /__gw/internal/report-shares', () => {
     }), res, { config, supervisor })
     expect(JSON.parse(res.body)).toEqual({
       results: [
-        { name: 'nils', ok: true, error: '' },
-        { name: 'otto', ok: false, error: 'unknown user' },
+        { name: 'nils', ok: true },
+        { name: 'otto', ok: false, reason: 'unknown_user' },
       ],
     })
     expect(seen).toEqual(['nils'])
@@ -564,7 +567,7 @@ describe('POST /__gw/internal/report-shares', () => {
     }), fresh, { config, supervisor })
     expect(fresh.status).toBe(200)
     expect(JSON.parse(fresh.body)).toEqual({
-      results: [{ name: 'otto', ok: false, error: 'cannot share with yourself' }],
+      results: [{ name: 'otto', ok: false, reason: 'self' }],
     })
     expect(previous === minted).toBe(false)
   })
@@ -633,7 +636,7 @@ describe('POST /__gw/internal/report-shares', () => {
 
     const ok = await send(shareBody(['nils']))
     expect(ok.status).toBe(200)
-    expect(JSON.parse(ok.body)).toEqual({ results: [{ name: 'nils', ok: true, error: '' }] })
+    expect(JSON.parse(ok.body)).toEqual({ results: [{ name: 'nils', ok: true }] })
 
     const oversized = JSON.stringify({
       recipients: ['nils'],
@@ -649,3 +652,362 @@ describe('POST /__gw/internal/report-shares', () => {
 
 /** Body cap. The JSON wrapper puts a payload of this size over the limit. */
 const MAX_OVER = 2 * 1024 * 1024
+
+const SHARE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+
+function chunkRequest(extra: Record<string, unknown> = {}, data = Buffer.from('png-bytes')): string {
+  return JSON.stringify({
+    kind: 'attachment-chunk',
+    protocol: SHARE_PROTOCOL,
+    shareId: SHARE,
+    recipients: ['nils'],
+    reportId: 'report-1',
+    attachmentId: 'pic-1',
+    index: 0,
+    total: 1,
+    dataB64: data.toString('base64'),
+    ...extra,
+  })
+}
+
+function reportRequest(manifest: unknown[] = [], payload: unknown = { products: [] }): string {
+  return JSON.stringify({
+    kind: 'report',
+    protocol: SHARE_PROTOCOL,
+    shareId: SHARE,
+    recipients: ['nils'],
+    report: { id: 'report-1', title: 't', payload },
+    manifest,
+  })
+}
+
+describe('protocol v2 report shares', () => {
+  it('keeps the cross-repo limits and reason whitelist', () => {
+    // deepseek-harness gateway-share must use these same numbers and names.
+    expect(SHARE_PROTOCOL).toBe(2)
+    expect(SHARE_MAX_BODY_BYTES).toBe(2 * 1024 * 1024)
+    expect(SHARE_MAX_CHUNK_BYTES).toBe(1 * 1024 * 1024)
+    expect(SHARE_MAX_ATTACHMENTS).toBe(20)
+    expect(SHARE_MAX_ATTACHMENT_BYTES).toBe(20 * 1024 * 1024)
+    expect([...SHARE_REASONS]).toEqual([
+      'unknown_user', 'self', 'recipient_unavailable', 'rejected', 'too_large', 'incomplete', 'internal',
+    ])
+  })
+
+  it('forwards a chunk only to the listed recipient and only as bytes', async () => {
+    const config = deployment(`users:
+  - name: mina
+    displayName: "Mina"
+  - name: nils
+    displayName: "Nils"
+  - name: ada
+`)
+    const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
+    const bodies: string[] = []
+    const server = createServer((req, res) => {
+      let body = ''
+      req.on('data', (chunk: Buffer) => { body += chunk.toString('utf8') })
+      req.once('end', () => {
+        bodies.push(body)
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+        res.end('{}')
+      })
+    })
+    servers.push(server)
+    await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const backend: TenantBackend = {
+      user: 'nils',
+      home: '',
+      port: (server.address() as AddressInfo).port,
+      cookies: new Map([['dsh-auth-nils', 'recipient-session']]),
+      activeSockets: 0,
+      lastActivity: 0,
+      ready: true,
+    }
+    const { supervisor, seen } = pool(config, backend)
+    const res = new Recorder()
+    await handleReportShare(incoming('POST', chunkRequest({ recipients: ['nils', 'nils'] }), {
+      authorization: `Bearer ${token}`,
+    }), res, { config, supervisor })
+    expect(res.status).toBe(200)
+    expect(JSON.parse(res.body)).toEqual({ results: [{ name: 'nils', ok: true }] })
+    expect(seen).toEqual(['nils'])
+    const delivered = JSON.parse(bodies[0] ?? '{}') as Record<string, unknown>
+    expect(Object.keys(delivered).sort()).toEqual(['attachmentId', 'dataB64', 'from', 'index', 'kind', 'protocol', 'reportId', 'shareId', 'total'])
+    expect(delivered).toMatchObject({
+      kind: 'attachment-chunk',
+      protocol: 2,
+      from: { name: 'mina', displayName: 'Mina' },
+      shareId: SHARE,
+      reportId: 'report-1',
+      attachmentId: 'pic-1',
+      index: 0,
+      total: 1,
+      dataB64: Buffer.from('png-bytes').toString('base64'),
+    })
+    expect(JSON.stringify(delivered)).not.toContain('ada')
+    expect(bodies).toHaveLength(1)
+  })
+
+  it('forwards a v2 report and keeps a kind-less body on the old envelope', async () => {
+    const config = deployment(PEOPLE)
+    const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
+    const { backend, captured } = await fakeBackend()
+    const { supervisor } = pool(config, backend)
+    const manifest = [{
+      attachmentId: 'pic-1',
+      bytes: 9,
+      mediaType: 'image/png',
+      sha256: createHash('sha256').update('png-bytes').digest('hex'),
+    }]
+    const v2 = new Recorder()
+    await handleReportShare(incoming('POST', reportRequest(manifest), {
+      authorization: `Bearer ${token}`,
+    }), v2, { config, supervisor })
+    expect(JSON.parse(v2.body)).toEqual({ results: [{ name: 'nils', ok: true }] })
+    expect(JSON.parse(captured.body)).toEqual({
+      kind: 'report',
+      protocol: 2,
+      from: { name: 'mina', displayName: 'Mina' },
+      shareId: SHARE,
+      report: { id: 'report-1', title: 't', payload: { products: [] } },
+      manifest,
+    })
+    captured.body = ''
+    const legacy = new Recorder()
+    await handleReportShare(incoming('POST', shareBody(['nils']), {
+      authorization: `Bearer ${token}`,
+    }), legacy, { config, supervisor })
+    expect(Object.keys(JSON.parse(captured.body) as object).sort()).toEqual(['from', 'report'])
+  })
+
+  it('rejects paths, unknown fields, and malformed chunks', async () => {
+    const config = deployment(PEOPLE)
+    const token = issueShareToken('mina', undefined)
+    const { backend, captured } = await fakeBackend()
+    const { supervisor, seen } = pool(config, backend)
+    const bad = [
+      chunkRequest({ path: '/etc/passwd' }),
+      chunkRequest({ attachmentId: '../pic' }),
+      chunkRequest({ attachmentId: 'a/b' }),
+      chunkRequest({ reportId: '..\\secret' }),
+      chunkRequest({ protocol: 1 }),
+      chunkRequest({ index: 1, total: 1 }),
+      chunkRequest({ index: -1 }),
+      chunkRequest({ index: 0.5, total: 1 }),
+      chunkRequest({ dataB64: '/tmp/secret' }),
+      chunkRequest({ dataB64: '****' }),
+      reportRequest([{ attachmentId: 'pic-1', bytes: 1, mediaType: 'image/png', sha256: 'nope' }]),
+      reportRequest([{ attachmentId: '../x', bytes: 1, mediaType: 'image/png', sha256: 'ab'.repeat(32), path: '/tmp/x' }]),
+      JSON.stringify({ kind: 'report', protocol: 2, shareId: SHARE, recipients: ['nils'], report: { id: 'report-1', title: 't', payload: {} }, manifest: [], note: 'x' }),
+    ]
+    for (const body of bad) {
+      const res = new Recorder()
+      await handleReportShare(incoming('POST', body, { authorization: `Bearer ${token}` }), res, { config, supervisor })
+      expect(res.status).toBe(400)
+      expect(res.body).not.toContain('/etc/passwd')
+      expect(res.body).not.toContain('/tmp')
+    }
+    expect(seen).toEqual([])
+    expect(captured.path).toBeUndefined()
+  })
+
+  it('answers with whitelist reasons and drops a raw upstream error', async () => {
+    const config = deployment(PEOPLE)
+    const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
+    const lines: string[] = []
+    const original = console.log
+    const originalError = console.error
+    console.log = (...args: unknown[]) => { lines.push(args.map(part => String(part)).join(' ')) }
+    console.error = (...args: unknown[]) => { lines.push(args.map(part => String(part)).join(' ')) }
+    const cases: Array<{ status: number, body: string, reason: string }> = [
+      { status: 500, body: '{"error":"Secret=super","env":"DSH_GATEWAY_SHARE_TOKEN"}', reason: 'rejected' },
+      { status: 409, body: '{"ok":false,"reason":"incomplete","error":"Secret"}', reason: 'incomplete' },
+      { status: 413, body: '{"reason":"too_large","error":"Secret"}', reason: 'too_large' },
+      { status: 200, body: '{"ok":false,"error":"Secret"}', reason: 'internal' },
+      { status: 500, body: '{"reason":"disk full Secret"}', reason: 'rejected' },
+    ]
+    try {
+      for (const item of cases) {
+        const server = createServer((_req, res) => {
+          res.writeHead(item.status, { 'content-type': 'application/json; charset=utf-8' })
+          res.end(item.body)
+        })
+        servers.push(server)
+        await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+        const backend: TenantBackend = {
+          user: 'nils', home: '', port: (server.address() as AddressInfo).port,
+          cookies: new Map(), activeSockets: 0, lastActivity: 0, ready: true,
+        }
+        const res = new Recorder()
+        await handleReportShare(incoming('POST', chunkRequest(), { authorization: `Bearer ${token}` }), res, {
+          config, supervisor: pool(config, backend).supervisor,
+        })
+        expect(JSON.parse(res.body)).toEqual({ results: [{ name: 'nils', ok: false, reason: item.reason }] })
+        expect(res.body).not.toContain('Secret')
+        expect(res.body).not.toContain('DSH_')
+      }
+    } finally {
+      console.log = original
+      console.error = originalError
+    }
+    expect(lines.join('\n')).not.toContain('Secret')
+    const thrown = new Recorder()
+    const failing = new class extends Supervisor {
+      override async ensureReady(): Promise<TenantBackend> {
+        throw new Error('Secret while starting')
+      }
+    }(config)
+    await handleReportShare(incoming('POST', reportRequest(), { authorization: `Bearer ${token}` }), thrown, { config, supervisor: failing })
+    expect(JSON.parse(thrown.body)).toEqual({ results: [{ name: 'nils', ok: false, reason: 'recipient_unavailable' }] })
+    expect(thrown.body).not.toContain('Secret')
+  })
+
+  it('rejects an oversized chunk, too many attachments, and too many bytes', async () => {
+    const config = deployment(PEOPLE)
+    const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
+    const { backend, captured } = await fakeBackend()
+    const { supervisor, seen } = pool(config, backend)
+    const send = async (body: string): Promise<number> => {
+      const res = new Recorder()
+      await handleReportShare(incoming('POST', body, { authorization: `Bearer ${token}` }), res, { config, supervisor })
+      return res.status
+    }
+    expect(await send(chunkRequest({}, Buffer.alloc(SHARE_MAX_CHUNK_BYTES)))).toBe(200)
+    expect(await send(chunkRequest({ index: 1, total: 2 }, Buffer.alloc(SHARE_MAX_CHUNK_BYTES + 1)))).toBe(413)
+    for (let index = 0; index < SHARE_MAX_ATTACHMENTS; index += 1) {
+      expect(await send(chunkRequest({
+        shareId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
+        attachmentId: `pic-${String(index)}`,
+        dataB64: Buffer.from('a').toString('base64'),
+      }))).toBe(200)
+    }
+    expect(await send(chunkRequest({
+      shareId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
+      attachmentId: 'pic-extra',
+    }))).toBe(413)
+    const heavy = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc3'
+    const chunk = Buffer.alloc(SHARE_MAX_CHUNK_BYTES)
+    for (let index = 0; index < 20; index += 1) {
+      expect(await send(chunkRequest({ shareId: heavy, index, total: 40, dataB64: chunk.toString('base64') }))).toBe(200)
+    }
+    expect(await send(chunkRequest({ shareId: heavy, index: 20, total: 40, dataB64: Buffer.from('a').toString('base64') }))).toBe(413)
+    expect(await send(reportRequest([{
+      attachmentId: 'pic-1', bytes: SHARE_MAX_ATTACHMENT_BYTES + 1, mediaType: 'image/png', sha256: 'ab'.repeat(32),
+    }]))).toBe(413)
+    expect(await send(chunkRequest({ shareId: heavy, index: 0, total: 40, dataB64: chunk.toString('base64') }))).toBe(200)
+    expect(await send(chunkRequest({ shareId: heavy, index: 0, total: 40, dataB64: Buffer.from('zz').toString('base64') }))).toBe(400)
+    expect(captured.path).toBe('/__share/internal/deliveries')
+    expect(seen.length).toBeGreaterThan(0)
+  }, 20_000)
+
+  it('rejects a body whose forwarded envelope would exceed 2MiB, including multibyte characters', async () => {
+    const config = deployment(`users:
+  - name: mina
+    displayName: "${'名'.repeat(400)}"
+  - name: nils
+`)
+    const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
+    const { backend } = await fakeBackend()
+    const { supervisor, seen } = pool(config, backend)
+    const sized = (payload: string): string => reportRequest([], payload)
+    const room = SHARE_MAX_BODY_BYTES - Buffer.byteLength(sized(''))
+    const exact = sized('x'.repeat(room))
+    expect(Buffer.byteLength(exact)).toBe(SHARE_MAX_BODY_BYTES)
+    const res = new Recorder()
+    await handleReportShare(incoming('POST', exact, { authorization: `Bearer ${token}` }), res, { config, supervisor })
+    expect(res.status).toBe(413)
+    expect(seen).toEqual([])
+    const over = sized(`${'测'.repeat(700_000)}`)
+    expect('测'.repeat(700_000).length < SHARE_MAX_BODY_BYTES).toBe(true)
+    expect(Buffer.byteLength(over) > SHARE_MAX_BODY_BYTES).toBe(true)
+    const wide = new Recorder()
+    await handleReportShare(incoming('POST', over, { authorization: `Bearer ${token}` }), wide, { config, supervisor })
+    expect(wide.status).toBe(413)
+    const emoji = '😀'.repeat(600_000)
+    expect(emoji.length < SHARE_MAX_BODY_BYTES).toBe(true)
+    expect(Buffer.byteLength(sized(emoji)) > SHARE_MAX_BODY_BYTES).toBe(true)
+    const faces = new Recorder()
+    await handleReportShare(incoming('POST', sized(emoji), { authorization: `Bearer ${token}` }), faces, { config, supervisor })
+    expect(faces.status).toBe(413)
+  })
+
+  it('answers 413 with Connection: close for a chunk and for a body without Content-Length', async () => {
+    const config = deployment(PEOPLE)
+    const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
+    const { backend, captured } = await fakeBackend()
+    const { supervisor } = pool(config, backend)
+    const server = createServer((req, res) => {
+      handleReportShare(req, res, { config, supervisor }).catch(() => { if (!res.headersSent) res.destroy() })
+    })
+    servers.push(server)
+    await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    // No Content-Length: Node sends chunked transfer, and the cap is on those bytes.
+    const raw = (body: string): Promise<{ status: number, raw: string, connection: string | undefined }> => new Promise((resolve, reject) => {
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port,
+        path: REPORT_SHARES_PATH,
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, connection: 'close' },
+      }, (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            raw: Buffer.concat(chunks).toString('utf8'),
+            connection: res.headers.connection,
+          })
+        })
+      })
+      req.on('error', reject)
+      req.end(body)
+    })
+    const small = await raw(shareBody(['nils']))
+    expect(small.status).toBe(200)
+    const withText = JSON.stringify({
+      recipients: ['nils'],
+      report: { id: 'report-id-9f3a', title: '标题', payload: { note: '测试😀' } },
+    })
+    const text = await raw(withText)
+    expect(text.status).toBe(200)
+    expect(captured.body).toContain('测试😀')
+    const tooBig = await raw(chunkRequest({}, Buffer.alloc(SHARE_MAX_CHUNK_BYTES + 1)))
+    expect(tooBig.status).toBe(413)
+    expect(tooBig.connection).toBe('close')
+    expect(JSON.parse(tooBig.raw)).toEqual({ error: 'payload too large' })
+    const over = await raw(JSON.stringify({
+      recipients: ['nils'],
+      report: { id: 'r', title: 't', payload: '测'.repeat(800_000) },
+    }))
+    expect(over.status).toBe(413)
+    expect(over.connection).toBe('close')
+  })
+
+  it('does not start a recipient or a sender once deletion has begun', async () => {
+    const config = deployment(PEOPLE)
+    const token = issueShareToken('mina', undefined)
+    issueShareToken('nils', undefined)
+    const { backend, captured } = await fakeBackend()
+    const { supervisor, seen } = pool(config, backend)
+    beginDeleting('nils')
+    const recipient = new Recorder()
+    await handleReportShare(incoming('POST', chunkRequest(), { authorization: `Bearer ${token}` }), recipient, { config, supervisor })
+    expect(JSON.parse(recipient.body)).toEqual({ results: [{ name: 'nils', ok: false, reason: 'recipient_unavailable' }] })
+    resetTenantLifecycleForTests()
+    beginDeleting('mina')
+    const sender = new Recorder()
+    await handleReportShare(incoming('POST', reportRequest(), { authorization: `Bearer ${token}` }), sender, { config, supervisor })
+    expect(JSON.parse(sender.body)).toEqual({ results: [{ name: 'nils', ok: false, reason: 'internal' }] })
+    expect(seen).toEqual([])
+    expect(captured.path).toBeUndefined()
+  })
+})

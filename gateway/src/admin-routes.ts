@@ -40,7 +40,8 @@ import { ModelMutationBusyError, withModelMutationLock } from './model-mutation-
 import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
 import { revokeShareToken } from './share-token.ts'
 import { resolveRolePatches, resolveTenantManagedRoots, type Supervisor } from './supervisor.ts'
-import { clearHomeDeleteFailed, deleteTenantHome, describeTemplate, markHomeDeleteFailed } from './tenant-template.ts'
+import { beginDeleting, endDeleting, whenIdle } from './tenant-lifecycle.ts'
+import { bindUnstampedHome, clearHomeDeleteFailed, deleteTenantHome, describeTemplate, homeDeleteBlocked, markHomeDeleteFailed } from './tenant-template.ts'
 import { ensureUser, isValidUsername, loadUsers, resetUserPasswordToDefault, upsertUser } from './users.ts'
 import { readProductTemplateNames, setProductShelfName, setProductTemplateName } from './product-template-names.ts'
 import { readProductTemplateUsage } from './product-template-usage.ts'
@@ -306,8 +307,9 @@ function addUser(context: AdminContext, row: unknown): void {
   if (displayName !== undefined && typeof displayName !== 'string') throw new Error('gateway admin: "displayName" must be a string')
   if (role !== undefined && typeof role !== 'string') throw new Error('gateway admin: "role" must be a string')
   if (loadUsers(config.usersFile).has(name)) throw new Error('已存在')
-  // provisionTenantHome keeps an existing directory, so a leftover home would be this row's.
-  if (existsSync(join(config.tenantRoot, name))) {
+  // A leftover directory, or a pending marker that could not be cleared, would
+  // become this row's home. provisionTenantHome keeps an existing directory.
+  if (homeDeleteBlocked(config.tenantRoot, name) || existsSync(join(config.tenantRoot, name))) {
     throw new Error('租户目录上次删除失败，不能重建同名账号')
   }
   // Validated before anything is written, so a bad role never leaves a half-added row.
@@ -608,41 +610,64 @@ function preflightUserDelete(config: GatewayConfig, actor: string, name: string)
  * Apply `DELETE /api/users/<name>`: remove the row from users.yaml, then tear
  * down everything that name owned.
  *
- * The pure preflight runs the authorization and lockout guard first. The
- * registry assignment is then removed under its lock while the user row is
- * deleted; a failed user write restores the registry before releasing the lock.
- * Once the row is gone the rest is best-effort cleanup of derived
- * state: the backend is stopped (so the directory delete below is not
- * fighting open file handles), the tenant directory is erased, outstanding
- * login links are revoked, and the name is dropped from any console-owned
- * luopan recipient list. A failure past that point is reported as a warning
- * rather than undone, because the row is already gone. A failed home delete
- * is remembered: creating the name again, and starting a backend for it, are
- * both refused until that directory is actually gone.
+ * The pending marker is written before the row or the directory is removed.
+ * If that write fails, the account is left as it was. Deletion then waits for
+ * in-flight report deliveries to leave the lifecycle gate and for the backend
+ * process to exit. The home is removed only after that exit. A timeout or a
+ * failed home delete keeps the marker, so a later start cannot claim the leftover.
  * @param context - config, backend pool, and the acting admin.
  * @param name - login name to delete.
  * @returns what was cleaned up, and any step that failed.
  */
-function deleteUser(context: AdminContext, name: string): DeleteResult {
+async function deleteUser(context: AdminContext, name: string): Promise<DeleteResult> {
   const { config, supervisor, user: actor } = context
   preflightUserDelete(config, actor, name)
-  withTenantModelAssignmentRemoved(config, name, () => applyUserDelete(config, actor, name))
+  const home = join(config.tenantRoot, name)
+  beginDeleting(name)
+  try {
+    // Best-effort generation stamp. The marker outside the home is the gate.
+    try { bindUnstampedHome(home, loadUsers(config.usersFile).get(name)?.sessionPrincipalId) } catch { /* marker write below is what refuses the delete */ }
+    markHomeDeleteFailed(config.tenantRoot, name)
+  } catch {
+    await whenIdle(name)
+    endDeleting(name)
+    throw new Error('删除标记写失败，账号未删除')
+  }
+  try {
+    withTenantModelAssignmentRemoved(config, name, () => applyUserDelete(config, actor, name))
+  } catch (error) {
+    // The row is still there. A marker left behind would lock the live account out.
+    try { clearHomeDeleteFailed(config.tenantRoot, name) } catch { /* the row was not removed */ }
+    await whenIdle(name)
+    endDeleting(name)
+    throw error
+  }
   // Bound to the deleted incarnation. A recreated row gets a token only on its next launch.
   revokeShareToken(name)
+  await whenIdle(name)
+  await supervisor.awaitPendingStart(name)
   const done: string[] = ['users.yaml 中的账号已删除']
   const warnings: string[] = []
-
-  if (supervisor.stopTenant(name, `deleted from the admin console by ${actor}`)) {
-    done.push('正在运行的后端已停止')
-  }
-
-  try {
-    deleteTenantHome(join(config.tenantRoot, name))
-    clearHomeDeleteFailed(config.tenantRoot, name)
-    done.push('租户目录已删除')
-  } catch (error) {
-    try { markHomeDeleteFailed(config.tenantRoot, name) } catch { /* the leftover directory still blocks a new row */ }
-    warnings.push(`租户目录删除失败：${error instanceof Error ? error.message : String(error)}`)
+  const stopped = supervisor.stopTenant(name, `deleted from the admin console by ${actor}`)
+  const exited = await supervisor.awaitTenantExit(name)
+  if (stopped && exited) done.push('正在运行的后端已停止')
+  if (!exited) {
+    warnings.push('后端未退出，租户目录未删除')
+  } else {
+    try {
+      deleteTenantHome(home)
+      if (existsSync(home)) throw new Error('租户目录仍在')
+      try {
+        clearHomeDeleteFailed(config.tenantRoot, name)
+      } catch {
+        warnings.push('删除标记清理失败')
+      }
+      if (!existsSync(home)) done.push('租户目录已删除')
+    } catch (error) {
+      warnings.push(`租户目录删除失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    // The process is gone. The marker, when it is still there, blocks the next start.
+    endDeleting(name)
   }
 
   revokeLoginLinks(config, name)
@@ -969,8 +994,8 @@ async function dispatchAdminRequest(
       return
     }
     if (userMatch?.[1] !== undefined && method === 'DELETE') {
-      const result = deleteUser(context, decodeURIComponent(userMatch[1]))
-      sendJson(res, 200, { ok: true, ...result })
+      const result = await deleteUser(context, decodeURIComponent(userMatch[1]))
+      sendJson(res, 200, { ok: result.warnings.length === 0, ...result })
       return
     }
 

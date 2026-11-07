@@ -18,6 +18,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { randomBytes } from 'node:crypto'
 import { basename, join, relative, sep } from 'node:path'
 import yaml from 'js-yaml'
+import { isSessionPrincipalId } from './users.ts'
 
 const CREDENTIALS_FILE = '.credentials.yaml'
 
@@ -135,6 +136,68 @@ function failedHomeDeleteMarker(tenantRoot: string, name: string): string {
 }
 
 /**
+ * Ownership stamp inside a home. One line, the account's `sessionPrincipalId`.
+ * It is not a new identity and it is never put on an HTTP response.
+ *
+ * A home with no stamp was created before stamps existed. When no pending-delete
+ * marker is present, the current users.yaml row for that login name claims it
+ * once, and the stamp is written before the backend is launched. A stamp that
+ * does not match the current row, an unreadable stamp, or a pending marker
+ * refuses the claim. Leftover bytes stay on disk; this does not read credentials.
+ */
+const HOME_OWNER_FILE = '.gateway-home-owner'
+
+function homeOwnerFile(home: string): string {
+  return join(home, HOME_OWNER_FILE)
+}
+
+type HomeOwner = 'missing' | 'invalid' | string
+
+function readHomeOwner(home: string): HomeOwner {
+  const file = homeOwnerFile(home)
+  if (!existsSync(file)) return 'missing'
+  try {
+    if (statSync(file).size > 80) return 'invalid'
+    const text = readFileSync(file, 'utf8').trim()
+    return isSessionPrincipalId(text) ? text : 'invalid'
+  } catch {
+    return 'invalid'
+  }
+}
+
+/** Write the generation that may launch this home. A mismatch is left untouched. */
+export function bindUnstampedHome(home: string, principal: string | undefined): void {
+  if (principal === undefined || !existsSync(home)) return
+  if (readHomeOwner(home) !== 'missing') return
+  const temporary = join(home, `.gateway-home-owner.${randomBytes(4).toString('hex')}.tmp`)
+  writeFileSync(temporary, `${principal}\n`, { mode: 0o600 })
+  renameSync(temporary, homeOwnerFile(home))
+}
+
+/**
+ * Refuse to launch when this login name's home is a leftover from another generation.
+ * A missing home is fine. A legacy home with no stamp is claimed for `principal`.
+ * @param tenantRoot - directory that holds every tenant home.
+ * @param name - login name.
+ * @param principal - current `sessionPrincipalId`, when the row has one.
+ */
+export function assertTenantHomeClaim(tenantRoot: string, name: string, principal: string | undefined): void {
+  if (homeDeleteBlocked(tenantRoot, name)) {
+    throw new Error(`gateway: refusing to start ${name}: the previous home could not be deleted`)
+  }
+  const home = join(tenantRoot, name)
+  if (!existsSync(home)) return
+  const owner = readHomeOwner(home)
+  if (owner === 'missing') {
+    if (principal !== undefined) bindUnstampedHome(home, principal)
+    return
+  }
+  if (owner !== principal) {
+    throw new Error(`gateway: refusing to start ${name}: home is not owned by the current account`)
+  }
+}
+
+/**
  * Remember that `name`'s home survived a delete. `provisionTenantHome` keeps an
  * existing directory, so a recreated row would otherwise be started on it.
  * @param tenantRoot - directory that holds every tenant home.
@@ -153,16 +216,21 @@ export function clearHomeDeleteFailed(tenantRoot: string, name: string): void {
 /**
  * Whether a backend must not be started for this login name.
  * A marker whose home is already gone is cleared and does not block.
+ * Clearing the marker is part of the proof: if that removal fails, the name stays blocked.
  * @param tenantRoot - directory that holds every tenant home.
  * @param name - login name.
- * @returns true while the previous home is still on disk.
+ * @returns true while the previous home is still on disk, or the marker cannot be cleared.
  */
 export function homeDeleteBlocked(tenantRoot: string, name: string): boolean {
   const marker = failedHomeDeleteMarker(tenantRoot, name)
   if (!existsSync(marker)) return false
   if (!existsSync(join(tenantRoot, name))) {
-    rmSync(marker, { force: true })
-    return false
+    try {
+      rmSync(marker, { force: true })
+    } catch {
+      return true
+    }
+    return existsSync(marker)
   }
   return true
 }

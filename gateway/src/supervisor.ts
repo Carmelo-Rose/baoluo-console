@@ -22,7 +22,8 @@ import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, typ
 import { modelProviderLaunch, syncModelCredentials } from './model-providers.ts'
 import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
 import { currentShareToken, issueShareToken, shareTokenFor, userPrincipal } from './share-token.ts'
-import { homeDeleteBlocked, provisionTenantHome } from './tenant-template.ts'
+import { isDeleting } from './tenant-lifecycle.ts'
+import { assertTenantHomeClaim, provisionTenantHome } from './tenant-template.ts'
 import { ensureTenantProfile } from './tenant-profile.ts'
 import { loadUsers } from './users.ts'
 import { assignNewTenantDefault, tenantDeploymentsFile } from './admin-model-deployments.ts'
@@ -335,6 +336,7 @@ function handshake(port: number, path: string): Promise<string[]> {
 export class Supervisor {
   private readonly backends = new Map<string, TenantBackend>()
   private readonly ports = new Map<string, number>()
+  private readonly exitGates = new Map<string, Promise<boolean>>()
   private readonly reaper: NodeJS.Timeout
   private stopped = false
 
@@ -368,6 +370,8 @@ export class Supervisor {
    */
   async ensureReady(user: string): Promise<TenantBackend> {
     if (this.stopped) throw new Error('gateway: shutting down')
+    // The ready path is a launch too: a leftover home must not be handed out.
+    this.assertAccountHome(user)
     const existing = this.backends.get(user)
     if (existing?.ready === true && existing.child !== undefined) {
       existing.lastActivity = Date.now()
@@ -379,6 +383,32 @@ export class Supervisor {
     const start = this.start(record).finally(() => { delete record.starting })
     record.starting = start
     return start
+  }
+
+  /** Wait for an in-flight start to settle so deletion can then signal the child. */
+  async awaitPendingStart(user: string): Promise<void> {
+    const pending = this.backends.get(user)?.starting
+    if (pending === undefined) return
+    await pending.catch(() => undefined)
+  }
+
+  /**
+   * Whether the child {@link stop} signaled has actually exited.
+   * No child, or a child with no pid, is already gone. A timeout is not an exit.
+   */
+  async awaitTenantExit(user: string): Promise<boolean> {
+    const gate = this.exitGates.get(user)
+    if (gate === undefined) return true
+    try {
+      return await gate
+    } finally {
+      if (this.exitGates.get(user) === gate) this.exitGates.delete(user)
+    }
+  }
+
+  /** How long deletion waits for the child to exit. Tests override this. */
+  protected backendExitWaitMs(): number {
+    return 10_000
   }
 
   /**
@@ -503,10 +533,9 @@ export class Supervisor {
   }
 
   private async start(record: TenantBackend): Promise<TenantBackend> {
-    // An existing home is never re-provisioned, so a failed delete must not start.
-    if (homeDeleteBlocked(this.config.tenantRoot, record.user)) {
-      throw new Error(`gateway: refusing to start ${record.user}: the previous home could not be deleted`)
-    }
+    // An existing home is never re-provisioned, so a failed delete or a foreign
+    // generation must not start. The ready path checks this too.
+    this.assertAccountHome(record.user)
     // Only a first launch may inherit the approved default. Merely adding a
     // user or publishing a model never creates a home or grants any feature.
     assignNewTenantDefault(this.config, record.user, record.home)
@@ -521,9 +550,14 @@ export class Supervisor {
     const { workspacesRoot, scratchRoot, retiredRoot } = resolveTenantManagedRoots(record.home)
     ensureTenantProfile(record.home)
     for (const root of [workspacesRoot, scratchRoot, retiredRoot]) mkdirSync(root, { recursive: true })
+    // The home directory exists now, so a legacy home can take the current generation.
+    this.assertAccountHome(record.user)
     if (this.config.tempRoot !== '') mkdirSync(join(this.config.tempRoot, record.user), { recursive: true })
     record.port = await this.allocatePort(record.user)
-    if (this.stopped) throw new Error('gateway: shutting down')
+    if (this.stopped || isDeleting(record.user)) {
+      throw new Error(this.stopped ? 'gateway: shutting down' : `gateway: refusing to start ${record.user}: account deletion in progress`)
+    }
+    this.assertAccountHome(record.user)
     const { config } = this
     const log = createWriteStream(join(record.home, 'gateway-backend.log'), { flags: 'a' })
     // stop() ends this log before the child's last output and exit line arrive, and those
@@ -678,6 +712,27 @@ export class Supervisor {
     }
   }
 
+  /**
+   * Refuse a launch whose home is pending deletion or belongs to another generation.
+   * A running child that fails the check is signaled; deletion waits for the exit.
+   */
+  private assertAccountHome(user: string): void {
+    if (isDeleting(user)) throw new Error(`gateway: refusing to start ${user}: account deletion in progress`)
+    let principal: string | undefined
+    try {
+      principal = loadUsers(this.config.usersFile).get(user)?.sessionPrincipalId
+    } catch {
+      throw new Error(`gateway: refusing to start ${user}: account table is unreadable`)
+    }
+    try {
+      assertTenantHomeClaim(this.config.tenantRoot, user, principal)
+    } catch (error) {
+      const existing = this.backends.get(user)
+      if (existing?.child !== undefined) this.stop(existing, 'home is not owned by the current account')
+      throw error
+    }
+  }
+
   private stop(backend: TenantBackend, reason: string): void {
     const child = backend.child
     delete backend.child
@@ -689,10 +744,42 @@ export class Supervisor {
     backend.log?.write(`=== stopped by gateway: ${reason} ===\n`)
     backend.log?.end()
     delete backend.log
-    if (child.pid === undefined) return
+    if (child.pid === undefined) {
+      this.noteExit(backend.user, true)
+      return
+    }
+    this.armExit(backend.user, child)
     // Windows has no process group, and the harness spawns its own children,
-    // so the whole tree has to go.
-    if (process.platform === 'win32') killTree(child.pid)
-    else child.kill('SIGTERM')
+    // so the whole tree has to go. SIGTERM is not an exit; armExit waits for one.
+    try {
+      if (process.platform === 'win32') killTree(child.pid)
+      else child.kill('SIGTERM')
+    } catch {
+      // The exit watcher still settles, on the event or on the timeout.
+    }
+  }
+
+  /** Remember an exit that has already happened. A later real exit must not be overwritten. */
+  private noteExit(user: string, exited: boolean): void {
+    if (this.exitGates.has(user)) return
+    this.exitGates.set(user, Promise.resolve(exited))
+  }
+
+  /** Resolve when `child` emits exit, or false when that does not happen in time. */
+  private armExit(user: string, child: ChildProcess): void {
+    if (this.exitGates.has(user)) return
+    const timeoutMs = this.backendExitWaitMs()
+    this.exitGates.set(user, new Promise(resolve => {
+      let settled = false
+      const finish = (exited: boolean): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(exited)
+      }
+      const timer = setTimeout(() => { finish(false) }, timeoutMs)
+      timer.unref()
+      child.once('exit', () => { finish(true) })
+    }))
   }
 }
