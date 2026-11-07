@@ -13,7 +13,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createReadStream, statSync, watchFile, unwatchFile } from 'node:fs'
+import { createReadStream, existsSync, statSync, watchFile, unwatchFile } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
   AdminAuthorizationError, applyUserDelete, applyUserRoleChange, assertAdmin, assertSameOrigin, effectiveRole, isAdmin, prepareUserDelete,
@@ -40,7 +40,7 @@ import { ModelMutationBusyError, withModelMutationLock } from './model-mutation-
 import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
 import { revokeShareToken } from './share-token.ts'
 import { resolveRolePatches, resolveTenantManagedRoots, type Supervisor } from './supervisor.ts'
-import { deleteTenantHome, describeTemplate } from './tenant-template.ts'
+import { clearHomeDeleteFailed, deleteTenantHome, describeTemplate, markHomeDeleteFailed } from './tenant-template.ts'
 import { ensureUser, isValidUsername, loadUsers, resetUserPasswordToDefault, upsertUser } from './users.ts'
 import { readProductTemplateNames, setProductShelfName, setProductTemplateName } from './product-template-names.ts'
 import { readProductTemplateUsage } from './product-template-usage.ts'
@@ -305,6 +305,10 @@ function addUser(context: AdminContext, row: unknown): void {
   if (displayName !== undefined && typeof displayName !== 'string') throw new Error('gateway admin: "displayName" must be a string')
   if (role !== undefined && typeof role !== 'string') throw new Error('gateway admin: "role" must be a string')
   if (loadUsers(config.usersFile).has(name)) throw new Error('已存在')
+  // provisionTenantHome keeps an existing directory, so a leftover home would be this row's.
+  if (existsSync(join(config.tenantRoot, name))) {
+    throw new Error('租户目录上次删除失败，不能重建同名账号')
+  }
   // Validated before anything is written, so a bad role never leaves a half-added row.
   const bases = consoleRoleBases(loadConsoleState(config))
   if (role !== undefined && role !== '' && Object.keys(config.rolePatches).length > 0
@@ -611,8 +615,9 @@ function preflightUserDelete(config: GatewayConfig, actor: string, name: string)
  * fighting open file handles), the tenant directory is erased, outstanding
  * login links are revoked, and the name is dropped from any console-owned
  * luopan recipient list. A failure past that point is reported as a warning
- * rather than undone, because the row is already gone and nobody could sign
- * in as that name again regardless.
+ * rather than undone, because the row is already gone. A failed home delete
+ * is remembered: creating the name again, and starting a backend for it, are
+ * both refused until that directory is actually gone.
  * @param context - config, backend pool, and the acting admin.
  * @param name - login name to delete.
  * @returns what was cleaned up, and any step that failed.
@@ -632,8 +637,10 @@ function deleteUser(context: AdminContext, name: string): DeleteResult {
 
   try {
     deleteTenantHome(join(config.tenantRoot, name))
+    clearHomeDeleteFailed(config.tenantRoot, name)
     done.push('租户目录已删除')
   } catch (error) {
+    try { markHomeDeleteFailed(config.tenantRoot, name) } catch { /* the leftover directory still blocks a new row */ }
     warnings.push(`租户目录删除失败：${error instanceof Error ? error.message : String(error)}`)
   }
 

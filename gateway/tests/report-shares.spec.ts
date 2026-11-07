@@ -187,6 +187,24 @@ describe('GET /__gw/directory', () => {
           { name: 'cara', displayName: '' },
         ],
       })
+
+      writeFileSync(config.usersFile, `users:
+  - name: cara
+  - name: ada
+    displayName: "王小明"
+    sessionPrincipalId: ${ADA}
+`)
+      const afterDelete = await fetch(url, {
+        redirect: 'manual',
+        headers: { cookie: `${GATEWAY_COOKIE}=${cookie.value}` },
+      })
+      expect(afterDelete.status).toBe(200)
+      expect(await afterDelete.json()).toEqual({
+        users: [
+          { name: 'ada', displayName: '王小明' },
+          { name: 'cara', displayName: '' },
+        ],
+      })
       expect(gateway['supervisor'].running).toEqual([])
     } finally {
       await stop(gateway)
@@ -380,6 +398,79 @@ describe('POST /__gw/internal/report-shares', () => {
     })
     expect(seen).toEqual(['idle'])
     expect(captured.path).toBeUndefined()
+  })
+
+  it('does not deliver into an account whose incarnation changed while starting', async () => {
+    const config = deployment(`users:
+  - name: mina
+    sessionPrincipalId: ${ADA}
+  - name: nils
+    sessionPrincipalId: ${OTTO_A}
+`)
+    const token = issueShareToken('mina', ADA)
+    issueShareToken('nils', OTTO_A)
+    const { backend, captured } = await fakeBackend()
+    const seen: string[] = []
+    const supervisor = new class extends Supervisor {
+      override async ensureReady(user: string): Promise<TenantBackend> {
+        seen.push(user)
+        writeFileSync(config.usersFile, `users:
+  - name: mina
+    sessionPrincipalId: ${ADA}
+  - name: nils
+    sessionPrincipalId: ${OTTO_B}
+`)
+        issueShareToken(user, OTTO_B)
+        return backend
+      }
+    }(config)
+    const res = new Recorder()
+    await handleReportShare(incoming('POST', shareBody(['nils']), {
+      authorization: `Bearer ${token}`,
+    }), res, { config, supervisor })
+    expect(JSON.parse(res.body)).toEqual({
+      results: [{ name: 'nils', ok: false, error: 'backend unavailable' }],
+    })
+    expect(seen).toEqual(['nils'])
+    expect(captured.path).toBeUndefined()
+  })
+
+  it('does not start a recipient deleted before their turn', async () => {
+    const config = deployment(`users:
+  - name: mina
+    sessionPrincipalId: ${ADA}
+  - name: nils
+    sessionPrincipalId: ${OTTO_A}
+  - name: otto
+    sessionPrincipalId: ${OTTO_B}
+`)
+    const token = issueShareToken('mina', ADA)
+    issueShareToken('nils', OTTO_A)
+    const { backend } = await fakeBackend()
+    const seen: string[] = []
+    const supervisor = new class extends Supervisor {
+      override async ensureReady(user: string): Promise<TenantBackend> {
+        seen.push(user)
+        writeFileSync(config.usersFile, `users:
+  - name: mina
+    sessionPrincipalId: ${ADA}
+  - name: nils
+    sessionPrincipalId: ${OTTO_A}
+`)
+        return backend
+      }
+    }(config)
+    const res = new Recorder()
+    await handleReportShare(incoming('POST', shareBody(['nils', 'otto']), {
+      authorization: `Bearer ${token}`,
+    }), res, { config, supervisor })
+    expect(JSON.parse(res.body)).toEqual({
+      results: [
+        { name: 'nils', ok: true, error: '' },
+        { name: 'otto', ok: false, error: 'unknown user' },
+      ],
+    })
+    expect(seen).toEqual(['nils'])
   })
 
   it('sends an empty displayName when the sender has none', async () => {

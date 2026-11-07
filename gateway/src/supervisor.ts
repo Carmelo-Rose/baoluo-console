@@ -22,7 +22,7 @@ import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, typ
 import { modelProviderLaunch, syncModelCredentials } from './model-providers.ts'
 import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
 import { currentShareToken, issueShareToken, shareTokenFor, userPrincipal } from './share-token.ts'
-import { provisionTenantHome } from './tenant-template.ts'
+import { homeDeleteBlocked, provisionTenantHome } from './tenant-template.ts'
 import { ensureTenantProfile } from './tenant-profile.ts'
 import { loadUsers } from './users.ts'
 import { assignNewTenantDefault, tenantDeploymentsFile } from './admin-model-deployments.ts'
@@ -503,6 +503,10 @@ export class Supervisor {
   }
 
   private async start(record: TenantBackend): Promise<TenantBackend> {
+    // An existing home is never re-provisioned, so a failed delete must not start.
+    if (homeDeleteBlocked(this.config.tenantRoot, record.user)) {
+      throw new Error(`gateway: refusing to start ${record.user}: the previous home could not be deleted`)
+    }
     // Only a first launch may inherit the approved default. Merely adding a
     // user or publishing a model never creates a home or grants any feature.
     assignNewTenantDefault(this.config, record.user, record.home)

@@ -14,7 +14,7 @@
  * already provisioned.
  */
 
-import { cpSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { basename, join, relative, sep } from 'node:path'
 import yaml from 'js-yaml'
@@ -127,4 +127,42 @@ export function provisionTenantHome(template: string, home: string): boolean {
  */
 export function deleteTenantHome(home: string): void {
   rmSync(home, { recursive: true, force: true })
+}
+
+/** Marker beside the homes. Login names cannot start with `.`, so this is not itself a home. */
+function failedHomeDeleteMarker(tenantRoot: string, name: string): string {
+  return join(tenantRoot, `.home-delete-failed-${name}`)
+}
+
+/**
+ * Remember that `name`'s home survived a delete. `provisionTenantHome` keeps an
+ * existing directory, so a recreated row would otherwise be started on it.
+ * @param tenantRoot - directory that holds every tenant home.
+ * @param name - login name whose home delete failed.
+ */
+export function markHomeDeleteFailed(tenantRoot: string, name: string): void {
+  mkdirSync(tenantRoot, { recursive: true })
+  writeFileSync(failedHomeDeleteMarker(tenantRoot, name), '', { mode: 0o600 })
+}
+
+/** Drop the failed-delete marker after the home is actually gone. */
+export function clearHomeDeleteFailed(tenantRoot: string, name: string): void {
+  rmSync(failedHomeDeleteMarker(tenantRoot, name), { force: true })
+}
+
+/**
+ * Whether a backend must not be started for this login name.
+ * A marker whose home is already gone is cleared and does not block.
+ * @param tenantRoot - directory that holds every tenant home.
+ * @param name - login name.
+ * @returns true while the previous home is still on disk.
+ */
+export function homeDeleteBlocked(tenantRoot: string, name: string): boolean {
+  const marker = failedHomeDeleteMarker(tenantRoot, name)
+  if (!existsSync(marker)) return false
+  if (!existsSync(join(tenantRoot, name))) {
+    rmSync(marker, { force: true })
+    return false
+  }
+  return true
 }

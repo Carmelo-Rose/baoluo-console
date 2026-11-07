@@ -18,7 +18,7 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { GatewayConfig } from './config.ts'
 import { readBody } from './http-body.ts'
-import { authenticateShareToken, currentShareToken, userPrincipal } from './share-token.ts'
+import { authenticateShareToken, currentShareToken } from './share-token.ts'
 import type { Supervisor, TenantBackend } from './supervisor.ts'
 import { loadUsers } from './users.ts'
 
@@ -183,7 +183,8 @@ export async function handleReportShare(
   })
   const results: ShareResult[] = []
   for (const name of share.recipients) {
-    if (!users.has(name)) {
+    const intended = users.get(name)
+    if (intended === undefined) {
       results.push({ name, ok: false, error: 'unknown user' })
       continue
     }
@@ -191,10 +192,18 @@ export async function handleReportShare(
       results.push({ name, ok: false, error: 'cannot share with yourself' })
       continue
     }
+    // Re-read before starting anything. A delete or a new incarnation since the
+    // request began is not this recipient, and must not be launched or written.
+    const live = loadUsers(context.config.usersFile).get(name)
+    if (live === undefined || live.sessionPrincipalId !== intended.sessionPrincipalId) {
+      results.push({ name, ok: false, error: 'unknown user' })
+      continue
+    }
     try {
       const backend = await context.supervisor.ensureReady(name)
-      // The token from this launch, not the sender's. A cold start has already minted it.
-      const token = currentShareToken(name, userPrincipal(context.config, name))
+      // The token bound to the incarnation we accepted, not one minted for a
+      // row that replaced it while the backend was starting.
+      const token = currentShareToken(name, intended.sessionPrincipalId)
       if (token === undefined) {
         results.push({ name, ok: false, error: 'backend unavailable' })
         continue

@@ -7,7 +7,7 @@
  * response a caller actually receives, not on an internal call.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { IncomingMessage, ServerResponse, type OutgoingHttpHeader, type OutgoingHttpHeaders } from 'node:http'
 import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -21,6 +21,7 @@ import { captureUserSubject } from '../src/users.ts'
 import { loadUsers } from '../src/users.ts'
 import type { GatewayConfig } from '../src/config.ts'
 import { Supervisor, tenantLaunch, launchSignature, type TenantBackend } from '../src/supervisor.ts'
+import { provisionTenantHome } from '../src/tenant-template.ts'
 import { isJsExpr, loadCordisYaml } from '../src/cordis-yaml.ts'
 
 const roots: string[] = []
@@ -472,6 +473,79 @@ describe('deleting a user', () => {
     expect(stopped).toEqual(['bob'])
     expect(existsSync(home)).toBe(false)
     expect((res.json().done as string[])).toContain('租户目录已删除')
+  })
+
+  it('recreates the same login on a new home that has none of the deleted copy', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const home = join(config.tenantRoot, 'bob')
+    const copy = join(home, 'received', 'report.json')
+    mkdirSync(join(home, 'received'), { recursive: true })
+    writeFileSync(copy, 'old-copy')
+    const deleted = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
+    expect(deleted.status).toBe(200)
+    expect(existsSync(copy)).toBe(false)
+
+    const created = await call(config, 'ann', request('POST', '/__gw/admin/api/users', {
+      origin: `http://${HOST}`,
+      body: { users: [{ name: 'bob' }] },
+    }))
+    expect(created.status).toBe(200)
+    expect((created.json().results as { ok: boolean }[])[0]?.ok).toBe(true)
+    expect(existsSync(copy)).toBe(false)
+
+    const template = join(config.repoRoot, 'template')
+    mkdirSync(template)
+    writeFileSync(join(template, 'profile.yaml'), 'fresh\n')
+    expect(provisionTenantHome(template, home)).toBe(true)
+    expect(readFileSync(join(home, 'profile.yaml'), 'utf8')).toBe('fresh\n')
+    expect(existsSync(copy)).toBe(false)
+  })
+
+  it('refuses to recreate or launch a name whose home delete failed', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const home = join(config.tenantRoot, 'bob')
+    const copy = join(home, 'received', 'report.json')
+    mkdirSync(join(home, 'received'), { recursive: true })
+    writeFileSync(copy, 'old-copy')
+    chmodSync(home, 0o555)
+    try {
+      const deleted = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
+      expect(deleted.status).toBe(200)
+      expect((deleted.json().warnings as string[]).join('\n')).toMatch(/租户目录删除失败/u)
+      expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+      expect(loadUsers(config.usersFile).has('bob')).toBe(false)
+    } finally {
+      if (existsSync(home)) chmodSync(home, 0o755)
+    }
+
+    const created = await call(config, 'ann', request('POST', '/__gw/admin/api/users', {
+      origin: `http://${HOST}`,
+      body: { users: [{ name: 'bob' }] },
+    }))
+    expect(created.status).toBe(200)
+    expect((created.json().results as { name: string, ok: boolean, error?: string }[])[0]).toMatchObject({
+      name: 'bob',
+      ok: false,
+      error: '租户目录上次删除失败，不能重建同名账号',
+    })
+    expect(loadUsers(config.usersFile).has('bob')).toBe(false)
+    expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+
+    const pool = new Supervisor(config)
+    try {
+      await expect(pool.ensureReady('bob')).rejects.toThrow(/refusing to start bob: the previous home could not be deleted/u)
+    } finally {
+      pool.shutdown()
+    }
+    expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+
+    rmSync(home, { recursive: true, force: true })
+    const recovered = await call(config, 'ann', request('POST', '/__gw/admin/api/users', {
+      origin: `http://${HOST}`,
+      body: { users: [{ name: 'bob' }] },
+    }))
+    expect((recovered.json().results as { ok: boolean }[])[0]?.ok).toBe(true)
+    expect(existsSync(copy)).toBe(false)
   })
 
   it('revokes any outstanding login link for the deleted user', async () => {
