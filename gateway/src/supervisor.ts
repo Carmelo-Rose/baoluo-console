@@ -765,21 +765,46 @@ export class Supervisor {
     this.exitGates.set(user, Promise.resolve(exited))
   }
 
-  /** Resolve when `child` emits exit, or false when that does not happen in time. */
+  /**
+   * Resolve when the tenant runner reports that the dsh tree has exited.
+   * The wrapper's own exit is not that report: a runner can die while dsh is still alive.
+   */
   private armExit(user: string, child: ChildProcess): void {
     if (this.exitGates.has(user)) return
     const timeoutMs = this.backendExitWaitMs()
     this.exitGates.set(user, new Promise(resolve => {
       let settled = false
+      let proved = false
+      let grace: NodeJS.Timeout | undefined
       const finish = (exited: boolean): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        clearTimeout(grace)
         resolve(exited)
       }
       const timer = setTimeout(() => { finish(false) }, timeoutMs)
       timer.unref()
-      child.once('exit', () => { finish(true) })
+      child.on('message', (message: unknown) => {
+        if (!treeExited(message)) return
+        proved = true
+        if (child.exitCode != null || child.signalCode != null) finish(true)
+      })
+      child.once('exit', () => {
+        // The exit close can be observed before the ipc message is parsed.
+        setImmediate(() => {
+          if (proved || settled) { finish(proved); return }
+          grace = setTimeout(() => { finish(false) }, 50)
+          grace.unref()
+        })
+      })
     }))
   }
+}
+
+/** The tenant runner sends this only after its dsh child has exited. */
+function treeExited(message: unknown): boolean {
+  if (typeof message !== 'object' || message === null) return false
+  const row = message as { type?: unknown, ok?: unknown }
+  return row.type === 'tenant-tree-exit' && row.ok === true
 }

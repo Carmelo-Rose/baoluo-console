@@ -43,19 +43,76 @@ try {
   process.exit(1)
 }
 
-const child = spawn(node, args, { stdio: ['ignore', 'inherit', 'inherit'], env, cwd, windowsHide: true })
+// Own process group so a signal reaches dsh and the children it spawns.
+// ponytail: a grandchild that calls setsid leaves the group; the deleted-login
+// record outside the home is what still refuses that late directory.
+const child = spawn(node, args, {
+  stdio: ['ignore', 'inherit', 'inherit'], env, cwd, windowsHide: true,
+  detached: process.platform !== 'win32',
+})
 let stopping = false
+let finished = false
+// Under the supervisor's 10s wait: SIGTERM, then SIGKILL, then give up.
+const KILL_AFTER_MS = 8_000
+const GIVE_UP_MS = 9_000
+
+function signalTree(force: boolean): void {
+  if (child.pid === undefined) return
+  if (process.platform === 'win32') {
+    const taskkillArgs = ['/PID', String(child.pid), '/T']
+    if (force) taskkillArgs.push('/F')
+    spawnSync('taskkill', taskkillArgs, { stdio: 'ignore', windowsHide: true })
+    return
+  }
+  const signal = force ? 'SIGKILL' : 'SIGTERM'
+  try {
+    process.kill(-child.pid, signal)
+  } catch {
+    try { child.kill(signal) } catch { /* already gone */ }
+  }
+}
+
+/** Tell the supervisor whether the dsh tree has exited, then exit with that status. */
+function report(ok: boolean, code: number | null): void {
+  if (finished) return
+  finished = true
+  const status = ok ? (code ?? 0) : 1
+  const payload = { type: 'tenant-tree-exit', ok, code }
+  try {
+    if (typeof process.send === 'function') {
+      process.send(payload, () => { process.exit(status) })
+      setTimeout(() => { process.exit(status) }, 200).unref()
+      return
+    }
+  } catch { /* the gateway is already gone */ }
+  process.exit(status)
+}
+
 function stop(): void {
   if (stopping) return
   stopping = true
-  if (child.pid !== undefined) {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {stdio:'ignore',windowsHide:true})
-    else child.kill('SIGTERM')
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+    report(child.exitCode !== null || child.signalCode !== null, child.exitCode)
+    return
   }
-  process.exit(0)
+  signalTree(false)
+  const killTimer = setTimeout(() => { signalTree(true) }, KILL_AFTER_MS)
+  const giveUp = setTimeout(() => { report(false, null) }, GIVE_UP_MS)
+  killTimer.unref()
+  child.once('exit', (code: number | null) => {
+    clearTimeout(killTimer)
+    clearTimeout(giveUp)
+    report(true, code)
+  })
 }
+
 process.on('disconnect', stop)
 process.on('SIGTERM', stop)
 process.on('SIGINT', stop)
-child.once('error', error => { stopping = true; process.stderr.write(`tenant runner: ${error.message}\n`); process.exit(1) })
-child.once('exit', code => { stopping = true; process.exit(code ?? 1) })
+child.once('error', error => {
+  process.stderr.write(`tenant runner: ${error.message}\n`)
+  if (!stopping) process.exit(1)
+})
+child.once('exit', (code: number | null) => {
+  if (!stopping) process.exit(code ?? 1)
+})

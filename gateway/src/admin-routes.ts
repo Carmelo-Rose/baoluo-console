@@ -41,7 +41,7 @@ import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './logi
 import { revokeShareToken } from './share-token.ts'
 import { resolveRolePatches, resolveTenantManagedRoots, type Supervisor } from './supervisor.ts'
 import { beginDeleting, endDeleting, whenIdle } from './tenant-lifecycle.ts'
-import { bindUnstampedHome, clearHomeDeleteFailed, deleteTenantHome, describeTemplate, homeDeleteBlocked, markHomeDeleteFailed } from './tenant-template.ts'
+import { bindUnstampedHome, clearHomeDeleteFailed, clearLoginDeleted, deleteTenantHome, describeTemplate, homeDeleteBlocked, markHomeDeleteFailed, markLoginDeleted, releaseDeletedLogin } from './tenant-template.ts'
 import { ensureUser, isValidUsername, loadUsers, resetUserPasswordToDefault, upsertUser } from './users.ts'
 import { readProductTemplateNames, setProductShelfName, setProductTemplateName } from './product-template-names.ts'
 import { readProductTemplateUsage } from './product-template-usage.ts'
@@ -309,7 +309,7 @@ function addUser(context: AdminContext, row: unknown): void {
   if (loadUsers(config.usersFile).has(name)) throw new Error('已存在')
   // A leftover directory, or a pending marker that could not be cleared, would
   // become this row's home. provisionTenantHome keeps an existing directory.
-  if (homeDeleteBlocked(config.tenantRoot, name) || existsSync(join(config.tenantRoot, name))) {
+  if (homeDeleteBlocked(config.tenantRoot, name) || existsSync(join(config.tenantRoot, name)) || !releaseDeletedLogin(config.tenantRoot, name)) {
     throw new Error('租户目录上次删除失败，不能重建同名账号')
   }
   // Validated before anything is written, so a bad role never leaves a half-added row.
@@ -610,11 +610,13 @@ function preflightUserDelete(config: GatewayConfig, actor: string, name: string)
  * Apply `DELETE /api/users/<name>`: remove the row from users.yaml, then tear
  * down everything that name owned.
  *
- * The pending marker is written before the row or the directory is removed.
- * If that write fails, the account is left as it was. Deletion then waits for
- * in-flight report deliveries to leave the lifecycle gate and for the backend
- * process to exit. The home is removed only after that exit. A timeout or a
- * failed home delete keeps the marker, so a later start cannot claim the leftover.
+ * The pending marker and the deleted-login record are written before the row
+ * or the directory is removed. If either write fails, the account is left as
+ * it was. The share token is revoked before the wait. Deletion then waits
+ * until the tenant runner reports that the dsh process tree has exited. The
+ * wrapper exiting is not enough. The home is removed only after that report.
+ * A timeout or a failed home delete keeps the pending marker. The deleted-login
+ * record stays until the admin API recreates the name and the home is absent.
  * @param context - config, backend pool, and the acting admin.
  * @param name - login name to delete.
  * @returns what was cleaned up, and any step that failed.
@@ -624,11 +626,16 @@ async function deleteUser(context: AdminContext, name: string): Promise<DeleteRe
   preflightUserDelete(config, actor, name)
   const home = join(config.tenantRoot, name)
   beginDeleting(name)
+  // Before the wait, so a bearer still held by the dying process cannot be used through the gateway.
+  revokeShareToken(name)
   try {
     // Best-effort generation stamp. The marker outside the home is the gate.
     try { bindUnstampedHome(home, loadUsers(config.usersFile).get(name)?.sessionPrincipalId) } catch { /* marker write below is what refuses the delete */ }
     markHomeDeleteFailed(config.tenantRoot, name)
+    markLoginDeleted(config.tenantRoot, name)
   } catch {
+    try { clearHomeDeleteFailed(config.tenantRoot, name) } catch { /* the row was not removed */ }
+    try { clearLoginDeleted(config.tenantRoot, name) } catch { /* the row was not removed */ }
     await whenIdle(name)
     endDeleting(name)
     throw new Error('删除标记写失败，账号未删除')
@@ -638,12 +645,11 @@ async function deleteUser(context: AdminContext, name: string): Promise<DeleteRe
   } catch (error) {
     // The row is still there. A marker left behind would lock the live account out.
     try { clearHomeDeleteFailed(config.tenantRoot, name) } catch { /* the row was not removed */ }
+    try { clearLoginDeleted(config.tenantRoot, name) } catch { /* the row was not removed */ }
     await whenIdle(name)
     endDeleting(name)
     throw error
   }
-  // Bound to the deleted incarnation. A recreated row gets a token only on its next launch.
-  revokeShareToken(name)
   await whenIdle(name)
   await supervisor.awaitPendingStart(name)
   const done: string[] = ['users.yaml 中的账号已删除']

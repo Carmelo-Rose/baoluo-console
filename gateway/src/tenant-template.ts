@@ -135,6 +135,11 @@ function failedHomeDeleteMarker(tenantRoot: string, name: string): string {
   return join(tenantRoot, `.home-delete-failed-${name}`)
 }
 
+/** Stays after a successful delete. Only the admin API removes it, and only when the home is gone. */
+function deletedLoginMarker(tenantRoot: string, name: string): string {
+  return join(tenantRoot, `.login-deleted-${name}`)
+}
+
 /**
  * Ownership stamp inside a home. One line, the account's `sessionPrincipalId`.
  * It is not a new identity and it is never put on an HTTP response.
@@ -185,6 +190,10 @@ export function assertTenantHomeClaim(tenantRoot: string, name: string, principa
   if (homeDeleteBlocked(tenantRoot, name)) {
     throw new Error(`gateway: refusing to start ${name}: the previous home could not be deleted`)
   }
+  // A directory that shows up after the login was deleted is not a legacy home.
+  if (loginWasDeleted(tenantRoot, name)) {
+    throw new Error(`gateway: refusing to start ${name}: the login was deleted`)
+  }
   const home = join(tenantRoot, name)
   if (!existsSync(home)) return
   const owner = readHomeOwner(home)
@@ -211,6 +220,45 @@ export function markHomeDeleteFailed(tenantRoot: string, name: string): void {
 /** Drop the failed-delete marker after the home is actually gone. */
 export function clearHomeDeleteFailed(tenantRoot: string, name: string): void {
   rmSync(failedHomeDeleteMarker(tenantRoot, name), { force: true })
+}
+
+/** Remember that this login was deleted, even when its directory is later removed. */
+export function markLoginDeleted(tenantRoot: string, name: string): void {
+  mkdirSync(tenantRoot, { recursive: true })
+  writeFileSync(deletedLoginMarker(tenantRoot, name), '', { mode: 0o600 })
+}
+
+/** Drop the deleted-login record. Used when deletion is rolled back and the row is still there. */
+export function clearLoginDeleted(tenantRoot: string, name: string): void {
+  rmSync(deletedLoginMarker(tenantRoot, name), { force: true })
+}
+
+/** Whether this login was deleted and has not been recreated through the admin API. */
+export function loginWasDeleted(tenantRoot: string, name: string): boolean {
+  return existsSync(deletedLoginMarker(tenantRoot, name))
+}
+
+/**
+ * Remove the deleted-login record once the admin API is recreating the name
+ * and the home is not on disk. A directory that is present, or appears during
+ * the removal, keeps the record.
+ * @param tenantRoot - directory that holds every tenant home.
+ * @param name - login name.
+ * @returns false when the record had to stay because a home is present.
+ */
+export function releaseDeletedLogin(tenantRoot: string, name: string): boolean {
+  const marker = deletedLoginMarker(tenantRoot, name)
+  if (!existsSync(marker)) return true
+  const home = join(tenantRoot, name)
+  if (existsSync(home)) return false
+  try {
+    rmSync(marker, { force: true })
+  } catch {
+    return false
+  }
+  if (!existsSync(home)) return !existsSync(marker)
+  try { markLoginDeleted(tenantRoot, name) } catch { /* the home is back; start stays refused */ }
+  return false
 }
 
 /**

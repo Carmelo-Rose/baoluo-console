@@ -393,13 +393,16 @@ describe('process exit and home ownership', () => {
     })
   }
 
-  function childOf(onKill: () => void, exit: boolean): ChildProcess {
+  function childOf(onKill: () => void, exit: boolean, proved = true): ChildProcess {
     const emitter = new EventEmitter()
     const child = emitter as unknown as ChildProcess
     Object.defineProperty(child, 'pid', { value: 424242 })
     child.kill = () => {
       onKill()
-      if (exit) setImmediate(() => { emitter.emit('exit', 0, 'SIGTERM') })
+      if (exit) setImmediate(() => {
+        if (proved) emitter.emit('message', { type: 'tenant-tree-exit', ok: true, code: 0 })
+        emitter.emit('exit', 0, 'SIGTERM')
+      })
       return true
     }
     return child
@@ -422,6 +425,22 @@ describe('process exit and home ownership', () => {
     expect(removed.status).toBe(200)
     expect(homeAtSignal).toBe(true)
     expect(existsSync(home)).toBe(false)
+    pool.shutdown()
+  })
+
+  it('does not treat the wrapper exiting as the tenant exiting', async () => {
+    const config = deployment(PEOPLE)
+    const home = join(config.tenantRoot, 'nils')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'report.json'), 'old-copy')
+    const pool = new FastExit(config)
+    plant(pool, 'nils', childOf(() => undefined, true, false))
+    const removed = await adminDelete(config, pool, 'nils')
+    expect(removed.json().ok).toBe(false)
+    expect((removed.json().warnings as string[]).join('\n')).toMatch(/后端未退出/u)
+    expect(existsSync(join(home, 'report.json'))).toBe(true)
+    expect(existsSync(join(config.tenantRoot, '.home-delete-failed-nils'))).toBe(true)
+    expect(existsSync(join(config.tenantRoot, '.login-deleted-nils'))).toBe(true)
     pool.shutdown()
   })
 
