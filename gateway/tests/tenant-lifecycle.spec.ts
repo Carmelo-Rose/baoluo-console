@@ -400,7 +400,7 @@ describe('process exit and home ownership', () => {
     child.kill = () => {
       onKill()
       if (exit) setImmediate(() => {
-        if (proved) emitter.emit('message', { type: 'tenant-tree-exit', ok: true, code: 0 })
+        if (proved) emitter.emit('message', { type: 'tenant-tree-exit', ok: true, code: 0, graceful: true })
         emitter.emit('exit', 0, 'SIGTERM')
       })
       return true

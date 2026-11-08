@@ -10,7 +10,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, type WriteStream } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
@@ -284,10 +284,37 @@ export class BackendsBusyError extends Error {
 }
 
 /** Terminate one Windows process tree; mirrors subprocess-local's taskkill contract. */
-function killTree(pid: number): void {
+function defaultKillTree(pid: number): void {
   // Deliberately unchecked: an already-gone tree, an exit race, or a missing
   // taskkill binary must not break idempotent teardown.
   spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' })
+}
+
+let killTree = defaultKillTree
+let platformForTests: NodeJS.Platform | undefined
+let runnerStopWaitForTests: number | undefined
+
+/** Test seam. Production uses `taskkill /T /F`. */
+export function setKillTreeForTests(kill: ((pid: number) => void) | undefined): void {
+  killTree = kill ?? defaultKillTree
+}
+
+/**
+ * Test seam for the Windows stop branch. Unset uses `process.platform`.
+ * Applied only to the tenant-runner process, and any inherited copy is stripped
+ * so an operator shell cannot select the branch.
+ */
+export function setSupervisorPlatformForTests(platform: NodeJS.Platform | undefined): void {
+  platformForTests = platform
+}
+
+/** Test seam for the runner's Windows graceful-stop deadline. Unset is 7s. */
+export function setRunnerStopWaitForTests(ms: number | undefined): void {
+  runnerStopWaitForTests = ms
+}
+
+function supervisorPlatform(): NodeJS.Platform {
+  return platformForTests ?? process.platform
 }
 
 /** Whether a loopback port can be bound right now. */
@@ -393,8 +420,9 @@ export class Supervisor {
   }
 
   /**
-   * Whether the child {@link stop} signaled has actually exited.
-   * No child, or a child with no pid, is already gone. A timeout is not an exit.
+   * Whether deletion may remove the home. True when nothing was left to stop,
+   * or the runner reported `tenant-tree-exit` with `ok` and `graceful`.
+   * A timeout or a force-kill is false, and the caller keeps the home.
    */
   async awaitTenantExit(user: string): Promise<boolean> {
     const gate = this.exitGates.get(user)
@@ -579,9 +607,14 @@ export class Supervisor {
     }
     const { args, env } = launch
     record.signature = launchSignature(args, env)
+    const childEnv: NodeJS.ProcessEnv = { ...env }
+    delete childEnv.DSH_RUNNER_PLATFORM
+    delete childEnv.DSH_RUNNER_STOP_WAIT_MS
+    if (platformForTests !== undefined) childEnv.DSH_RUNNER_PLATFORM = platformForTests
+    if (runnerStopWaitForTests !== undefined) childEnv.DSH_RUNNER_STOP_WAIT_MS = String(runnerStopWaitForTests)
     const child = spawn(config.nodeExecutable, [join(GATEWAY_DIR, 'dist', 'tenant-runner.js'), config.nodeExecutable, ...args], {
       cwd: launch.cwd ?? config.repoRoot,
-      env,
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       windowsHide: true,
     })
@@ -749,10 +782,11 @@ export class Supervisor {
       return
     }
     this.armExit(backend.user, child)
-    // Windows has no process group, and the harness spawns its own children,
-    // so the whole tree has to go. SIGTERM is not an exit; armExit waits for one.
+    // Windows has no process group. Ask the runner to drain dsh first.
+    // taskkill happens only after a timeout or a non-graceful report.
+    // SIGTERM is not an exit; armExit waits for one.
     try {
-      if (process.platform === 'win32') killTree(child.pid)
+      if (supervisorPlatform() === 'win32') child.send({ type: 'tenant-stop', id: randomUUID() })
       else child.kill('SIGTERM')
     } catch {
       // The exit watcher still settles, on the event or on the timeout.
@@ -781,14 +815,20 @@ export class Supervisor {
         settled = true
         clearTimeout(timer)
         clearTimeout(grace)
+        if (!exited && supervisorPlatform() === 'win32' && child.pid !== undefined) killTree(child.pid)
         resolve(exited)
       }
       const timer = setTimeout(() => { finish(false) }, timeoutMs)
       timer.unref()
       child.on('message', (message: unknown) => {
-        if (!treeExited(message)) return
-        proved = true
-        if (child.exitCode != null || child.signalCode != null) finish(true)
+        const proof = acceptedTreeExit(message)
+        if (proof === undefined) return
+        if (proof.ok && proof.graceful) {
+          proved = true
+          if (child.exitCode != null || child.signalCode != null) finish(true)
+          return
+        }
+        finish(false)
       })
       child.once('exit', () => {
         // The exit close can be observed before the ipc message is parsed.
@@ -802,9 +842,18 @@ export class Supervisor {
   }
 }
 
-/** The tenant runner sends this only after its dsh child has exited. */
-function treeExited(message: unknown): boolean {
-  if (typeof message !== 'object' || message === null) return false
-  const row = message as { type?: unknown, ok?: unknown }
-  return row.type === 'tenant-tree-exit' && row.ok === true
+/** The runner sends this only after dsh has exited. Home deletion needs both flags. */
+function acceptedTreeExit(message: unknown): { readonly ok: boolean, readonly graceful: boolean } | undefined {
+  if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+    console.warn('gateway: ignored tenant ipc')
+    return undefined
+  }
+  const row = message as Record<string, unknown>
+  const codeOk = row.code === null || (typeof row.code === 'number' && Number.isInteger(row.code))
+  if (row.type !== 'tenant-tree-exit' || Object.keys(row).length !== 4
+    || typeof row.ok !== 'boolean' || typeof row.graceful !== 'boolean' || !codeOk) {
+    console.warn('gateway: ignored tenant ipc')
+    return undefined
+  }
+  return { ok: row.ok, graceful: row.graceful }
 }
