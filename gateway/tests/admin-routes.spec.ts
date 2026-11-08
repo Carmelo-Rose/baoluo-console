@@ -12,13 +12,15 @@ import { IncomingMessage, ServerResponse, type OutgoingHttpHeader, type Outgoing
 import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { handleAdminRequest, isAdminPath } from '../src/admin-routes.ts'
 import { resetTenantLifecycleForTests } from '../src/tenant-lifecycle.ts'
 import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate } from '../src/console-settings.ts'
 import { modelProviderLaunch, modelProvidersFile, putModelProvider, syncModelCredentials } from '../src/model-providers.ts'
 import { consumeLoginLink, issueLoginLink } from '../src/login-links.ts'
+import { authenticateShareToken, issueShareToken } from '../src/share-token.ts'
 import { captureUserSubject } from '../src/users.ts'
+import * as tenantTemplate from '../src/tenant-template.ts'
 import { loadUsers } from '../src/users.ts'
 import type { GatewayConfig } from '../src/config.ts'
 import { Supervisor, tenantLaunch, launchSignature, type TenantBackend } from '../src/supervisor.ts'
@@ -504,20 +506,34 @@ describe('deleting a user', () => {
   })
 
   it('refuses to recreate or launch a name whose home delete failed', async () => {
-    const config = deployment(ADMIN_AND_MEMBER)
+    const config = deployment(principals())
     const home = join(config.tenantRoot, 'bob')
     const copy = join(home, 'received', 'report.json')
     mkdirSync(join(home, 'received'), { recursive: true })
     writeFileSync(copy, 'old-copy')
-    chmodSync(home, 0o555)
+    const subject = captureUserSubject(config.usersFile, 'bob')
+    const { token } = issueLoginLink(config, subject)
+    const share = issueShareToken('bob', subject.sessionPrincipalId)
+    const failDelete = vi.spyOn(tenantTemplate, 'deleteTenantHome').mockImplementation(target => {
+      rmSync(join(target, 'received', 'report.json'), { force: true })
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+    })
     try {
       const deleted = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
       expect(deleted.status).toBe(200)
-      expect((deleted.json().warnings as string[]).join('\n')).toMatch(/租户目录删除失败/u)
-      expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+      const body = deleted.json()
+      const warnings = body.warnings as string[]
+      expect(body.ok === false || warnings.length > 0).toBe(true)
+      expect(warnings.join('\n')).toMatch(/租户目录删除失败/u)
+      expect(existsSync(home)).toBe(true)
+      expect(existsSync(join(config.tenantRoot, '.home-delete-failed-bob'))).toBe(true)
+      expect(existsSync(join(config.tenantRoot, '.login-deleted-bob'))).toBe(true)
       expect(loadUsers(config.usersFile).has('bob')).toBe(false)
+      expect(loadUsers(config.usersFile).get('bob')?.sessionPrincipalId).toBeUndefined()
+      expect(authenticateShareToken(share, config.usersFile)).toBeUndefined()
+      expect(consumeLoginLink(config, token)).toBeUndefined()
     } finally {
-      if (existsSync(home)) chmodSync(home, 0o755)
+      failDelete.mockRestore()
     }
 
     const created = await call(config, 'ann', request('POST', '/__gw/admin/api/users', {
@@ -531,7 +547,8 @@ describe('deleting a user', () => {
       error: '租户目录上次删除失败，不能重建同名账号',
     })
     expect(loadUsers(config.usersFile).has('bob')).toBe(false)
-    expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+    expect(existsSync(home)).toBe(true)
+    expect(existsSync(join(config.tenantRoot, '.home-delete-failed-bob'))).toBe(true)
 
     const pool = new Supervisor(config)
     try {
@@ -539,7 +556,8 @@ describe('deleting a user', () => {
     } finally {
       pool.shutdown()
     }
-    expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+    expect(existsSync(home)).toBe(true)
+    expect(existsSync(join(config.tenantRoot, '.home-delete-failed-bob'))).toBe(true)
 
     rmSync(home, { recursive: true, force: true })
     const recovered = await call(config, 'ann', request('POST', '/__gw/admin/api/users', {
@@ -548,6 +566,7 @@ describe('deleting a user', () => {
     }))
     expect((recovered.json().results as { ok: boolean }[])[0]?.ok).toBe(true)
     expect(existsSync(copy)).toBe(false)
+    expect(existsSync(join(config.tenantRoot, '.home-delete-failed-bob'))).toBe(false)
   })
 
   it('revokes any outstanding login link for the deleted user', async () => {
