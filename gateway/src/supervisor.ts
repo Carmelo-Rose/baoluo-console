@@ -10,7 +10,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, type WriteStream } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
@@ -21,7 +21,9 @@ import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
 import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, type ReasoningEffort } from './console-settings.ts'
 import { modelProviderLaunch, syncModelCredentials } from './model-providers.ts'
 import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
-import { provisionTenantHome } from './tenant-template.ts'
+import { currentShareToken, issueShareToken, shareTokenFor, userPrincipal } from './share-token.ts'
+import { isDeleting } from './tenant-lifecycle.ts'
+import { assertTenantHomeClaim, provisionTenantHome } from './tenant-template.ts'
 import { ensureTenantProfile } from './tenant-profile.ts'
 import { loadUsers } from './users.ts'
 import { assignNewTenantDefault, tenantDeploymentsFile } from './admin-model-deployments.ts'
@@ -140,6 +142,11 @@ export interface TenantBackend {
   starting?: Promise<TenantBackend>
   /** {@link launchSignature} of the running child's composition. */
   signature?: string
+  /**
+   * Spawn count for this record. Exit proof is stored against this number.
+   * A resolved proof from an earlier count is not proof that this process exited.
+   */
+  generation?: number
 }
 
 /** What one tenant's login resolves to before its backend is composed. */
@@ -164,6 +171,9 @@ export interface TenantComposition {
  * @param record - the tenant's login name, home, and allocated port.
  * @param managed - the tenant's managed Workspace roots.
  * @param composition - the tenant's role overlays and administrator status.
+ * @param shareToken - bearer token for this launch. Omitted reuses or mints the
+ *   in-memory token for the account. Callers that are about to spawn pass the
+ *   token from {@link issueShareToken} so a staleness probe does not rotate it.
  * @returns child arguments for the installed DSH CLI and the child environment.
  */
 export function tenantLaunch(
@@ -171,6 +181,7 @@ export function tenantLaunch(
   record: Pick<TenantBackend, 'user' | 'home' | 'port'>,
   managed: TenantManagedRoots,
   composition: TenantComposition,
+  shareToken?: string,
 ): { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv; readonly cwd?: string } {
   const managedModels = modelProviderLaunch(config, record.home, composition.rolePatches)
   const args = [
@@ -218,6 +229,15 @@ export function tenantLaunch(
   if (!composition.isAdmin && composition.reasoningEffort !== undefined) {
     env.DEEPSEEK_REASONING_EFFORT = composition.reasoningEffort
   }
+  // Drop inherited copies first, then write the gateway's own values. An
+  // operator shell must not be able to name the tenant or present a token.
+  const token = shareToken ?? shareTokenFor(record.user, userPrincipal(config, record.user))
+  delete env.DSH_GATEWAY_USER
+  delete env.DSH_GATEWAY_SHARE_TOKEN
+  delete env.DSH_GATEWAY_INTERNAL_URL
+  env.DSH_GATEWAY_USER = record.user
+  env.DSH_GATEWAY_SHARE_TOKEN = token
+  env.DSH_GATEWAY_INTERNAL_URL = `http://127.0.0.1:${String(config.listenPort)}`
   // Unassigned tenants retain their legacy launch contract. These legacy files
   // are separate from the management plane's model-drafts directory. An
   // explicit assignment below replaces both paths with immutable snapshots.
@@ -255,6 +275,8 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv)
     .update('\0').update(env.DSH_TENANT_RELEASE_ID ?? '').update('\0').update(env.DSH_MODEL_POLICY_REVISION ?? '')
     .update('\0').update(env.DSH_MODEL_ROUTING_FILE ?? '').update('\0').update(env.DSH_QIANWEN_KEY_FILE ?? '')
     .update('\0').update(env.DSH_BAOLUO_MODEL_REVISION ?? '')
+  // DSH_GATEWAY_SHARE_TOKEN is random per launch. Hashing it would mark every
+  // running backend stale and restart it on the next admin status poll.
   return hash.digest('hex')
 }
 
@@ -267,10 +289,37 @@ export class BackendsBusyError extends Error {
 }
 
 /** Terminate one Windows process tree; mirrors subprocess-local's taskkill contract. */
-function killTree(pid: number): void {
+function defaultKillTree(pid: number): void {
   // Deliberately unchecked: an already-gone tree, an exit race, or a missing
   // taskkill binary must not break idempotent teardown.
   spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' })
+}
+
+let killTree = defaultKillTree
+let platformForTests: NodeJS.Platform | undefined
+let runnerStopWaitForTests: number | undefined
+
+/** Test seam. Production uses `taskkill /T /F`. */
+export function setKillTreeForTests(kill: ((pid: number) => void) | undefined): void {
+  killTree = kill ?? defaultKillTree
+}
+
+/**
+ * Test seam for the Windows stop branch. Unset uses `process.platform`.
+ * Applied only to the tenant-runner process, and any inherited copy is stripped
+ * so an operator shell cannot select the branch.
+ */
+export function setSupervisorPlatformForTests(platform: NodeJS.Platform | undefined): void {
+  platformForTests = platform
+}
+
+/** Test seam for the runner's Windows graceful-stop deadline. Unset is 7s. */
+export function setRunnerStopWaitForTests(ms: number | undefined): void {
+  runnerStopWaitForTests = ms
+}
+
+function supervisorPlatform(): NodeJS.Platform {
+  return platformForTests ?? process.platform
 }
 
 /** Whether a loopback port can be bound right now. */
@@ -319,6 +368,13 @@ function handshake(port: number, path: string): Promise<string[]> {
 export class Supervisor {
   private readonly backends = new Map<string, TenantBackend>()
   private readonly ports = new Map<string, number>()
+  private readonly exitGates = new Map<string, { readonly generation: number, readonly promise: Promise<boolean> }>()
+  /** Share POSTs that have been sent and have not yet returned a status. */
+  private readonly shareHolds = new Map<string, number>()
+  /** Stop has been asked. Cleared only when a newer spawn is ready. */
+  private readonly quiescing = new Set<string>()
+  /** Process signal deferred until the in-flight share POSTs finish. */
+  private readonly deferredStops = new Map<string, () => void>()
   private readonly reaper: NodeJS.Timeout
   private stopped = false
 
@@ -352,6 +408,8 @@ export class Supervisor {
    */
   async ensureReady(user: string): Promise<TenantBackend> {
     if (this.stopped) throw new Error('gateway: shutting down')
+    // The ready path is a launch too: a leftover home must not be handed out.
+    this.assertAccountHome(user)
     const existing = this.backends.get(user)
     if (existing?.ready === true && existing.child !== undefined) {
       existing.lastActivity = Date.now()
@@ -363,6 +421,36 @@ export class Supervisor {
     const start = this.start(record).finally(() => { delete record.starting })
     record.starting = start
     return start
+  }
+
+  /** Wait for an in-flight start to settle so deletion can then signal the child. */
+  async awaitPendingStart(user: string): Promise<void> {
+    const pending = this.backends.get(user)?.starting
+    if (pending === undefined) return
+    await pending.catch(() => undefined)
+  }
+
+  /**
+   * Whether deletion may remove the home.
+   * True when this supervisor never spawned the user: that is the confirmed
+   * absence of a live process, not a leftover exit result.
+   * True when the current spawn's runner reported `tenant-tree-exit` with
+   * `ok` and `graceful`. That answer stays readable for this same generation.
+   * Only the next spawn invalidates it.
+   * A timeout, a force-kill, a spawn that is still running, or no proof for
+   * the current generation is false, and the caller keeps the home.
+   */
+  async awaitTenantExit(user: string): Promise<boolean> {
+    const generation = this.backends.get(user)?.generation
+    if (generation === undefined) return true
+    const gate = this.exitGates.get(user)
+    if (gate?.generation !== generation) return false
+    return gate.promise
+  }
+
+  /** How long deletion waits for the child to exit. Tests override this. */
+  protected backendExitWaitMs(): number {
+    return 10_000
   }
 
   /**
@@ -392,7 +480,10 @@ export class Supervisor {
   isStale(backend: TenantBackend): boolean {
     if (backend.signature === undefined) return false
     try {
-      const { args, env } = this.launchOf(backend)
+      // Probe with the token the running process already has. A fresh spawn
+      // mints a new one in start(); that difference is not part of the signature.
+      const shareToken = currentShareToken(backend.user, userPrincipal(this.config, backend.user)) ?? ''
+      const { args, env } = this.launchOf(backend, shareToken)
       return launchSignature(args, env) !== backend.signature
     } catch {
       // A role that no longer resolves will refuse the next spawn; flagging
@@ -407,6 +498,25 @@ export class Supervisor {
     this.stopped = true
     clearInterval(this.reaper)
     for (const backend of this.backends.values()) this.stop(backend, 'gateway shutdown')
+    for (const user of [...this.deferredStops.keys()]) this.flushStop(user)
+  }
+
+  /**
+   * Reserve one share POST.
+   * False once this generation has been asked to stop: the body must not be sent.
+   */
+  beginShare(user: string): boolean {
+    if (this.quiescing.has(user)) return false
+    this.shareHolds.set(user, (this.shareHolds.get(user) ?? 0) + 1)
+    return true
+  }
+
+  /** The share POST has a status. A stop that was waiting can now signal. */
+  endShare(user: string): void {
+    const left = (this.shareHolds.get(user) ?? 0) - 1
+    if (left <= 0) this.shareHolds.delete(user)
+    else this.shareHolds.set(user, left)
+    if (left <= 0) this.flushStop(user)
   }
 
   /** Note traffic on a backend so the reaper leaves it alone. */
@@ -476,14 +586,17 @@ export class Supervisor {
    * @returns child arguments and environment.
    * @throws when the tenant's role does not resolve.
    */
-  private launchOf(record: Pick<TenantBackend, 'user' | 'home' | 'port'>): ReturnType<typeof tenantLaunch> {
+  private launchOf(record: Pick<TenantBackend, 'user' | 'home' | 'port'>, shareToken: string): ReturnType<typeof tenantLaunch> {
     const composition = this.compositionOf(record.user)
     const luopan = effectiveLuopan(this.config)
     const launchConfig = luopan === undefined ? this.config : { ...this.config, luopan }
-    return tenantLaunch(launchConfig, record, resolveTenantManagedRoots(record.home), composition)
+    return tenantLaunch(launchConfig, record, resolveTenantManagedRoots(record.home), composition, shareToken)
   }
 
   private async start(record: TenantBackend): Promise<TenantBackend> {
+    // An existing home is never re-provisioned, so a failed delete or a foreign
+    // generation must not start. The ready path checks this too.
+    this.assertAccountHome(record.user)
     // Only a first launch may inherit the approved default. Merely adding a
     // user or publishing a model never creates a home or grants any feature.
     assignNewTenantDefault(this.config, record.user, record.home)
@@ -498,9 +611,14 @@ export class Supervisor {
     const { workspacesRoot, scratchRoot, retiredRoot } = resolveTenantManagedRoots(record.home)
     ensureTenantProfile(record.home)
     for (const root of [workspacesRoot, scratchRoot, retiredRoot]) mkdirSync(root, { recursive: true })
+    // The home directory exists now, so a legacy home can take the current generation.
+    this.assertAccountHome(record.user)
     if (this.config.tempRoot !== '') mkdirSync(join(this.config.tempRoot, record.user), { recursive: true })
     record.port = await this.allocatePort(record.user)
-    if (this.stopped) throw new Error('gateway: shutting down')
+    if (this.stopped || isDeleting(record.user)) {
+      throw new Error(this.stopped ? 'gateway: shutting down' : `gateway: refusing to start ${record.user}: account deletion in progress`)
+    }
+    this.assertAccountHome(record.user)
     const { config } = this
     const log = createWriteStream(join(record.home, 'gateway-backend.log'), { flags: 'a' })
     // stop() ends this log before the child's last output and exit line arrive, and those
@@ -510,7 +628,9 @@ export class Supervisor {
     log.write(`\n=== ${new Date().toISOString()} spawn on port ${String(record.port)} ===\n`)
     let launch: ReturnType<Supervisor['launchOf']>
     try {
-      launch = this.launchOf(record)
+      // New token per launch. The previous grant for this name stops working.
+      const shareToken = issueShareToken(record.user, userPrincipal(this.config, record.user))
+      launch = this.launchOf(record, shareToken)
     } catch (error) {
       // Fail loud in the tenant's own log as well as to the caller: a role
       // typo must never read as a silent downgrade to some other entitlement.
@@ -520,12 +640,18 @@ export class Supervisor {
     }
     const { args, env } = launch
     record.signature = launchSignature(args, env)
+    const childEnv: NodeJS.ProcessEnv = { ...env }
+    delete childEnv.DSH_RUNNER_PLATFORM
+    delete childEnv.DSH_RUNNER_STOP_WAIT_MS
+    if (platformForTests !== undefined) childEnv.DSH_RUNNER_PLATFORM = platformForTests
+    if (runnerStopWaitForTests !== undefined) childEnv.DSH_RUNNER_STOP_WAIT_MS = String(runnerStopWaitForTests)
     const child = spawn(config.nodeExecutable, [join(GATEWAY_DIR, 'dist', 'tenant-runner.js'), config.nodeExecutable, ...args], {
       cwd: launch.cwd ?? config.repoRoot,
-      env,
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       windowsHide: true,
     })
+    this.nextGeneration(record)
     record.child = child
     record.log = log
     record.ready = false
@@ -551,6 +677,7 @@ export class Supervisor {
       this.storeCookies(record, await handshake(record.port, url.pathname + url.search))
       record.ready = true
       record.lastActivity = Date.now()
+      this.quiescing.delete(record.user)
       console.log(`gateway: backend for ${record.user} ready on 127.0.0.1:${String(record.port)}`)
       return record
     } catch (error) {
@@ -653,6 +780,27 @@ export class Supervisor {
     }
   }
 
+  /**
+   * Refuse a launch whose home is pending deletion or belongs to another generation.
+   * A running child that fails the check is signaled; deletion waits for the exit.
+   */
+  private assertAccountHome(user: string): void {
+    if (isDeleting(user)) throw new Error(`gateway: refusing to start ${user}: account deletion in progress`)
+    let principal: string | undefined
+    try {
+      principal = loadUsers(this.config.usersFile).get(user)?.sessionPrincipalId
+    } catch {
+      throw new Error(`gateway: refusing to start ${user}: account table is unreadable`)
+    }
+    try {
+      assertTenantHomeClaim(this.config.tenantRoot, user, principal)
+    } catch (error) {
+      const existing = this.backends.get(user)
+      if (existing?.child !== undefined) this.stop(existing, 'home is not owned by the current account')
+      throw error
+    }
+  }
+
   private stop(backend: TenantBackend, reason: string): void {
     const child = backend.child
     delete backend.child
@@ -664,10 +812,109 @@ export class Supervisor {
     backend.log?.write(`=== stopped by gateway: ${reason} ===\n`)
     backend.log?.end()
     delete backend.log
-    if (child.pid === undefined) return
-    // Windows has no process group, and the harness spawns its own children,
-    // so the whole tree has to go.
-    if (process.platform === 'win32') killTree(child.pid)
-    else child.kill('SIGTERM')
+    const generation = backend.generation ?? this.nextGeneration(backend)
+    if (child.pid === undefined) {
+      this.noteExit(backend.user, generation, true)
+      return
+    }
+    // An in-flight share must get its status before draining starts. Signaling
+    // now would drop the socket and turn a commit the backend already accepted
+    // into recipient_unavailable.
+    const signal = (): void => {
+      this.deferredStops.delete(backend.user)
+      this.armExit(backend.user, generation, child)
+      // Windows has no process group. Ask the runner to drain dsh first.
+      // taskkill happens only after a timeout or a non-graceful report.
+      // SIGTERM is not an exit; armExit waits for one.
+      try {
+        if (supervisorPlatform() === 'win32') child.send({ type: 'tenant-stop', id: randomUUID() })
+        else child.kill('SIGTERM')
+      } catch {
+        // The exit watcher still settles, on the event or on the timeout.
+      }
+    }
+    this.quiescing.add(backend.user)
+    if ((this.shareHolds.get(backend.user) ?? 0) === 0) signal()
+    else this.deferredStops.set(backend.user, signal)
   }
+
+  /** Run a deferred process signal once. A second call is a no-op. */
+  private flushStop(user: string): void {
+    const signal = this.deferredStops.get(user)
+    if (signal === undefined) return
+    this.deferredStops.delete(user)
+    signal()
+  }
+
+  /** One spawn. Stop and delete share this number; the next spawn gets the next one. */
+  private nextGeneration(backend: TenantBackend): number {
+    const generation = (backend.generation ?? 0) + 1
+    backend.generation = generation
+    return generation
+  }
+
+  /** Remember an exit that has already happened. A later real exit of this same spawn must not be overwritten. */
+  private noteExit(user: string, generation: number, exited: boolean): void {
+    if (this.exitGates.get(user)?.generation === generation) return
+    this.exitGates.set(user, { generation, promise: Promise.resolve(exited) })
+  }
+
+  /**
+   * Resolve when this spawn's runner reports that the dsh tree has exited.
+   * The wrapper's own exit is not that report: a runner can die while dsh is still alive.
+   * A gate left by an older spawn is not reused.
+   */
+  private armExit(user: string, generation: number, child: ChildProcess): void {
+    if (this.exitGates.get(user)?.generation === generation) return
+    const timeoutMs = this.backendExitWaitMs()
+    this.exitGates.set(user, { generation, promise: new Promise(resolve => {
+      let settled = false
+      let proved = false
+      let grace: NodeJS.Timeout | undefined
+      const finish = (exited: boolean): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        clearTimeout(grace)
+        if (!exited && supervisorPlatform() === 'win32' && child.pid !== undefined) killTree(child.pid)
+        resolve(exited)
+      }
+      const timer = setTimeout(() => { finish(false) }, timeoutMs)
+      timer.unref()
+      child.on('message', (message: unknown) => {
+        const proof = acceptedTreeExit(message)
+        if (proof === undefined) return
+        if (proof.ok && proof.graceful) {
+          proved = true
+          if (child.exitCode != null || child.signalCode != null) finish(true)
+          return
+        }
+        finish(false)
+      })
+      child.once('exit', () => {
+        // The exit close can be observed before the ipc message is parsed.
+        setImmediate(() => {
+          if (proved || settled) { finish(proved); return }
+          grace = setTimeout(() => { finish(false) }, 50)
+          grace.unref()
+        })
+      })
+    }) })
+  }
+}
+
+/** The runner sends this only after dsh has exited. Home deletion needs both flags. */
+function acceptedTreeExit(message: unknown): { readonly ok: boolean, readonly graceful: boolean } | undefined {
+  if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+    console.warn('gateway: ignored tenant ipc')
+    return undefined
+  }
+  const row = message as Record<string, unknown>
+  const codeOk = row.code === null || (typeof row.code === 'number' && Number.isInteger(row.code))
+  if (row.type !== 'tenant-tree-exit' || Object.keys(row).length !== 4
+    || typeof row.ok !== 'boolean' || typeof row.graceful !== 'boolean' || !codeOk) {
+    console.warn('gateway: ignored tenant ipc')
+    return undefined
+  }
+  return { ok: row.ok, graceful: row.graceful }
 }

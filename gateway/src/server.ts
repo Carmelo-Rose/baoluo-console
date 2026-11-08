@@ -9,7 +9,9 @@
  *   POST /__gw/link     consume the link, mint `dsh-gw`, redirect to /
  *   GET  /__gw/status   identify a Gateway deployment without exposing identity
  *   GET  /__gw/whoami   the signed-in user as JSON, for the tenant's sidebar account menu
+ *   GET  /__gw/directory  login names for the workbench share picker
  *   POST /__gw/prepare  start the signed-in account's backend; see {@link Gateway.prepare}
+ *   POST /__gw/internal/report-shares  loopback report copy, bearer token, not a browser cookie
  *   /__gw/admin*        the admin console, for holders of an `admin.roles` role
  *   *                   require `dsh-gw`; a document whose backend is not ready gets the
  *                       waiting page, and everything else proxies to that user's backend
@@ -25,11 +27,12 @@ import { effectiveRole } from './admin-authorization.ts'
 import { handleAdminRequest, isAdminPath, shouldOfferConsole } from './admin-routes.ts'
 import type { GatewayConfig } from './config.ts'
 import { effectiveLuopan } from './console-settings.ts'
-import { readBody } from './http-body.ts'
+import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { InternalAdmin } from './internal-admin.ts'
 import { consumeLoginLink, LOGIN_LINK_PATH, peekLoginLink } from './login-links.ts'
 import { renderAccountPage, renderLinkConfirmPage, renderLoginPage, renderStatusPage, renderWaitingPage } from './login-page.ts'
 import { handleLuopanDelivery, LUOPAN_DELIVERIES_PATH } from './luopan-deliveries.ts'
+import { handleReportShare, REPORT_SHARES_PATH } from './report-shares.ts'
 import { reportDestination, signReportReturn, verifyReportReturn } from './report-return.ts'
 import { proxyHttp, proxyUpgrade } from './proxy.ts'
 import {
@@ -45,6 +48,8 @@ const LOGIN_PATH = '/__gw/login'
 const LOGOUT_PATH = '/__gw/logout'
 const STATUS_PATH = '/__gw/status'
 const WHOAMI_PATH = '/__gw/whoami'
+/** Login-name list for the workbench share picker. Gateway-owned; never proxied. */
+const DIRECTORY_PATH = '/__gw/directory'
 /** Starts only the signed-in account's backend. See {@link Gateway.prepare}. */
 const PREPARE_PATH = '/__gw/prepare'
 
@@ -238,13 +243,22 @@ export class Gateway {
       res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ gateway: true }))
       return
     }
-    // The collector's delivery route answers before the login cookie check:
-    // it carries its own loopback-plus-token authentication. Everything else
-    // on this listener requires a signed-in user.
+    // Luopan and report-share authenticate themselves (loopback, plus a token
+    // the browser cannot relay). The directory checks the login cookie itself
+    // so a signed-out caller gets 401 rather than a login redirect.
     if (path === LUOPAN_DELIVERIES_PATH) {
       await handleLuopanDelivery(req, res, { config: this.config, supervisor: this.supervisor })
       return
     }
+    if (path === REPORT_SHARES_PATH) {
+      await handleReportShare(req, res, { config: this.config, supervisor: this.supervisor })
+      return
+    }
+    if (path === DIRECTORY_PATH) {
+      this.directory(req, res)
+      return
+    }
+    // Everything else on this listener requires a signed-in user.
     const user = this.sessionUser(req, res)
     if (user === undefined) {
       this.refuse(req, res, path)
@@ -285,6 +299,7 @@ export class Gateway {
 
   private async login(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
     if (body === undefined) {
       sendHtml(res, 400, renderLoginPage('请求无效，请重试。'))
       return
@@ -341,6 +356,7 @@ export class Gateway {
       return
     }
     const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
     const link = consumeLoginLink(this.config, body === undefined ? undefined : new URLSearchParams(body).get('t'))
     const account = link === undefined ? undefined : loadUsers(this.config.usersFile).get(link.user)
     // A link issued for an older account incarnation signs nobody in.
@@ -351,6 +367,28 @@ export class Gateway {
     console.log(`gateway: ${link.user} signed in with a login link from ${req.socket.remoteAddress ?? 'unknown'}`)
     const session = mintSession(this.secret, link.user, this.config.sessionMaxAgeMs, account.sessionPrincipalId)
     redirect(res, '/', { 'set-cookie': serializeSessionCookie(session) })
+  }
+
+  /**
+   * `GET /__gw/directory`. The session cookie is the only identity. Console
+   * administrator accounts are not rows in users.yaml, so they are absent.
+   * Gateway admin-role tenants are ordinary rows and stay in the list.
+   */
+  private directory(req: IncomingMessage, res: ServerResponse): void {
+    const user = this.sessionUser(req, res)
+    if (user === undefined) {
+      sendJson(res, 401, { error: 'unauthorized' })
+      return
+    }
+    if (req.method !== 'GET') {
+      res.writeHead(405, { allow: 'GET', 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
+    const users = [...loadUsers(this.config.usersFile).values()]
+      .map(account => ({ name: account.name, displayName: account.displayName ?? '' }))
+      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+    sendJson(res, 200, { users })
   }
 
   /** Turn away an unauthenticated request without letting it reach a backend. */
@@ -396,6 +434,7 @@ export class Gateway {
       return
     }
     const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
     if (body === undefined) {
       sendJson(res, 400, { error: 'invalid', message: '请求无效，请重试。' })
       return

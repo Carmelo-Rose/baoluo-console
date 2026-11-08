@@ -1,0 +1,15 @@
+{
+  "packages": [
+    "@deepseek-ai/dsh-experimental-tool-dewu-bridge",
+    "@deepseek-ai/dsh-experimental-tool-dewu-sourcing",
+    "@deepseek-ai/dsh-experimental-tool-luopan",
+    "@deepseek-ai/dsh-experimental-ui-dewu-sourcing",
+    "@deepseek-ai/dsh-experimental-ui-tool-luopan",
+    "@deepseek-ai/dsh-product-compliance",
+    "@deepseek-ai/dsh-product-pipeline",
+    "@deepseek-ai/dsh-tool-product-compliance",
+    "@deepseek-ai/dsh-tool-product-pipeline",
+    "@deepseek-ai/dsh-ui-product-compliance",
+    "@deepseek-ai/dsh-ui-product-pipeline"
+  ]
+}

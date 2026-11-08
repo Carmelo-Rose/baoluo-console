@@ -7,25 +7,30 @@
  * response a caller actually receives, not on an internal call.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { IncomingMessage, ServerResponse, type OutgoingHttpHeader, type OutgoingHttpHeaders } from 'node:http'
 import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { handleAdminRequest, isAdminPath } from '../src/admin-routes.ts'
+import { resetTenantLifecycleForTests } from '../src/tenant-lifecycle.ts'
 import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate } from '../src/console-settings.ts'
 import { modelProviderLaunch, modelProvidersFile, putModelProvider, syncModelCredentials } from '../src/model-providers.ts'
 import { consumeLoginLink, issueLoginLink } from '../src/login-links.ts'
+import { authenticateShareToken, issueShareToken } from '../src/share-token.ts'
 import { captureUserSubject } from '../src/users.ts'
+import * as tenantTemplate from '../src/tenant-template.ts'
 import { loadUsers } from '../src/users.ts'
 import type { GatewayConfig } from '../src/config.ts'
 import { Supervisor, tenantLaunch, launchSignature, type TenantBackend } from '../src/supervisor.ts'
+import { assertTenantHomeClaim, provisionTenantHome } from '../src/tenant-template.ts'
 import { isJsExpr, loadCordisYaml } from '../src/cordis-yaml.ts'
 
 const roots: string[] = []
 
 afterEach(() => {
+  resetTenantLifecycleForTests()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -474,6 +479,96 @@ describe('deleting a user', () => {
     expect((res.json().done as string[])).toContain('租户目录已删除')
   })
 
+  it('recreates the same login on a new home that has none of the deleted copy', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const home = join(config.tenantRoot, 'bob')
+    const copy = join(home, 'received', 'report.json')
+    mkdirSync(join(home, 'received'), { recursive: true })
+    writeFileSync(copy, 'old-copy')
+    const deleted = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
+    expect(deleted.status).toBe(200)
+    expect(existsSync(copy)).toBe(false)
+
+    const created = await call(config, 'ann', request('POST', '/__gw/admin/api/users', {
+      origin: `http://${HOST}`,
+      body: { users: [{ name: 'bob' }] },
+    }))
+    expect(created.status).toBe(200)
+    expect((created.json().results as { ok: boolean }[])[0]?.ok).toBe(true)
+    expect(existsSync(copy)).toBe(false)
+
+    const template = join(config.repoRoot, 'template')
+    mkdirSync(template)
+    writeFileSync(join(template, 'profile.yaml'), 'fresh\n')
+    expect(provisionTenantHome(template, home)).toBe(true)
+    expect(readFileSync(join(home, 'profile.yaml'), 'utf8')).toBe('fresh\n')
+    expect(existsSync(copy)).toBe(false)
+  })
+
+  it('refuses to recreate or launch a name whose home delete failed', async () => {
+    const config = deployment(principals())
+    const home = join(config.tenantRoot, 'bob')
+    const copy = join(home, 'received', 'report.json')
+    mkdirSync(join(home, 'received'), { recursive: true })
+    writeFileSync(copy, 'old-copy')
+    const subject = captureUserSubject(config.usersFile, 'bob')
+    const { token } = issueLoginLink(config, subject)
+    const share = issueShareToken('bob', subject.sessionPrincipalId)
+    const failDelete = vi.spyOn(tenantTemplate, 'deleteTenantHome').mockImplementation(target => {
+      rmSync(join(target, 'received', 'report.json'), { force: true })
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+    })
+    try {
+      const deleted = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
+      expect(deleted.status).toBe(200)
+      const body = deleted.json()
+      const warnings = body.warnings as string[]
+      expect(body.ok === false || warnings.length > 0).toBe(true)
+      expect(warnings.join('\n')).toMatch(/租户目录删除失败/u)
+      expect(existsSync(home)).toBe(true)
+      expect(existsSync(join(config.tenantRoot, '.home-delete-failed-bob'))).toBe(true)
+      expect(existsSync(join(config.tenantRoot, '.login-deleted-bob'))).toBe(true)
+      expect(loadUsers(config.usersFile).has('bob')).toBe(false)
+      expect(loadUsers(config.usersFile).get('bob')?.sessionPrincipalId).toBeUndefined()
+      expect(authenticateShareToken(share, config.usersFile)).toBeUndefined()
+      expect(consumeLoginLink(config, token)).toBeUndefined()
+    } finally {
+      failDelete.mockRestore()
+    }
+
+    const created = await call(config, 'ann', request('POST', '/__gw/admin/api/users', {
+      origin: `http://${HOST}`,
+      body: { users: [{ name: 'bob' }] },
+    }))
+    expect(created.status).toBe(200)
+    expect((created.json().results as { name: string, ok: boolean, error?: string }[])[0]).toMatchObject({
+      name: 'bob',
+      ok: false,
+      error: '租户目录上次删除失败，不能重建同名账号',
+    })
+    expect(loadUsers(config.usersFile).has('bob')).toBe(false)
+    expect(existsSync(home)).toBe(true)
+    expect(existsSync(join(config.tenantRoot, '.home-delete-failed-bob'))).toBe(true)
+
+    const pool = new Supervisor(config)
+    try {
+      await expect(pool.ensureReady('bob')).rejects.toThrow(/refusing to start bob: the previous home could not be deleted/u)
+    } finally {
+      pool.shutdown()
+    }
+    expect(existsSync(home)).toBe(true)
+    expect(existsSync(join(config.tenantRoot, '.home-delete-failed-bob'))).toBe(true)
+
+    rmSync(home, { recursive: true, force: true })
+    const recovered = await call(config, 'ann', request('POST', '/__gw/admin/api/users', {
+      origin: `http://${HOST}`,
+      body: { users: [{ name: 'bob' }] },
+    }))
+    expect((recovered.json().results as { ok: boolean }[])[0]?.ok).toBe(true)
+    expect(existsSync(copy)).toBe(false)
+    expect(existsSync(join(config.tenantRoot, '.home-delete-failed-bob'))).toBe(false)
+  })
+
   it('revokes any outstanding login link for the deleted user', async () => {
     const config = deployment(ADMIN_AND_MEMBER)
     const { token } = issueLoginLink(config, captureUserSubject(config.usersFile, 'bob'))
@@ -813,5 +908,134 @@ describe('an unserved admin subpath', () => {
   it('is a 404 like any other', async () => {
     const config = deployment(ADMIN_AND_MEMBER)
     expect((await call(config, 'ann', request('GET', '/__gw/admin/api/nope'))).status).toBe(404)
+  })
+})
+
+const ADA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+const BOB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
+const ANN = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1'
+
+function principals(bob = ADA): string {
+  return `users:
+  - name: ann
+    password: x
+    role: admin
+    sessionPrincipalId: ${ANN}
+  - name: bob
+    role: member
+    sessionPrincipalId: ${bob}
+`
+}
+
+describe('home deletion fails closed', () => {
+  it('does not delete the account when the pending marker cannot be written', async () => {
+    const config = deployment(principals())
+    const home = join(config.tenantRoot, 'bob')
+    const copy = join(home, 'received', 'report.json')
+    mkdirSync(join(home, 'received'), { recursive: true })
+    writeFileSync(copy, 'old-copy')
+    writeFileSync(join(home, '.gateway-home-owner'), `${ADA}\n`, { mode: 0o600 })
+    chmodSync(config.tenantRoot, 0o555)
+    try {
+      const deleted = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
+      expect(deleted.status).toBe(400)
+      expect(deleted.json().error).toBe('删除标记写失败，账号未删除')
+      expect(String(deleted.json().error)).not.toContain(ADA)
+      expect(loadUsers(config.usersFile).get('bob')?.sessionPrincipalId).toBe(ADA)
+      expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+      expect(existsSync(join(config.tenantRoot, '.home-delete-failed-bob'))).toBe(false)
+    } finally {
+      chmodSync(config.tenantRoot, 0o755)
+    }
+    writeFileSync(config.usersFile, principals(BOB))
+    const pool = new Supervisor(config)
+    try {
+      await expect(pool.ensureReady('bob')).rejects.toThrow(/not owned by the current account/u)
+    } finally {
+      pool.shutdown()
+    }
+    expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+    const restarted = new Supervisor(config)
+    try {
+      await expect(restarted.ensureReady('bob')).rejects.toThrow(/not owned by the current account/u)
+    } finally {
+      restarted.shutdown()
+    }
+    expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+  })
+
+  it('keeps a hand-edited row off a leftover home when the marker is still there', async () => {
+    const config = deployment(principals())
+    const home = join(config.tenantRoot, 'bob')
+    const copy = join(home, 'received', 'report.json')
+    mkdirSync(join(home, 'received'), { recursive: true })
+    writeFileSync(copy, 'old-copy')
+    writeFileSync(join(config.tenantRoot, '.home-delete-failed-bob'), '')
+    writeFileSync(config.usersFile, principals(BOB))
+    const pool = new Supervisor(config)
+    try {
+      try {
+        await pool.ensureReady('bob')
+        throw new Error('started')
+      } catch (error) {
+        const message = error instanceof Error ? error.message : ''
+        expect(message).toMatch(/refusing to start bob/u)
+        expect(message).not.toContain(ADA)
+        expect(message).not.toContain(BOB)
+      }
+    } finally {
+      pool.shutdown()
+    }
+    expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+    const empty = join(config.tenantRoot, 'ada')
+    mkdirSync(empty)
+    writeFileSync(join(config.tenantRoot, '.home-delete-failed-ada'), '')
+    writeFileSync(config.usersFile, `${principals(BOB)}  - name: ada\n    sessionPrincipalId: ${ADA}\n`)
+    const again = new Supervisor(config)
+    try {
+      await expect(again.ensureReady('ada')).rejects.toThrow(/previous home could not be deleted/u)
+    } finally {
+      again.shutdown()
+    }
+  })
+
+  it('stays blocked when a pending marker cannot be removed', async () => {
+    const config = deployment(principals())
+    mkdirSync(config.tenantRoot, { recursive: true })
+    writeFileSync(join(config.tenantRoot, '.home-delete-failed-bob'), '')
+    chmodSync(config.tenantRoot, 0o555)
+    const pool = new Supervisor(config)
+    try {
+      await expect(pool.ensureReady('bob')).rejects.toThrow(/previous home could not be deleted/u)
+    } finally {
+      pool.shutdown()
+      chmodSync(config.tenantRoot, 0o755)
+    }
+  })
+
+  it('claims a legacy home once and refuses a different generation', () => {
+    const config = deployment(principals())
+    const home = join(config.tenantRoot, 'bob')
+    const copy = join(home, 'received', 'report.json')
+    mkdirSync(join(home, 'received'), { recursive: true })
+    writeFileSync(copy, 'old-copy')
+    expect(() => { assertTenantHomeClaim(config.tenantRoot, 'bob', ADA) }).not.toThrow()
+    expect(readFileSync(join(home, '.gateway-home-owner'), 'utf8').trim()).toBe(ADA)
+    expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+    expect(() => { assertTenantHomeClaim(config.tenantRoot, 'bob', BOB) }).toThrow(/not owned by the current account/u)
+    expect(() => { assertTenantHomeClaim(config.tenantRoot, 'bob', undefined) }).toThrow(/not owned by the current account/u)
+    expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+    writeFileSync(join(home, '.gateway-home-owner'), 'not-a-generation\n')
+    expect(() => { assertTenantHomeClaim(config.tenantRoot, 'bob', ADA) }).toThrow(/not owned by the current account/u)
+    const legacy = join(config.tenantRoot, 'ada')
+    mkdirSync(legacy)
+    writeFileSync(join(legacy, 'note.txt'), 'kept')
+    expect(() => { assertTenantHomeClaim(config.tenantRoot, 'ada', undefined) }).not.toThrow()
+    expect(existsSync(join(legacy, '.gateway-home-owner'))).toBe(false)
+    expect(readFileSync(join(legacy, 'note.txt'), 'utf8')).toBe('kept')
+    const fresh = join(config.tenantRoot, 'cara')
+    mkdirSync(fresh)
+    expect(() => { assertTenantHomeClaim(config.tenantRoot, 'cara', ADA) }).not.toThrow()
+    expect(readFileSync(join(fresh, '.gateway-home-owner'), 'utf8').trim()).toBe(ADA)
   })
 })

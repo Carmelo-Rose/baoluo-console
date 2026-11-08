@@ -13,7 +13,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createReadStream, statSync, watchFile, unwatchFile } from 'node:fs'
+import { createReadStream, existsSync, statSync, watchFile, unwatchFile } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
   AdminAuthorizationError, applyUserDelete, applyUserRoleChange, assertAdmin, assertSameOrigin, effectiveRole, isAdmin, prepareUserDelete,
@@ -34,12 +34,14 @@ import {
   loadConsoleSettings, REASONING_EFFORTS, removeLuopanRecipientEverywhere, setLuopanRecipients, setReasoningEffort,
   setTenantTemplate,
 } from './console-settings.ts'
-import { cacheBody, readBody } from './http-body.ts'
+import { BODY_TOO_LARGE, cacheBody, PayloadTooLargeError, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { getLuopanBackfill, previewLuopanBackfill, startLuopanBackfill } from './luopan-backfill.ts'
 import { ModelMutationBusyError, withModelMutationLock } from './model-mutation-lock.ts'
 import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
+import { revokeShareToken } from './share-token.ts'
 import { resolveRolePatches, resolveTenantManagedRoots, type Supervisor } from './supervisor.ts'
-import { deleteTenantHome, describeTemplate } from './tenant-template.ts'
+import { beginDeleting, endDeleting, isDeleting, whenIdle } from './tenant-lifecycle.ts'
+import { bindUnstampedHome, clearHomeDeleteFailed, clearLoginDeleted, deleteTenantHome, describeTemplate, homeDeleteBlocked, markHomeDeleteFailed, markLoginDeleted, releaseDeletedLogin } from './tenant-template.ts'
 import { ensureUser, isValidUsername, loadUsers, resetUserPasswordToDefault, upsertUser } from './users.ts'
 import { readProductTemplateNames, setProductShelfName, setProductTemplateName } from './product-template-names.ts'
 import { readProductTemplateUsage } from './product-template-usage.ts'
@@ -92,6 +94,7 @@ function sendNotFound(res: ServerResponse): void {
 /** Read and parse a JSON body, or undefined when it is absent or malformed. */
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
   const body = await readBody(req, MAX_BODY_BYTES)
+  if (body === BODY_TOO_LARGE) throw new PayloadTooLargeError()
   if (body === undefined || body.trim() === '') return undefined
   try {
     const parsed: unknown = JSON.parse(body)
@@ -304,6 +307,12 @@ function addUser(context: AdminContext, row: unknown): void {
   if (displayName !== undefined && typeof displayName !== 'string') throw new Error('gateway admin: "displayName" must be a string')
   if (role !== undefined && typeof role !== 'string') throw new Error('gateway admin: "role" must be a string')
   if (loadUsers(config.usersFile).has(name)) throw new Error('已存在')
+  // A leftover directory, a pending marker, or a deletion this process has not
+  // finished would become this row's home or a launch that returns 502.
+  // Checked before homeDeleteBlocked, which clears a marker once the home is gone.
+  if (isDeleting(name) || homeDeleteBlocked(config.tenantRoot, name) || existsSync(join(config.tenantRoot, name)) || !releaseDeletedLogin(config.tenantRoot, name)) {
+    throw new Error('租户目录上次删除失败，不能重建同名账号')
+  }
   // Validated before anything is written, so a bad role never leaves a half-added row.
   const bases = consoleRoleBases(loadConsoleState(config))
   if (role !== undefined && role !== '' && Object.keys(config.rolePatches).length > 0
@@ -602,36 +611,70 @@ function preflightUserDelete(config: GatewayConfig, actor: string, name: string)
  * Apply `DELETE /api/users/<name>`: remove the row from users.yaml, then tear
  * down everything that name owned.
  *
- * The pure preflight runs the authorization and lockout guard first. The
- * registry assignment is then removed under its lock while the user row is
- * deleted; a failed user write restores the registry before releasing the lock.
- * Once the row is gone the rest is best-effort cleanup of derived
- * state: the backend is stopped (so the directory delete below is not
- * fighting open file handles), the tenant directory is erased, outstanding
- * login links are revoked, and the name is dropped from any console-owned
- * luopan recipient list. A failure past that point is reported as a warning
- * rather than undone, because the row is already gone and nobody could sign
- * in as that name again regardless.
+ * The pending marker and the deleted-login record are written before the row
+ * or the directory is removed. If either write fails, the account is left as
+ * it was. The share token is revoked before the wait. Deletion then waits
+ * until the tenant runner reports that the dsh process tree has exited. The
+ * wrapper exiting is not enough. The home is removed only after that report.
+ * A timeout or a failed home delete keeps the pending marker. The deleted-login
+ * record stays until the admin API recreates the name and the home is absent.
  * @param context - config, backend pool, and the acting admin.
  * @param name - login name to delete.
  * @returns what was cleaned up, and any step that failed.
  */
-function deleteUser(context: AdminContext, name: string): DeleteResult {
+async function deleteUser(context: AdminContext, name: string): Promise<DeleteResult> {
   const { config, supervisor, user: actor } = context
   preflightUserDelete(config, actor, name)
-  withTenantModelAssignmentRemoved(config, name, () => applyUserDelete(config, actor, name))
+  const home = join(config.tenantRoot, name)
+  beginDeleting(name)
+  // Before the wait, so a bearer still held by the dying process cannot be used through the gateway.
+  revokeShareToken(name)
+  try {
+    // Best-effort generation stamp. The marker outside the home is the gate.
+    try { bindUnstampedHome(home, loadUsers(config.usersFile).get(name)?.sessionPrincipalId) } catch { /* marker write below is what refuses the delete */ }
+    markHomeDeleteFailed(config.tenantRoot, name)
+    markLoginDeleted(config.tenantRoot, name)
+  } catch {
+    try { clearHomeDeleteFailed(config.tenantRoot, name) } catch { /* the row was not removed */ }
+    try { clearLoginDeleted(config.tenantRoot, name) } catch { /* the row was not removed */ }
+    await whenIdle(name)
+    endDeleting(name)
+    throw new Error('删除标记写失败，账号未删除')
+  }
+  try {
+    withTenantModelAssignmentRemoved(config, name, () => applyUserDelete(config, actor, name))
+  } catch (error) {
+    // The row is still there. A marker left behind would lock the live account out.
+    try { clearHomeDeleteFailed(config.tenantRoot, name) } catch { /* the row was not removed */ }
+    try { clearLoginDeleted(config.tenantRoot, name) } catch { /* the row was not removed */ }
+    await whenIdle(name)
+    endDeleting(name)
+    throw error
+  }
+  await whenIdle(name)
+  await supervisor.awaitPendingStart(name)
   const done: string[] = ['users.yaml 中的账号已删除']
   const warnings: string[] = []
-
-  if (supervisor.stopTenant(name, `deleted from the admin console by ${actor}`)) {
-    done.push('正在运行的后端已停止')
-  }
-
-  try {
-    deleteTenantHome(join(config.tenantRoot, name))
-    done.push('租户目录已删除')
-  } catch (error) {
-    warnings.push(`租户目录删除失败：${error instanceof Error ? error.message : String(error)}`)
+  const stopped = supervisor.stopTenant(name, `deleted from the admin console by ${actor}`)
+  const exited = await supervisor.awaitTenantExit(name)
+  if (stopped && exited) done.push('正在运行的后端已停止')
+  if (!exited) {
+    warnings.push('后端未退出，租户目录未删除')
+  } else {
+    try {
+      deleteTenantHome(home)
+      if (existsSync(home)) throw new Error('租户目录仍在')
+      try {
+        clearHomeDeleteFailed(config.tenantRoot, name)
+      } catch {
+        warnings.push('删除标记清理失败')
+      }
+      if (!existsSync(home)) done.push('租户目录已删除')
+    } catch (error) {
+      warnings.push(`租户目录删除失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    // The process is gone. The marker, when it is still there, blocks the next start.
+    endDeleting(name)
   }
 
   revokeLoginLinks(config, name)
@@ -701,6 +744,7 @@ export async function handleAdminRequest(
     // Finish receiving the body before owning the cross-process lock. The
     // dispatcher will read these same bytes after its locked revision check.
     const body = await readBody(req, MAX_BODY_BYTES)
+    if (body === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
     if (body === undefined) { sendJson(res, 400, { error: 'invalid request body' }); return }
     cacheBody(req, body)
     await withModelMutationLock(context.config, async () => {
@@ -714,6 +758,11 @@ export async function handleAdminRequest(
 }
 
 function sendAdminError(res: ServerResponse, error: unknown): void {
+  if (error instanceof PayloadTooLargeError) {
+    if (!res.headersSent) sendPayloadTooLarge(res)
+    else res.end()
+    return
+  }
   if (error instanceof AdminAuthorizationError && error.refusal === 'not-admin') {
     sendNotFound(res)
     return
@@ -952,8 +1001,8 @@ async function dispatchAdminRequest(
       return
     }
     if (userMatch?.[1] !== undefined && method === 'DELETE') {
-      const result = deleteUser(context, decodeURIComponent(userMatch[1]))
-      sendJson(res, 200, { ok: true, ...result })
+      const result = await deleteUser(context, decodeURIComponent(userMatch[1]))
+      sendJson(res, 200, { ok: result.warnings.length === 0, ...result })
       return
     }
 

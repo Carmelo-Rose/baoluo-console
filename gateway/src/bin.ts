@@ -20,6 +20,8 @@
  * Traffic is plain HTTP: cookies and prompts cross the LAN in the clear.
  */
 
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { networkInterfaces } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { loadGatewayConfig } from './config.ts'
@@ -86,6 +88,14 @@ function takeRoleFlag(args: readonly string[]): { positionals: string[]; role?: 
   return { positionals, ...role === undefined ? {} : { role } }
 }
 
+/** A new row must not be given a home a previous delete failed to erase. */
+function leftoverHome(config: ReturnType<typeof loadGatewayConfig>, name: string): boolean {
+  if (loadUsers(config.usersFile).has(name)) return false
+  if (!existsSync(join(config.tenantRoot, name))) return false
+  process.stderr.write(`gateway: refusing to recreate ${name}: the previous home could not be deleted\n`)
+  return true
+}
+
 /** The address a LAN colleague most likely reaches this machine at: a private IPv4, else any external one. */
 function lanAddress(): string | undefined {
   const addresses = Object.values(networkInterfaces())
@@ -114,6 +124,7 @@ async function link(args: readonly string[]): Promise<number> {
       return 2
     }
   }
+  if (leftoverHome(config, name)) return 2
   const displayName = values.get('display')
   const existed = ensureUser(config.usersFile, name, {
     ...displayName === undefined ? {} : { displayName },
@@ -136,6 +147,7 @@ async function adduser(args: readonly string[]): Promise<number> {
     process.stderr.write('gateway: adduser needs a login name\n')
     return 2
   }
+  if (leftoverHome(config, name)) return 2
   const password = positionals[1] ?? await promptPassword()
   const replaced = await upsertUser(config.usersFile, name, password, role)
   process.stdout.write(`gateway: ${replaced ? 'reset password for' : 'added'} ${name} in ${config.usersFile}\n`)

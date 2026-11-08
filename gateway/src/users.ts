@@ -179,7 +179,7 @@ function parseUsers(content: string, file: string): Map<string, GatewayUser> {
 /** Build a row, leaving out every field whose value is undefined. */
 const SESSION_PRINCIPAL_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 
-function isSessionPrincipalId(value: string): boolean {
+export function isSessionPrincipalId(value: string): boolean {
   return SESSION_PRINCIPAL_ID_PATTERN.test(value)
 }
 

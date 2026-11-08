@@ -14,10 +14,11 @@
  * already provisioned.
  */
 
-import { cpSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { basename, join, relative, sep } from 'node:path'
 import yaml from 'js-yaml'
+import { isSessionPrincipalId } from './users.ts'
 
 const CREDENTIALS_FILE = '.credentials.yaml'
 
@@ -127,4 +128,157 @@ export function provisionTenantHome(template: string, home: string): boolean {
  */
 export function deleteTenantHome(home: string): void {
   rmSync(home, { recursive: true, force: true })
+}
+
+/** Marker beside the homes. Login names cannot start with `.`, so this is not itself a home. */
+function failedHomeDeleteMarker(tenantRoot: string, name: string): string {
+  return join(tenantRoot, `.home-delete-failed-${name}`)
+}
+
+/** Stays after a successful delete. Only the admin API removes it, and only when the home is gone. */
+function deletedLoginMarker(tenantRoot: string, name: string): string {
+  return join(tenantRoot, `.login-deleted-${name}`)
+}
+
+/**
+ * Ownership stamp inside a home. One line, the account's `sessionPrincipalId`.
+ * It is not a new identity and it is never put on an HTTP response.
+ *
+ * A home with no stamp was created before stamps existed. When no pending-delete
+ * marker is present, the current users.yaml row for that login name claims it
+ * once, and the stamp is written before the backend is launched. A stamp that
+ * does not match the current row, an unreadable stamp, or a pending marker
+ * refuses the claim. Leftover bytes stay on disk; this does not read credentials.
+ */
+const HOME_OWNER_FILE = '.gateway-home-owner'
+
+function homeOwnerFile(home: string): string {
+  return join(home, HOME_OWNER_FILE)
+}
+
+type HomeOwner = 'missing' | 'invalid' | string
+
+function readHomeOwner(home: string): HomeOwner {
+  const file = homeOwnerFile(home)
+  if (!existsSync(file)) return 'missing'
+  try {
+    if (statSync(file).size > 80) return 'invalid'
+    const text = readFileSync(file, 'utf8').trim()
+    return isSessionPrincipalId(text) ? text : 'invalid'
+  } catch {
+    return 'invalid'
+  }
+}
+
+/** Write the generation that may launch this home. A mismatch is left untouched. */
+export function bindUnstampedHome(home: string, principal: string | undefined): void {
+  if (principal === undefined || !existsSync(home)) return
+  if (readHomeOwner(home) !== 'missing') return
+  const temporary = join(home, `.gateway-home-owner.${randomBytes(4).toString('hex')}.tmp`)
+  writeFileSync(temporary, `${principal}\n`, { mode: 0o600 })
+  renameSync(temporary, homeOwnerFile(home))
+}
+
+/**
+ * Refuse to launch when this login name's home is a leftover from another generation.
+ * A missing home is fine. A legacy home with no stamp is claimed for `principal`.
+ * @param tenantRoot - directory that holds every tenant home.
+ * @param name - login name.
+ * @param principal - current `sessionPrincipalId`, when the row has one.
+ */
+export function assertTenantHomeClaim(tenantRoot: string, name: string, principal: string | undefined): void {
+  if (homeDeleteBlocked(tenantRoot, name)) {
+    throw new Error(`gateway: refusing to start ${name}: the previous home could not be deleted`)
+  }
+  // A directory that shows up after the login was deleted is not a legacy home.
+  if (loginWasDeleted(tenantRoot, name)) {
+    throw new Error(`gateway: refusing to start ${name}: the login was deleted`)
+  }
+  const home = join(tenantRoot, name)
+  if (!existsSync(home)) return
+  const owner = readHomeOwner(home)
+  if (owner === 'missing') {
+    if (principal !== undefined) bindUnstampedHome(home, principal)
+    return
+  }
+  if (owner !== principal) {
+    throw new Error(`gateway: refusing to start ${name}: home is not owned by the current account`)
+  }
+}
+
+/**
+ * Remember that `name`'s home survived a delete. `provisionTenantHome` keeps an
+ * existing directory, so a recreated row would otherwise be started on it.
+ * @param tenantRoot - directory that holds every tenant home.
+ * @param name - login name whose home delete failed.
+ */
+export function markHomeDeleteFailed(tenantRoot: string, name: string): void {
+  mkdirSync(tenantRoot, { recursive: true })
+  writeFileSync(failedHomeDeleteMarker(tenantRoot, name), '', { mode: 0o600 })
+}
+
+/** Drop the failed-delete marker after the home is actually gone. */
+export function clearHomeDeleteFailed(tenantRoot: string, name: string): void {
+  rmSync(failedHomeDeleteMarker(tenantRoot, name), { force: true })
+}
+
+/** Remember that this login was deleted, even when its directory is later removed. */
+export function markLoginDeleted(tenantRoot: string, name: string): void {
+  mkdirSync(tenantRoot, { recursive: true })
+  writeFileSync(deletedLoginMarker(tenantRoot, name), '', { mode: 0o600 })
+}
+
+/** Drop the deleted-login record. Used when deletion is rolled back and the row is still there. */
+export function clearLoginDeleted(tenantRoot: string, name: string): void {
+  rmSync(deletedLoginMarker(tenantRoot, name), { force: true })
+}
+
+/** Whether this login was deleted and has not been recreated through the admin API. */
+export function loginWasDeleted(tenantRoot: string, name: string): boolean {
+  return existsSync(deletedLoginMarker(tenantRoot, name))
+}
+
+/**
+ * Remove the deleted-login record once the admin API is recreating the name
+ * and the home is not on disk. A directory that is present, or appears during
+ * the removal, keeps the record.
+ * @param tenantRoot - directory that holds every tenant home.
+ * @param name - login name.
+ * @returns false when the record had to stay because a home is present.
+ */
+export function releaseDeletedLogin(tenantRoot: string, name: string): boolean {
+  const marker = deletedLoginMarker(tenantRoot, name)
+  if (!existsSync(marker)) return true
+  const home = join(tenantRoot, name)
+  if (existsSync(home)) return false
+  try {
+    rmSync(marker, { force: true })
+  } catch {
+    return false
+  }
+  if (!existsSync(home)) return !existsSync(marker)
+  try { markLoginDeleted(tenantRoot, name) } catch { /* the home is back; start stays refused */ }
+  return false
+}
+
+/**
+ * Whether a backend must not be started for this login name.
+ * A marker whose home is already gone is cleared and does not block.
+ * Clearing the marker is part of the proof: if that removal fails, the name stays blocked.
+ * @param tenantRoot - directory that holds every tenant home.
+ * @param name - login name.
+ * @returns true while the previous home is still on disk, or the marker cannot be cleared.
+ */
+export function homeDeleteBlocked(tenantRoot: string, name: string): boolean {
+  const marker = failedHomeDeleteMarker(tenantRoot, name)
+  if (!existsSync(marker)) return false
+  if (!existsSync(join(tenantRoot, name))) {
+    try {
+      rmSync(marker, { force: true })
+    } catch {
+      return true
+    }
+    return existsSync(marker)
+  }
+  return true
 }
