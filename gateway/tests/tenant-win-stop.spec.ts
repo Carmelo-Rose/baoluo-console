@@ -117,9 +117,10 @@ afterEach(() => {
 
 function killMarked(marker: string): void {
   if (!existsSync(marker)) return
-  const match = /^pid (\d+)$/m.exec(readFileSync(marker, 'utf8'))
-  if (match?.[1] === undefined) return
-  try { process.kill(Number(match[1]), 'SIGKILL') } catch { /* already gone */ }
+  for (const match of readFileSync(marker, 'utf8').matchAll(/^pid (\d+)$/gm)) {
+    if (match[1] === undefined) continue
+    try { process.kill(Number(match[1]), 'SIGKILL') } catch { /* already gone */ }
+  }
 }
 
 function rootDir(): string {
@@ -590,5 +591,293 @@ describe('supervisor with a real runner', () => {
     expect(text).toContain('drain graceful-stop')
     expect(text).not.toMatch(/^sigterm$/m)
     expect(readFileSync(join(root, 'taskkill.log'), 'utf8')).toMatch(/\/T \/F/u)
+  }, 15_000)
+})
+
+function heldRunner(kind: Reply): { child: ChildProcess, sent: unknown[], flags: { killed: boolean }, release: () => void } {
+  const sent: unknown[] = []
+  const flags = { killed: false }
+  const emitter = new EventEmitter()
+  const child = emitter as unknown as ChildProcess
+  Object.defineProperty(child, 'pid', { value: 510000 + Math.floor(Math.random() * 1000) })
+  let open = false
+  const wait: Array<() => void> = []
+  const release = (): void => {
+    open = true
+    for (const job of wait.splice(0)) job()
+  }
+  const after = (job: () => void): void => { if (open) job(); else wait.push(job) }
+  const emitExit = (graceful: boolean): void => {
+    after(() => {
+      setImmediate(() => {
+        emitter.emit('message', { type: 'tenant-tree-exit', ok: true, code: graceful ? 0 : 1, graceful })
+        emitter.emit('exit', graceful ? 0 : 1, null)
+      })
+    })
+  }
+  child.kill = () => {
+    flags.killed = true
+    if (kind === 'posix-graceful') emitExit(true)
+    if (kind === 'posix-forced') emitExit(false)
+    return true
+  }
+  child.send = (message: unknown) => {
+    sent.push(message)
+    if (kind === 'graceful') emitExit(true)
+    if (kind === 'forced') emitExit(false)
+    return true
+  }
+  return { child, sent, flags, release }
+}
+
+function currentKind(platform: NodeJS.Platform): Reply {
+  return platform === 'win32' ? 'graceful' : 'posix-graceful'
+}
+
+/** The next spawn, matching Supervisor.start. The previous exit gate must not apply. */
+function adopt(pool: Supervisor, child: ChildProcess): void {
+  const backend = pool['backends'].get('nils')
+  if (backend === undefined) throw new Error('missing backend')
+  backend.generation = (backend.generation ?? 0) + 1
+  backend.child = child
+  backend.ready = true
+}
+
+async function pause(ms: number): Promise<void> {
+  await new Promise<void>(resolve => { setTimeout(resolve, ms) })
+}
+
+describe('exit proof is per spawn', () => {
+  async function settledDelete(platform: NodeJS.Platform, run: (pool: Supervisor, config: GatewayConfig, home: string) => Promise<void>): Promise<void> {
+    const root = rootDir()
+    const config = deployment(root, join(root, 'missing.cjs'))
+    setSupervisorPlatformForTests(platform)
+    const pool = new Supervisor(config)
+    pools.push(pool)
+    const home = join(config.tenantRoot, 'nils')
+    await run(pool, config, home)
+  }
+
+  for (const platform of ['win32', 'linux'] as const) {
+    it(`restart then delete waits for the new ${platform} process`, async () => {
+      await settledDelete(platform, async (pool, config, home) => {
+        const first = heldRunner(currentKind(platform))
+        plant(pool, first.child)
+        expect(pool.stopTenant('nils', 'restarted')).toBe(true)
+        first.release()
+        await pause(30)
+        const previous = pool['exitGates'].get('nils')
+        expect(previous?.generation).toBe(1)
+        expect(await previous?.promise).toBe(true)
+        const second = heldRunner(currentKind(platform))
+        adopt(pool, second.child)
+        let homeAtExit = false
+        second.child.on('exit', () => { homeAtExit = existsSync(join(home, 'report.json')) })
+        let settled = false
+        const removed = adminDelete(config, pool).then(result => { settled = true; return result })
+        await pause(40)
+        expect(settled).toBe(false)
+        expect(existsSync(join(home, 'report.json'))).toBe(true)
+        second.release()
+        const result = await removed
+        expect(homeAtExit).toBe(true)
+        expect(result.json().ok).toBe(true)
+        expect(existsSync(home)).toBe(false)
+        expect(pool['backends'].get('nils')?.generation).toBe(2)
+      })
+    })
+
+    it(`stop, restart, then delete on ${platform} ignores the stopped generation`, async () => {
+      await settledDelete(platform, async (pool, config, home) => {
+        const first = heldRunner(currentKind(platform))
+        plant(pool, first.child)
+        pool.stopTenant('nils', 'stopped')
+        first.release()
+        expect(await pool['exitGates'].get('nils')?.promise).toBe(true)
+        const second = heldRunner(currentKind(platform))
+        adopt(pool, second.child)
+        let homeAtExit = false
+        second.child.on('exit', () => { homeAtExit = existsSync(join(home, 'report.json')) })
+        let settled = false
+        const removed = adminDelete(config, pool).then(result => { settled = true; return result })
+        await pause(40)
+        expect(settled).toBe(false)
+        second.release()
+        expect((await removed).json().ok).toBe(true)
+        expect(homeAtExit).toBe(true)
+        expect(existsSync(home)).toBe(false)
+      })
+    })
+
+    it(`a repeated ${platform} stop does not reuse or skip the current wait`, async () => {
+      await settledDelete(platform, async (pool, config, home) => {
+        const runner = heldRunner(currentKind(platform))
+        plant(pool, runner.child)
+        expect(pool.stopTenant('nils', 'stopped')).toBe(true)
+        expect(pool.stopTenant('nils', 'stopped again')).toBe(false)
+        let homeAtExit = false
+        runner.child.on('exit', () => { homeAtExit = existsSync(join(home, 'report.json')) })
+        let settled = false
+        const removed = adminDelete(config, pool).then(result => { settled = true; return result })
+        await pause(40)
+        expect(settled).toBe(false)
+        expect(existsSync(join(home, 'report.json'))).toBe(true)
+        runner.release()
+        expect((await removed).json().ok).toBe(true)
+        expect(homeAtExit).toBe(true)
+        expect(existsSync(home)).toBe(false)
+      })
+    })
+
+    it(`overlaps ${platform} stop and delete and still waits for this spawn`, async () => {
+      await settledDelete(platform, async (pool, config, home) => {
+        const runner = heldRunner(currentKind(platform))
+        plant(pool, runner.child)
+        let homeAtExit = false
+        runner.child.on('exit', () => { homeAtExit = existsSync(join(home, 'report.json')) })
+        const stopping = Promise.resolve().then(() => pool.stopTenant('nils', 'stopped'))
+        let settled = false
+        const removed = adminDelete(config, pool).then(result => { settled = true; return result })
+        await pause(40)
+        expect(settled).toBe(false)
+        expect(existsSync(join(home, 'report.json'))).toBe(true)
+        runner.release()
+        await stopping
+        expect((await removed).json().ok).toBe(true)
+        expect(homeAtExit).toBe(true)
+        expect(existsSync(home)).toBe(false)
+      })
+    })
+
+    it(`delete during an in-flight ${platform} restart ignores the previous spawn's success`, async () => {
+      await settledDelete(platform, async (pool, config, home) => {
+        const first = heldRunner(currentKind(platform))
+        plant(pool, first.child)
+        expect(pool.stopTenant('nils', 'restarted')).toBe(true)
+        const second = heldRunner(currentKind(platform))
+        adopt(pool, second.child)
+        let homeAtExit = false
+        second.child.on('exit', () => { homeAtExit = existsSync(join(home, 'report.json')) })
+        let settled = false
+        const removed = adminDelete(config, pool).then(result => { settled = true; return result })
+        first.release()
+        await pause(40)
+        expect(settled).toBe(false)
+        expect(existsSync(join(home, 'report.json'))).toBe(true)
+        second.release()
+        expect((await removed).json().ok).toBe(true)
+        expect(homeAtExit).toBe(true)
+        expect(existsSync(home)).toBe(false)
+      })
+    })
+
+    it(`keeps the ${platform} home when the current spawn times out after a proved restart`, async () => {
+      const root = rootDir()
+      const config = deployment(root, join(root, 'missing.cjs'))
+      setSupervisorPlatformForTests(platform)
+      const pool = new FastExit(config)
+      pools.push(pool)
+      const home = join(config.tenantRoot, 'nils')
+      const first = heldRunner(currentKind(platform))
+      plant(pool, first.child)
+      pool.stopTenant('nils', 'restarted')
+      first.release()
+      expect(await pool['exitGates'].get('nils')?.promise).toBe(true)
+      const second = heldRunner('silent')
+      adopt(pool, second.child)
+      const removed = await adminDelete(config, pool)
+      expect(removed.json().ok).toBe(false)
+      expect((removed.json().warnings as string[]).join('\n')).toMatch(/后端未退出/u)
+      expect(existsSync(join(home, 'report.json'))).toBe(true)
+      expect(existsSync(join(config.tenantRoot, '.home-delete-failed-nils'))).toBe(true)
+      expect(existsSync(join(config.tenantRoot, '.login-deleted-nils'))).toBe(true)
+    })
+  }
+
+  it('confirms there is no live process only when this supervisor never spawned one', async () => {
+    const root = rootDir()
+    const config = deployment(root, join(root, 'missing.cjs'))
+    const pool = new Supervisor(config)
+    pools.push(pool)
+    const home = join(config.tenantRoot, 'nils')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'report.json'), 'keep')
+    expect(pool['backends'].has('nils')).toBe(false)
+    expect(await pool.awaitTenantExit('nils')).toBe(true)
+    const removed = await adminDelete(config, pool)
+    expect(removed.json().ok).toBe(true)
+    expect(existsSync(home)).toBe(false)
+    expect(pool['backends'].get('nils')?.generation).toBeUndefined()
+  })
+})
+
+describe('real runner exit generations', () => {
+  async function boot(platform: NodeJS.Platform | undefined, drainMs: string): Promise<{
+    marker: string
+    config: GatewayConfig
+    pool: Supervisor
+    home: string
+  }> {
+    const root = rootDir()
+    const { script, marker } = writeFake(root)
+    process.env.FAKE_DSH_MARKER = marker
+    process.env.FAKE_DSH_MODE = 'graceful'
+    process.env.FAKE_DSH_DRAIN_MS = drainMs
+    setSupervisorPlatformForTests(platform)
+    const config = deployment(root, script)
+    const pool = new Supervisor(config)
+    pools.push(pool)
+    return { marker, config, pool, home: join(config.tenantRoot, 'nils') }
+  }
+
+  function pids(marker: string): string[] {
+    const text = existsSync(marker) ? readFileSync(marker, 'utf8') : ''
+    return [...text.matchAll(/^pid (\d+)$/gm)].map(match => match[1] ?? '')
+  }
+
+  for (const platform of ['win32', 'linux'] as const) {
+    it(`restart then delete on a real ${platform} runner waits out the current dsh`, async () => {
+      const started = await boot(platform === 'win32' ? 'win32' : undefined, '400')
+      await started.pool.ensureReady('nils')
+      const first = pids(started.marker).at(-1)
+      expect(started.pool.stopTenant('nils', 'restarted')).toBe(true)
+      await markerText(started.marker, new RegExp(`pid ${first ?? ''}\\n[\\s\\S]*\\nexit`))
+      await started.pool.ensureReady('nils')
+      const second = pids(started.marker).at(-1)
+      expect(second).toMatch(/^\d+$/u)
+      expect(second).not.toBe(first)
+      expect(started.pool['backends'].get('nils')?.generation).toBe(2)
+      let settled = false
+      const removed = adminDelete(started.config, started.pool).then(result => { settled = true; return result })
+      await pause(80)
+      expect(settled).toBe(false)
+      expect(existsSync(join(started.home, 'gateway-backend.log'))).toBe(true)
+      const result = await removed
+      expect(result.json().ok).toBe(true)
+      expect(existsSync(started.home)).toBe(false)
+      const text = readFileSync(started.marker, 'utf8')
+      expect(text).toMatch(new RegExp(`pid ${second ?? ''}\\n[\\s\\S]*\\nexit`))
+      if (platform === 'win32') expect(text).not.toMatch(/^sigterm$/m)
+      else expect(text).toMatch(/^sigterm$/m)
+    }, 15_000)
+  }
+
+  it('keeps the home when the current real runner times out after a restart', async () => {
+    const started = await boot('win32', '40')
+    await started.pool.ensureReady('nils')
+    const first = pids(started.marker).at(-1)
+    started.pool.stopTenant('nils', 'restarted')
+    await markerText(started.marker, new RegExp(`pid ${first ?? ''}\\n[\\s\\S]*\\nexit`))
+    process.env.FAKE_DSH_MODE = 'hang'
+    process.env.PATH = installTaskkill(started.config.repoRoot)
+    setRunnerStopWaitForTests(200)
+    await started.pool.ensureReady('nils')
+    writeFileSync(join(started.home, 'report.json'), 'keep')
+    const removed = await adminDelete(started.config, started.pool)
+    expect(removed.json().ok).toBe(false)
+    expect((removed.json().warnings as string[]).join('\n')).toMatch(/后端未退出/u)
+    expect(existsSync(join(started.home, 'report.json'))).toBe(true)
+    expect(existsSync(join(started.config.tenantRoot, '.home-delete-failed-nils'))).toBe(true)
+    expect(existsSync(join(started.config.tenantRoot, '.login-deleted-nils'))).toBe(true)
   }, 15_000)
 })

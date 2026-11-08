@@ -142,6 +142,11 @@ export interface TenantBackend {
   starting?: Promise<TenantBackend>
   /** {@link launchSignature} of the running child's composition. */
   signature?: string
+  /**
+   * Spawn count for this record. Exit proof is stored against this number.
+   * A resolved proof from an earlier count is not proof that this process exited.
+   */
+  generation?: number
 }
 
 /** What one tenant's login resolves to before its backend is composed. */
@@ -363,7 +368,7 @@ function handshake(port: number, path: string): Promise<string[]> {
 export class Supervisor {
   private readonly backends = new Map<string, TenantBackend>()
   private readonly ports = new Map<string, number>()
-  private readonly exitGates = new Map<string, Promise<boolean>>()
+  private readonly exitGates = new Map<string, { readonly generation: number, readonly promise: Promise<boolean> }>()
   private readonly reaper: NodeJS.Timeout
   private stopped = false
 
@@ -420,15 +425,21 @@ export class Supervisor {
   }
 
   /**
-   * Whether deletion may remove the home. True when nothing was left to stop,
-   * or the runner reported `tenant-tree-exit` with `ok` and `graceful`.
-   * A timeout or a force-kill is false, and the caller keeps the home.
+   * Whether deletion may remove the home.
+   * True when this supervisor never spawned the user: that is the confirmed
+   * absence of a live process, not a leftover exit result.
+   * True when the current spawn's runner reported `tenant-tree-exit` with
+   * `ok` and `graceful`. A previous spawn's result does not count.
+   * A timeout, a force-kill, or a missing proof for the current spawn is false,
+   * and the caller keeps the home.
    */
   async awaitTenantExit(user: string): Promise<boolean> {
+    const generation = this.backends.get(user)?.generation
+    if (generation === undefined) return true
     const gate = this.exitGates.get(user)
-    if (gate === undefined) return true
+    if (gate?.generation !== generation) return false
     try {
-      return await gate
+      return await gate.promise
     } finally {
       if (this.exitGates.get(user) === gate) this.exitGates.delete(user)
     }
@@ -618,6 +629,7 @@ export class Supervisor {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       windowsHide: true,
     })
+    this.nextGeneration(record)
     record.child = child
     record.log = log
     record.ready = false
@@ -777,11 +789,12 @@ export class Supervisor {
     backend.log?.write(`=== stopped by gateway: ${reason} ===\n`)
     backend.log?.end()
     delete backend.log
+    const generation = backend.generation ?? this.nextGeneration(backend)
     if (child.pid === undefined) {
-      this.noteExit(backend.user, true)
+      this.noteExit(backend.user, generation, true)
       return
     }
-    this.armExit(backend.user, child)
+    this.armExit(backend.user, generation, child)
     // Windows has no process group. Ask the runner to drain dsh first.
     // taskkill happens only after a timeout or a non-graceful report.
     // SIGTERM is not an exit; armExit waits for one.
@@ -793,20 +806,28 @@ export class Supervisor {
     }
   }
 
-  /** Remember an exit that has already happened. A later real exit must not be overwritten. */
-  private noteExit(user: string, exited: boolean): void {
-    if (this.exitGates.has(user)) return
-    this.exitGates.set(user, Promise.resolve(exited))
+  /** One spawn. Stop and delete share this number; the next spawn gets the next one. */
+  private nextGeneration(backend: TenantBackend): number {
+    const generation = (backend.generation ?? 0) + 1
+    backend.generation = generation
+    return generation
+  }
+
+  /** Remember an exit that has already happened. A later real exit of this same spawn must not be overwritten. */
+  private noteExit(user: string, generation: number, exited: boolean): void {
+    if (this.exitGates.get(user)?.generation === generation) return
+    this.exitGates.set(user, { generation, promise: Promise.resolve(exited) })
   }
 
   /**
-   * Resolve when the tenant runner reports that the dsh tree has exited.
+   * Resolve when this spawn's runner reports that the dsh tree has exited.
    * The wrapper's own exit is not that report: a runner can die while dsh is still alive.
+   * A gate left by an older spawn is not reused.
    */
-  private armExit(user: string, child: ChildProcess): void {
-    if (this.exitGates.has(user)) return
+  private armExit(user: string, generation: number, child: ChildProcess): void {
+    if (this.exitGates.get(user)?.generation === generation) return
     const timeoutMs = this.backendExitWaitMs()
-    this.exitGates.set(user, new Promise(resolve => {
+    this.exitGates.set(user, { generation, promise: new Promise(resolve => {
       let settled = false
       let proved = false
       let grace: NodeJS.Timeout | undefined
@@ -838,7 +859,7 @@ export class Supervisor {
           grace.unref()
         })
       })
-    }))
+    }) })
   }
 }
 
