@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import yaml from 'js-yaml'
+import { formatTarget, parseTarget, selectPlatformPackages } from './platform-deps.mjs'
 
 const EXACT = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/
 const SHA = /^[0-9a-f]{40}$/
@@ -36,8 +37,7 @@ export function packDeploymentBundle(options) {
   }
   const packed = packedManifests(tarballs)
   const sources = sourceManifests(packageRoot)
-  const dependencies = {}
-  const packages = {}
+  const records = []
   for (const name of [...required].sort()) {
     const files = packed.get(name) ?? []
     if (files.length === 0) throw new Error(`missing package ${name}`)
@@ -47,9 +47,22 @@ export function packDeploymentBundle(options) {
     if (source.length > 1) throw new Error(`duplicate package ${name}`)
     const version = files[0].version
     if (!EXACT.test(version)) throw new Error(`range version ${name}: ${version}`)
-    if (source[0] !== version) throw new Error(`version drift ${name}: source ${source[0]} packed ${version}`)
-    dependencies[name] = version
-    packages[name] = { version, tarball: files[0].file, sha256: sha256(readFileSync(files[0].file)) }
+    if (source[0].version !== version) throw new Error(`version drift ${name}: source ${source[0].version} packed ${version}`)
+    if (JSON.stringify(source[0].os ?? null) !== JSON.stringify(files[0].os ?? null) || JSON.stringify(source[0].cpu ?? null) !== JSON.stringify(files[0].cpu ?? null)) {
+      throw new Error(`platform drift ${name}`)
+    }
+    records.push({ name, version, os: source[0].os, cpu: source[0].cpu, dependencies: source[0].dependencies, optionalDependencies: source[0].optionalDependencies, peerDependencies: source[0].peerDependencies, file: files[0].file })
+  }
+  const target = parseTarget(options.target ?? `${process.platform}-${process.arch}`)
+  const selected = selectPlatformPackages(records, target)
+  const dependencies = {}
+  const optionalDependencies = {}
+  const packages = {}
+  for (const record of records) {
+    if (selected.omitted.includes(record.name)) continue
+    if (selected.optionalDependencies.includes(record.name)) optionalDependencies[record.name] = record.version
+    else dependencies[record.name] = record.version
+    packages[record.name] = { version: record.version, tarball: record.file, sha256: sha256(readFileSync(record.file)) }
   }
   const manifest = {
     name: 'baoluo-deployment-bundle',
@@ -58,6 +71,7 @@ export function packDeploymentBundle(options) {
     files: ['cordis.patch.yml'],
     dsh: { bundle: { patch: './cordis.patch.yml' } },
     dependencies,
+    ...(Object.keys(optionalDependencies).length > 0 ? { optionalDependencies } : {}),
     repository: { type: 'git', url: 'https://github.com/Carmelo-Rose/baoluo-console.git' },
   }
   const packageJson = `${JSON.stringify(manifest, null, 2)}\n`
@@ -92,6 +106,8 @@ export function packDeploymentBundle(options) {
     packages,
     bc, dsh, epoch,
     generator: 'gateway/scripts/pack-deployment-bundle.mjs',
+    target: formatTarget(target),
+    omitted: selected.omitted,
   }
 }
 
@@ -123,7 +139,7 @@ function packedManifests(dir) {
   for (const file of readdirSync(dir).filter(name => name.endsWith('.tgz')).sort()) {
     const manifest = readPacked(join(dir, file))
     const list = found.get(manifest.name) ?? []
-    list.push({ version: manifest.version, file: join(dir, file) })
+    list.push({ version: manifest.version, file: join(dir, file), os: manifest.os, cpu: manifest.cpu })
     found.set(manifest.name, list)
   }
   return found
@@ -146,7 +162,14 @@ function sourceManifests(root) {
     try { manifest = JSON.parse(readFileSync(file, 'utf8')) } catch { continue }
     if (typeof manifest?.name !== 'string' || !manifest.name.startsWith('@deepseek-ai/')) continue
     const list = found.get(manifest.name) ?? []
-    list.push(typeof manifest.version === 'string' ? manifest.version : '')
+    list.push({
+      version: typeof manifest.version === 'string' ? manifest.version : '',
+      os: manifest.os,
+      cpu: manifest.cpu,
+      dependencies: manifest.dependencies,
+      optionalDependencies: manifest.optionalDependencies,
+      peerDependencies: manifest.peerDependencies,
+    })
     found.set(manifest.name, list)
   }
   return found

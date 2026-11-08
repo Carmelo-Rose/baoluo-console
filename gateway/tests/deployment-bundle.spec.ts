@@ -22,10 +22,10 @@ function version(name: string) {
   return index === NAMES.length - 1 ? '2.0.0-rc.1' : `1.0.${index}`
 }
 
-function tarball(dir: string, name: string, packedVersion: string, fileName = `${name.replace('@', '').replace('/', '-')}-${packedVersion}.tgz`) {
+function tarball(dir: string, name: string, packedVersion: string, fileName = `${name.replace('@', '').replace('/', '-')}-${packedVersion}.tgz`, extra: Record<string, unknown> = {}) {
   const stage = mkdtempSync(join(tmpdir(), 'pkg-'))
   mkdirSync(join(stage, 'package'))
-  writeFileSync(join(stage, 'package/package.json'), `${JSON.stringify({ name, version: packedVersion })}\n`)
+  writeFileSync(join(stage, 'package/package.json'), `${JSON.stringify({ name, version: packedVersion, ...extra })}\n`)
   const packed = spawnSync('tar', ['-czf', join(dir, fileName), 'package'], { cwd: stage })
   rmSync(stage, { recursive: true, force: true })
   if (packed.status !== 0) throw new Error(packed.stderr.toString())
@@ -153,6 +153,32 @@ describe('deployment bundle', () => {
       writeFileSync(join(layout.root, 'packages/again/package.json'), `${JSON.stringify({ name: NAMES[4], version: version(NAMES[4]) })}\n`)
     })
     expect(pack(duplicateSource).stderr).toContain(`duplicate package ${NAMES[4]}`)
+  })
+
+  it('drops a darwin-only package from win32 and linux bundle dependencies', () => {
+    const name = NAMES[0]
+    const stamp = (root: string) => {
+      writeFileSync(join(root, 'packages', name.split('/')[1], 'package.json'), `${JSON.stringify({ name, version: version(name), os: ['darwin'] })}\n`)
+      rmSync(join(root, 'tarballs', `${name.replace('@', '').replace('/', '-')}-${version(name)}.tgz`))
+      tarball(join(root, 'tarballs'), name, version(name), undefined, { os: ['darwin'] })
+    }
+    const read = (file: string) => JSON.parse(spawnSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' }).stdout).dependencies
+    const winRoot = fixture()
+    stamp(winRoot)
+    const win = pack(winRoot, ['--target', 'win32-x64'], {}, join(winRoot, 'win.tgz'))
+    expect(win.status, win.stderr).toBe(0)
+    expect(read(join(winRoot, 'win.tgz'))[name]).toBeUndefined()
+    expect(Object.keys(read(join(winRoot, 'win.tgz')))).toEqual(NAMES.filter(item => item !== name))
+    const linuxRoot = fixture()
+    stamp(linuxRoot)
+    const linux = pack(linuxRoot, ['--target', 'linux-x64'], {}, join(linuxRoot, 'linux.tgz'))
+    expect(linux.status, linux.stderr).toBe(0)
+    expect(read(join(linuxRoot, 'linux.tgz'))[name]).toBeUndefined()
+    const darwinRoot = fixture()
+    stamp(darwinRoot)
+    const darwin = pack(darwinRoot, ['--target', 'darwin'], {}, join(darwinRoot, 'darwin.tgz'))
+    expect(darwin.status, darwin.stderr).toBe(0)
+    expect(read(join(darwinRoot, 'darwin.tgz'))[name]).toBe(version(name))
   })
 
   it('rejects a relative output and a missing source date', () => {

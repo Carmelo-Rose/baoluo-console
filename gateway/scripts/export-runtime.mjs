@@ -5,6 +5,7 @@ import { join, resolve, basename, isAbsolute } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { prepareManagementSource, sealManagement } from './prepare-management.mjs'
+import { parseTarget, selectPlatformPackages } from './platform-deps.mjs'
 
 const WEB_FRONTEND = '@deepseek-ai/dsh-web-frontend'
 
@@ -54,24 +55,37 @@ async function packMembers(source, tarballs) {
   return members
 }
 
-function dependencyMap(tarballs, members) {
+function dependencyMap(tarballs, members, target) {
+  const selected = selectPlatformPackages(members.map(({ manifest }) => manifest), target)
   const dependencies = {}
+  const optionalDependencies = {}
   for (const file of readdirSync(tarballs).filter(file => file.endsWith('.tgz')).sort()) {
     const name = members.find(({ manifest }) => file === `${manifest.name.replace('@', '').replace('/', '-')}-${manifest.version}.tgz`)?.manifest.name
     if (!name) throw new Error(`unknown tarball ${file}`)
-    dependencies[name] = `file:tarballs/${file}`
+    if (selected.omitted.includes(name)) continue
+    const spec = `file:tarballs/${file}`
+    if (selected.optionalDependencies.includes(name)) optionalDependencies[name] = spec
+    else dependencies[name] = spec
   }
-  return dependencies
+  return { dependencies, optionalDependencies }
 }
 
-function writeRuntime(output, tarballs, members, bundleTarball, versions, record) {
-  const dependencies = dependencyMap(tarballs, members)
-  writeFileSync(join(output, 'package.json'), JSON.stringify({ name: 'baoluo-dsh-runtime', version: '1.0.0', private: true, type: 'module', dependencies }, null, 2))
+function runtimeManifest(dependencies, optionalDependencies) {
+  const ordered = Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+  const body = { name: 'baoluo-dsh-runtime', version: '1.0.0', private: true, type: 'module', dependencies: ordered }
+  if (Object.keys(optionalDependencies).length > 0) {
+    body.optionalDependencies = Object.fromEntries(Object.entries(optionalDependencies).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+  }
+  return JSON.stringify(body, null, 2)
+}
+
+function writeRuntime(output, tarballs, members, bundleTarball, versions, record, target) {
+  const { dependencies, optionalDependencies } = dependencyMap(tarballs, members, target)
+  writeFileSync(join(output, 'package.json'), runtimeManifest(dependencies, optionalDependencies))
   const bundleFile = basename(bundleTarball)
   copyFileSync(bundleTarball, join(tarballs, bundleFile))
   dependencies['baoluo-deployment-bundle'] = `file:tarballs/${bundleFile}`
-  const ordered = Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
-  writeFileSync(join(output, 'package.json'), JSON.stringify({ name: 'baoluo-dsh-runtime', version: '1.0.0', private: true, type: 'module', dependencies: ordered }, null, 2))
+  writeFileSync(join(output, 'package.json'), runtimeManifest(dependencies, optionalDependencies))
   writeFileSync(join(output, 'provenance.json'), JSON.stringify({
     upstream: 'deepseek-ai/deepseek-harness',
     clientBuild: record,
@@ -83,7 +97,7 @@ function writeRuntime(output, tarballs, members, bundleTarball, versions, record
   }, null, 2))
 }
 
-async function packRuntime(source, output, bundleTarball) {
+async function packRuntime(source, output, bundleTarball, target) {
   if (existsSync(output)) throw new Error(`runtime output already exists: ${output}; use a new release directory`)
   const policy = resolve(import.meta.dirname, '..')
   const prepared = await prepareManagementSource(source, policy)
@@ -93,7 +107,7 @@ async function packRuntime(source, output, bundleTarball) {
   mkdirSync(tarballs, { recursive: true })
   const members = await packMembers(source, tarballs)
   const versions = Object.fromEntries(members.map(({ manifest }) => [manifest.name, manifest.version]).sort(([a], [b]) => a < b ? -1 : 1))
-  writeRuntime(output, tarballs, members, bundleTarball, versions, record)
+  writeRuntime(output, tarballs, members, bundleTarball, versions, record, target)
   return { prepared, record, policy }
 }
 
@@ -138,8 +152,21 @@ function rejectCheckout(dir, label) {
   }
 }
 
+function takeTarget(argv) {
+  const rest = []
+  let target
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] !== '--target') { rest.push(argv[i]); continue }
+    if (target !== undefined) throw new Error('duplicate --target')
+    target = argv[++i]
+    if (target === undefined) throw new Error('--target requires a value')
+  }
+  return { rest, target: parseTarget(target ?? `${process.platform}-${process.arch}`) }
+}
+
 async function prepare(argv) {
-  const got = flags(argv)
+  const { rest, target } = takeTarget(argv)
+  const got = flags(rest)
   const source = required(got, 'source')
   const output = required(got, 'output')
   const bundle = required(got, 'bundle')
@@ -148,7 +175,7 @@ async function prepare(argv) {
   if (existsSync(kit)) throw new Error(`build kit already exists: ${kit}`)
   if (!existsSync(source)) throw new Error(`source does not exist: ${source}`)
   if (!existsSync(bundle)) throw new Error(`bundle tarball does not exist: ${bundle}`)
-  const packed = await packRuntime(source, output, bundle)
+  const packed = await packRuntime(source, output, bundle, target)
   mkdirSync(join(kit, 'docs'), { recursive: true })
   writeFileSync(join(kit, 'build-inputs.json'), `${JSON.stringify(inputs(packed.prepared, packed.record), null, 2)}\n`)
   copyFileSync(join(source, 'docs/entitlement-catalog.json'), join(kit, 'docs/entitlement-catalog.json'))
@@ -183,10 +210,12 @@ async function finalize(argv) {
 }
 
 async function oneStep(argv) {
-  const [sourceArg, outputArg, bundleTarball] = argv
+  const { rest, target } = takeTarget(argv)
+  const [sourceArg, outputArg, bundleTarball] = rest
+  argv = rest
   if (!sourceArg || !outputArg || !bundleTarball || argv.length !== 3) throw new Error('usage: node --import tsx/esm export-runtime.mjs <DSH build> <output> <Baoluo bundle tarball>')
   const source = resolve(sourceArg), output = resolve(outputArg)
-  const packed = await packRuntime(source, output, bundleTarball)
+  const packed = await packRuntime(source, output, bundleTarball, target)
   await run([resolve(process.execPath, '..', 'node_modules/npm/bin/npm-cli.js'), 'install', '--include=optional', '--no-audit', '--no-fund'], output)
   assertWebFrontendLock(output)
   const managementRelease = await sealManagement(source, output, packed.policy, packed.prepared, packed.record)
