@@ -5,29 +5,33 @@
  */
 
 import { type ChildProcess, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { IncomingMessage, request as httpRequest, ServerResponse } from 'node:http'
-import { Socket } from 'node:net'
+import { Socket, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { handleAdminRequest } from '../src/admin-routes.ts'
 import { GATEWAY_DIR, type GatewayConfig } from '../src/config.ts'
+import { Gateway } from '../src/server.ts'
+import { GATEWAY_COOKIE, mintSession } from '../src/session-cookie.ts'
 import {
   setKillTreeForTests,
   setRunnerStopWaitForTests,
   setSupervisorPlatformForTests,
   Supervisor,
 } from '../src/supervisor.ts'
-import { resetTenantLifecycleForTests } from '../src/tenant-lifecycle.ts'
+import { isDeleting, resetTenantLifecycleForTests } from '../src/tenant-lifecycle.ts'
+import { loadUsers } from '../src/users.ts'
 
 const HOST = 'lan.example:9090'
 const ENV_KEYS = ['FAKE_DSH_MARKER', 'FAKE_DSH_MODE', 'FAKE_DSH_DRAIN_MS', 'PATH']
 const savedEnv = new Map(ENV_KEYS.map(key => [key, process.env[key]]))
 const roots: string[] = []
 const pools: Supervisor[] = []
+const gateways: Gateway[] = []
 const runners: ChildProcess[] = []
 const markers: string[] = []
 
@@ -99,6 +103,7 @@ if (portAt !== -1) {
 `
 
 afterEach(() => {
+  for (const gateway of gateways.splice(0)) gateway.close()
   resetTenantLifecycleForTests()
   setSupervisorPlatformForTests(undefined)
   setRunnerStopWaitForTests(undefined)
@@ -244,11 +249,22 @@ class Recorder extends ServerResponse {
   }
 }
 
-function adminDelete(config: GatewayConfig, supervisor: Supervisor): Promise<Recorder> {
+function adminDelete(config: GatewayConfig, supervisor: Supervisor, name = 'nils'): Promise<Recorder> {
   const req = new IncomingMessage(new Socket())
   req.method = 'DELETE'
-  req.url = '/__gw/admin/api/users/nils'
+  req.url = `/__gw/admin/api/users/${name}`
   req.headers = { host: HOST, origin: `http://${HOST}` }
+  req.push(null)
+  const res = new Recorder()
+  return handleAdminRequest(req, res, { config, supervisor, user: 'ann' }).then(() => res)
+}
+
+function adminCreate(config: GatewayConfig, supervisor: Supervisor, name: string): Promise<Recorder> {
+  const req = new IncomingMessage(new Socket())
+  req.method = 'POST'
+  req.url = '/__gw/admin/api/users'
+  req.headers = { host: HOST, origin: `http://${HOST}`, 'content-type': 'application/json' }
+  req.push(Buffer.from(JSON.stringify({ users: [{ name }] })))
   req.push(null)
   const res = new Recorder()
   return handleAdminRequest(req, res, { config, supervisor, user: 'ann' }).then(() => res)
@@ -880,4 +896,224 @@ describe('real runner exit generations', () => {
     expect(existsSync(join(started.config.tenantRoot, '.home-delete-failed-nils'))).toBe(true)
     expect(existsSync(join(started.config.tenantRoot, '.login-deleted-nils'))).toBe(true)
   }, 15_000)
+})
+
+describe('a proved exit can be read again', () => {
+  function created(res: Recorder): { ok: boolean, error?: string } {
+    const row = (res.json().results as { ok?: boolean, error?: string }[] | undefined)?.[0]
+    if (row?.ok === undefined) throw new Error(`missing create result ${res.body}`)
+    return { ok: row.ok, ...(row.error === undefined ? {} : { error: row.error }) }
+  }
+
+  for (const platform of ['win32', 'linux'] as const) {
+    it(`reads the same ${platform} exit proof more than once, and a new spawn has none`, async () => {
+      const root = rootDir()
+      const config = deployment(root, join(root, 'missing.cjs'))
+      setSupervisorPlatformForTests(platform)
+      const pool = new Supervisor(config)
+      pools.push(pool)
+      const first = heldRunner(currentKind(platform))
+      plant(pool, first.child)
+      expect(pool.stopTenant('nils', 'stopped')).toBe(true)
+      first.release()
+      expect(await pool.awaitTenantExit('nils')).toBe(true)
+      expect(await pool.awaitTenantExit('nils')).toBe(true)
+      expect(pool['exitGates'].get('nils')?.generation).toBe(1)
+      expect(pool['backends'].get('nils')?.generation).toBe(1)
+      const second = heldRunner(currentKind(platform))
+      adopt(pool, second.child)
+      expect(await pool.awaitTenantExit('nils')).toBe(false)
+      expect(pool['backends'].get('nils')?.child).toBe(second.child)
+      expect(pool['backends'].has('nils')).toBe(true)
+    })
+
+    it(`treats a missing ${platform} proof as not exited without dropping the backend`, async () => {
+      const root = rootDir()
+      const config = deployment(root, join(root, 'missing.cjs'))
+      setSupervisorPlatformForTests(platform)
+      const pool = new Supervisor(config)
+      pools.push(pool)
+      const runner = heldRunner(currentKind(platform))
+      plant(pool, runner.child)
+      pool.stopTenant('nils', 'stopped')
+      runner.release()
+      expect(await pool.awaitTenantExit('nils')).toBe(true)
+      pool['exitGates'].delete('nils')
+      expect(await pool.awaitTenantExit('nils')).toBe(false)
+      expect(pool['backends'].has('nils')).toBe(true)
+      expect(pool['backends'].get('nils')?.generation).toBe(1)
+    })
+
+    it(`deletes and recreates ${platform} again without a new spawn`, async () => {
+      const root = rootDir()
+      const config = deployment(root, join(root, 'missing.cjs'))
+      setSupervisorPlatformForTests(platform)
+      const pool = new Supervisor(config)
+      pools.push(pool)
+      const home = join(config.tenantRoot, 'nils')
+      const runner = heldRunner(currentKind(platform))
+      plant(pool, runner.child)
+      let settled = false
+      const removed = adminDelete(config, pool).then(result => { settled = true; return result })
+      await new Promise<void>(resolve => { setImmediate(resolve) })
+      expect(settled).toBe(false)
+      expect(existsSync(join(home, 'report.json'))).toBe(true)
+      runner.release()
+      expect((await removed).json().ok).toBe(true)
+      expect(await pool.awaitTenantExit('nils')).toBe(true)
+      expect(await pool.awaitTenantExit('nils')).toBe(true)
+      expect(created(await adminCreate(config, pool, 'nils')).ok).toBe(true)
+      const again = await adminDelete(config, pool)
+      expect(again.json().ok).toBe(true)
+      expect(again.json().warnings).toEqual([])
+      expect(isDeleting('nils')).toBe(false)
+      expect(existsSync(home)).toBe(false)
+      expect(existsSync(join(config.tenantRoot, '.home-delete-failed-nils'))).toBe(false)
+      expect(pool['backends'].has('nils')).toBe(true)
+      expect(created(await adminCreate(config, pool, 'nils')).ok).toBe(true)
+      expect(isDeleting('nils')).toBe(false)
+    })
+
+    it(`refuses to recreate a ${platform} name whose process never proved it exited`, async () => {
+      const root = rootDir()
+      const config = deployment(root, join(root, 'missing.cjs'))
+      setSupervisorPlatformForTests(platform)
+      const pool = new FastExit(config)
+      pools.push(pool)
+      const home = join(config.tenantRoot, 'nils')
+      const runner = heldRunner('silent')
+      plant(pool, runner.child)
+      const removed = await adminDelete(config, pool)
+      expect(removed.json().ok).toBe(false)
+      expect(await pool.awaitTenantExit('nils')).toBe(false)
+      expect(isDeleting('nils')).toBe(true)
+      rmSync(home, { recursive: true, force: true })
+      rmSync(join(config.tenantRoot, '.home-delete-failed-nils'), { force: true })
+      rmSync(join(config.tenantRoot, '.login-deleted-nils'), { force: true })
+      const createdRow = created(await adminCreate(config, pool, 'nils'))
+      expect(createdRow).toEqual({ ok: false, error: '租户目录上次删除失败，不能重建同名账号' })
+      expect(loadUsers(config.usersFile).has('nils')).toBe(false)
+      await expect(pool.ensureReady('nils')).rejects.toThrow(/account deletion in progress/u)
+      expect(isDeleting('nils')).toBe(true)
+    })
+  }
+})
+
+describe('delete, recreate, and launch on a real runner', () => {
+  function created(res: Recorder): { ok: boolean, error?: string } {
+    const row = (res.json().results as { ok?: boolean, error?: string }[] | undefined)?.[0]
+    if (row?.ok === undefined) throw new Error(`missing create result ${res.body}`)
+    return { ok: row.ok, ...(row.error === undefined ? {} : { error: row.error }) }
+  }
+
+  function pidCount(marker: string): number {
+    const text = existsSync(marker) ? readFileSync(marker, 'utf8') : ''
+    return [...text.matchAll(/^pid /gm)].length
+  }
+
+  async function open(platform: 'win32' | 'linux'): Promise<{
+    config: GatewayConfig
+    secret: Buffer
+    pool: Supervisor
+    port: number
+    marker: string
+  }> {
+    const root = rootDir()
+    const { script, marker } = writeFake(root)
+    process.env.FAKE_DSH_MARKER = marker
+    process.env.FAKE_DSH_MODE = 'graceful'
+    process.env.FAKE_DSH_DRAIN_MS = '30'
+    setSupervisorPlatformForTests(platform === 'win32' ? 'win32' : undefined)
+    const config = deployment(root, script)
+    ;(config as { listenPort: number }).listenPort = 0
+    const secret = randomBytes(32)
+    const gateway = new Gateway(config, secret)
+    gateways.push(gateway)
+    const pool = (gateway as unknown as { supervisor: Supervisor }).supervisor
+    pools.push(pool)
+    await gateway.listen()
+    const address = (gateway as unknown as { server: { address(): AddressInfo | string | null } }).server.address()
+    if (address === null || typeof address === 'string') throw new Error('gateway is not listening')
+    return { config, secret, pool, port: address.port, marker }
+  }
+
+  function sessionCookie(config: GatewayConfig, secret: Buffer, name: string): string {
+    const principal = loadUsers(config.usersFile).get(name)?.sessionPrincipalId
+    return `${GATEWAY_COOKIE}=${mintSession(secret, name, config.sessionMaxAgeMs, principal).value}`
+  }
+
+  function prepare(port: number, config: GatewayConfig, secret: Buffer, name: string): Promise<{ status: number, body: string }> {
+    const body = '{}'
+    return new Promise((resolve, reject) => {
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: '/__gw/prepare',
+        headers: {
+          host: `127.0.0.1:${String(port)}`,
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+          cookie: sessionCookie(config, secret, name),
+        },
+      }, res => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+        res.on('end', () => { resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }) })
+      })
+      req.once('error', reject)
+      req.end(body)
+    })
+  }
+
+  async function launch(port: number, config: GatewayConfig, secret: Buffer): Promise<void> {
+    const started = await prepare(port, config, secret, 'bob')
+    expect(started.status).toBe(200)
+    expect(JSON.parse(started.body)).toEqual({ ready: true })
+    expect(isDeleting('bob')).toBe(false)
+  }
+
+  for (const platform of ['win32', 'linux'] as const) {
+    it(`deletes, recreates, deletes, and HTTP-launches ${platform}`, async () => {
+      const live = await open(platform)
+      expect(created(await adminCreate(live.config, live.pool, 'bob')).ok).toBe(true)
+      await launch(live.port, live.config, live.secret)
+      const pids = pidCount(live.marker)
+      expect(pids).toBeGreaterThan(0)
+      expect((await adminDelete(live.config, live.pool, 'bob')).json().ok).toBe(true)
+      await markerText(live.marker, /\nexit/u)
+      expect(created(await adminCreate(live.config, live.pool, 'bob')).ok).toBe(true)
+      expect(await live.pool.awaitTenantExit('bob')).toBe(true)
+      expect(await live.pool.awaitTenantExit('bob')).toBe(true)
+      expect(pidCount(live.marker)).toBe(pids)
+      const again = await adminDelete(live.config, live.pool, 'bob')
+      expect(again.json().ok).toBe(true)
+      expect(again.json().warnings).toEqual([])
+      expect(isDeleting('bob')).toBe(false)
+      expect(existsSync(join(live.config.tenantRoot, '.home-delete-failed-bob'))).toBe(false)
+      expect(live.pool['backends'].has('bob')).toBe(true)
+      expect(created(await adminCreate(live.config, live.pool, 'bob')).ok).toBe(true)
+      await launch(live.port, live.config, live.secret)
+    }, 20_000)
+
+    it(`removes a late ${platform} home on the second delete, then launches`, async () => {
+      const live = await open(platform)
+      expect(created(await adminCreate(live.config, live.pool, 'bob')).ok).toBe(true)
+      await launch(live.port, live.config, live.secret)
+      expect((await adminDelete(live.config, live.pool, 'bob')).json().ok).toBe(true)
+      await markerText(live.marker, /\nexit/u)
+      expect(created(await adminCreate(live.config, live.pool, 'bob')).ok).toBe(true)
+      const late = join(live.config.tenantRoot, 'bob')
+      mkdirSync(late)
+      writeFileSync(join(late, 'late.txt'), 'late')
+      const removed = await adminDelete(live.config, live.pool, 'bob')
+      expect(removed.json().ok).toBe(true)
+      expect(removed.json().warnings).toEqual([])
+      expect(existsSync(late)).toBe(false)
+      expect(isDeleting('bob')).toBe(false)
+      expect(existsSync(join(live.config.tenantRoot, '.home-delete-failed-bob'))).toBe(false)
+      expect(created(await adminCreate(live.config, live.pool, 'bob')).ok).toBe(true)
+      await launch(live.port, live.config, live.secret)
+    }, 20_000)
+  }
 })

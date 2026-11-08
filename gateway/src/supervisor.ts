@@ -369,6 +369,12 @@ export class Supervisor {
   private readonly backends = new Map<string, TenantBackend>()
   private readonly ports = new Map<string, number>()
   private readonly exitGates = new Map<string, { readonly generation: number, readonly promise: Promise<boolean> }>()
+  /** Share POSTs that have been sent and have not yet returned a status. */
+  private readonly shareHolds = new Map<string, number>()
+  /** Stop has been asked. Cleared only when a newer spawn is ready. */
+  private readonly quiescing = new Set<string>()
+  /** Process signal deferred until the in-flight share POSTs finish. */
+  private readonly deferredStops = new Map<string, () => void>()
   private readonly reaper: NodeJS.Timeout
   private stopped = false
 
@@ -429,20 +435,17 @@ export class Supervisor {
    * True when this supervisor never spawned the user: that is the confirmed
    * absence of a live process, not a leftover exit result.
    * True when the current spawn's runner reported `tenant-tree-exit` with
-   * `ok` and `graceful`. A previous spawn's result does not count.
-   * A timeout, a force-kill, or a missing proof for the current spawn is false,
-   * and the caller keeps the home.
+   * `ok` and `graceful`. That answer stays readable for this same generation.
+   * Only the next spawn invalidates it.
+   * A timeout, a force-kill, a spawn that is still running, or no proof for
+   * the current generation is false, and the caller keeps the home.
    */
   async awaitTenantExit(user: string): Promise<boolean> {
     const generation = this.backends.get(user)?.generation
     if (generation === undefined) return true
     const gate = this.exitGates.get(user)
     if (gate?.generation !== generation) return false
-    try {
-      return await gate.promise
-    } finally {
-      if (this.exitGates.get(user) === gate) this.exitGates.delete(user)
-    }
+    return gate.promise
   }
 
   /** How long deletion waits for the child to exit. Tests override this. */
@@ -495,6 +498,25 @@ export class Supervisor {
     this.stopped = true
     clearInterval(this.reaper)
     for (const backend of this.backends.values()) this.stop(backend, 'gateway shutdown')
+    for (const user of [...this.deferredStops.keys()]) this.flushStop(user)
+  }
+
+  /**
+   * Reserve one share POST.
+   * False once this generation has been asked to stop: the body must not be sent.
+   */
+  beginShare(user: string): boolean {
+    if (this.quiescing.has(user)) return false
+    this.shareHolds.set(user, (this.shareHolds.get(user) ?? 0) + 1)
+    return true
+  }
+
+  /** The share POST has a status. A stop that was waiting can now signal. */
+  endShare(user: string): void {
+    const left = (this.shareHolds.get(user) ?? 0) - 1
+    if (left <= 0) this.shareHolds.delete(user)
+    else this.shareHolds.set(user, left)
+    if (left <= 0) this.flushStop(user)
   }
 
   /** Note traffic on a backend so the reaper leaves it alone. */
@@ -655,6 +677,7 @@ export class Supervisor {
       this.storeCookies(record, await handshake(record.port, url.pathname + url.search))
       record.ready = true
       record.lastActivity = Date.now()
+      this.quiescing.delete(record.user)
       console.log(`gateway: backend for ${record.user} ready on 127.0.0.1:${String(record.port)}`)
       return record
     } catch (error) {
@@ -794,16 +817,33 @@ export class Supervisor {
       this.noteExit(backend.user, generation, true)
       return
     }
-    this.armExit(backend.user, generation, child)
-    // Windows has no process group. Ask the runner to drain dsh first.
-    // taskkill happens only after a timeout or a non-graceful report.
-    // SIGTERM is not an exit; armExit waits for one.
-    try {
-      if (supervisorPlatform() === 'win32') child.send({ type: 'tenant-stop', id: randomUUID() })
-      else child.kill('SIGTERM')
-    } catch {
-      // The exit watcher still settles, on the event or on the timeout.
+    // An in-flight share must get its status before draining starts. Signaling
+    // now would drop the socket and turn a commit the backend already accepted
+    // into recipient_unavailable.
+    const signal = (): void => {
+      this.deferredStops.delete(backend.user)
+      this.armExit(backend.user, generation, child)
+      // Windows has no process group. Ask the runner to drain dsh first.
+      // taskkill happens only after a timeout or a non-graceful report.
+      // SIGTERM is not an exit; armExit waits for one.
+      try {
+        if (supervisorPlatform() === 'win32') child.send({ type: 'tenant-stop', id: randomUUID() })
+        else child.kill('SIGTERM')
+      } catch {
+        // The exit watcher still settles, on the event or on the timeout.
+      }
     }
+    this.quiescing.add(backend.user)
+    if ((this.shareHolds.get(backend.user) ?? 0) === 0) signal()
+    else this.deferredStops.set(backend.user, signal)
+  }
+
+  /** Run a deferred process signal once. A second call is a no-op. */
+  private flushStop(user: string): void {
+    const signal = this.deferredStops.get(user)
+    if (signal === undefined) return
+    this.deferredStops.delete(user)
+    signal()
   }
 
   /** One spawn. Stop and delete share this number; the next spawn gets the next one. */

@@ -40,7 +40,7 @@ import { ModelMutationBusyError, withModelMutationLock } from './model-mutation-
 import { issueLoginCredentials, LOGIN_LINK_PATH, revokeLoginLinks } from './login-links.ts'
 import { revokeShareToken } from './share-token.ts'
 import { resolveRolePatches, resolveTenantManagedRoots, type Supervisor } from './supervisor.ts'
-import { beginDeleting, endDeleting, whenIdle } from './tenant-lifecycle.ts'
+import { beginDeleting, endDeleting, isDeleting, whenIdle } from './tenant-lifecycle.ts'
 import { bindUnstampedHome, clearHomeDeleteFailed, clearLoginDeleted, deleteTenantHome, describeTemplate, homeDeleteBlocked, markHomeDeleteFailed, markLoginDeleted, releaseDeletedLogin } from './tenant-template.ts'
 import { ensureUser, isValidUsername, loadUsers, resetUserPasswordToDefault, upsertUser } from './users.ts'
 import { readProductTemplateNames, setProductShelfName, setProductTemplateName } from './product-template-names.ts'
@@ -307,9 +307,10 @@ function addUser(context: AdminContext, row: unknown): void {
   if (displayName !== undefined && typeof displayName !== 'string') throw new Error('gateway admin: "displayName" must be a string')
   if (role !== undefined && typeof role !== 'string') throw new Error('gateway admin: "role" must be a string')
   if (loadUsers(config.usersFile).has(name)) throw new Error('已存在')
-  // A leftover directory, or a pending marker that could not be cleared, would
-  // become this row's home. provisionTenantHome keeps an existing directory.
-  if (homeDeleteBlocked(config.tenantRoot, name) || existsSync(join(config.tenantRoot, name)) || !releaseDeletedLogin(config.tenantRoot, name)) {
+  // A leftover directory, a pending marker, or a deletion this process has not
+  // finished would become this row's home or a launch that returns 502.
+  // Checked before homeDeleteBlocked, which clears a marker once the home is gone.
+  if (isDeleting(name) || homeDeleteBlocked(config.tenantRoot, name) || existsSync(join(config.tenantRoot, name)) || !releaseDeletedLogin(config.tenantRoot, name)) {
     throw new Error('租户目录上次删除失败，不能重建同名账号')
   }
   // Validated before anything is written, so a bad role never leaves a half-added row.

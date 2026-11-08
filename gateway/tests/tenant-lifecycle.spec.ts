@@ -15,7 +15,7 @@ import { handleAdminRequest } from '../src/admin-routes.ts'
 import type { GatewayConfig } from '../src/config.ts'
 import { handleReportShare, REPORT_SHARES_PATH } from '../src/report-shares.ts'
 import { issueShareToken } from '../src/share-token.ts'
-import { Supervisor, type TenantBackend } from '../src/supervisor.ts'
+import { setKillTreeForTests, setSupervisorPlatformForTests, Supervisor, type TenantBackend } from '../src/supervisor.ts'
 import { resetTenantLifecycleForTests } from '../src/tenant-lifecycle.ts'
 import { loadUsers } from '../src/users.ts'
 
@@ -32,6 +32,8 @@ const roots: string[] = []
 const servers: Server[] = []
 
 afterEach(async () => {
+  setSupervisorPlatformForTests(undefined)
+  setKillTreeForTests(undefined)
   resetTenantLifecycleForTests()
   spawnMock.mockReset()
   for (const server of servers.splice(0)) {
@@ -522,4 +524,131 @@ describe('process exit and home ownership', () => {
       pool.shutdown()
     }
   })
+})
+
+describe('a share status matches the recipient store across drain', () => {
+  function scriptedChild(): { child: ChildProcess, sent: unknown[], kills: string[] } {
+    const sent: unknown[] = []
+    const kills: string[] = []
+    const emitter = new EventEmitter()
+    const child = emitter as unknown as ChildProcess
+    Object.defineProperty(child, 'pid', { value: 780_001 })
+    child.send = (message: unknown) => { sent.push(message); return true }
+    child.kill = ((code?: NodeJS.Signals | number) => {
+      kills.push(typeof code === 'string' ? code : String(code ?? ''))
+      return true
+    }) as ChildProcess['kill']
+    return { child, sent, kills }
+  }
+
+  function signals(platform: 'win32' | 'linux', sent: unknown[], kills: string[]): number {
+    if (platform === 'win32') {
+      return sent.filter(message => typeof message === 'object' && message !== null && (message as { type?: unknown }).type === 'tenant-stop').length
+    }
+    return kills.length
+  }
+
+  function body(reportId: string): string {
+    return JSON.stringify({
+      recipients: ['nils'],
+      report: { id: reportId, title: 't', payload: { note: reportId } },
+    })
+  }
+
+  for (const platform of ['win32', 'linux'] as const) {
+    it(`returns success for a ${platform} commit already in flight when stop is requested`, async () => {
+      setSupervisorPlatformForTests(platform)
+      setKillTreeForTests(() => undefined)
+      const config = deployment(PEOPLE)
+      const reportId = `commit-${platform}`
+      const copy = join(config.tenantRoot, 'nils', 'report.json')
+      const gate = deferred()
+      const hit = signal()
+      const server = createServer((req, res) => {
+        let raw = ''
+        req.on('data', (chunk: Buffer) => { raw += chunk.toString('utf8') })
+        req.once('end', () => {
+          void (async () => {
+            hit.arrive()
+            await gate.promise
+            mkdirSync(join(config.tenantRoot, 'nils'), { recursive: true })
+            writeFileSync(copy, raw)
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+            res.end('{}')
+          })()
+        })
+      })
+      servers.push(server)
+      await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+      const pool = new DeliveryPool(config)
+      const runner = scriptedChild()
+      const port = (server.address() as AddressInfo).port
+      pool.backend = { ...pool.backend, port, child: runner.child, ready: true, home: join(config.tenantRoot, 'nils') }
+      pool['backends'].set('nils', pool.backend)
+      const token = issueShareToken('mina', undefined)
+      issueShareToken('nils', undefined)
+      const response = new Recorder()
+      const share = handleReportShare(shareRequest(body(reportId), token), response, { config, supervisor: pool })
+      await within(hit.promise, 'commit')
+      expect(pool.stopTenant('nils', 'restarted from the admin console by ann')).toBe(true)
+      expect(signals(platform, runner.sent, runner.kills)).toBe(0)
+      expect(existsSync(copy)).toBe(false)
+      gate.release()
+      await within(share, 'share')
+      const result = (JSON.parse(response.body).results as { name: string, ok: boolean }[])[0]
+      const stored = existsSync(copy) && readFileSync(copy, 'utf8').includes(reportId)
+      expect(result).toEqual({ name: 'nils', ok: true })
+      expect(stored).toBe(true)
+      expect(result?.ok).toBe(stored)
+      expect(signals(platform, runner.sent, runner.kills)).toBe(1)
+      pool.shutdown()
+    })
+
+    it(`rejects a ${platform} share that starts after drain and does not write later`, async () => {
+      setSupervisorPlatformForTests(platform)
+      setKillTreeForTests(() => undefined)
+      const config = deployment(PEOPLE)
+      const reportId = `drain-${platform}`
+      const copy = join(config.tenantRoot, 'nils', 'report.json')
+      const gate = deferred()
+      let entered = false
+      const server = createServer((req, res) => {
+        let raw = ''
+        req.on('data', (chunk: Buffer) => { raw += chunk.toString('utf8') })
+        req.once('end', () => {
+          entered = true
+          void (async () => {
+            await gate.promise
+            mkdirSync(join(config.tenantRoot, 'nils'), { recursive: true })
+            writeFileSync(copy, raw)
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+            res.end('{}')
+          })()
+        })
+      })
+      servers.push(server)
+      await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+      const pool = new DeliveryPool(config)
+      const runner = scriptedChild()
+      const port = (server.address() as AddressInfo).port
+      pool.backend = { ...pool.backend, port, child: runner.child, ready: true, home: join(config.tenantRoot, 'nils') }
+      pool['backends'].set('nils', pool.backend)
+      expect(pool.stopTenant('nils', 'restarted from the admin console by ann')).toBe(true)
+      expect(signals(platform, runner.sent, runner.kills)).toBe(1)
+      const token = issueShareToken('mina', undefined)
+      issueShareToken('nils', undefined)
+      const response = new Recorder()
+      await within(handleReportShare(shareRequest(body(reportId), token), response, { config, supervisor: pool }), 'share')
+      const result = (JSON.parse(response.body).results as { name: string, ok: boolean, reason?: string }[])[0]
+      expect(result).toEqual({ name: 'nils', ok: false, reason: 'recipient_unavailable' })
+      expect(entered).toBe(false)
+      expect(signals(platform, runner.sent, runner.kills)).toBe(1)
+      gate.release()
+      await new Promise<void>(resolve => { setImmediate(resolve) })
+      const stored = existsSync(copy) && readFileSync(copy, 'utf8').includes(reportId)
+      expect(stored).toBe(false)
+      expect(result?.ok).toBe(stored)
+      pool.shutdown()
+    })
+  }
 })

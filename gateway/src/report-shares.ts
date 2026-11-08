@@ -364,6 +364,7 @@ function reasonFromBody(status: number, raw: string): ShareReason | undefined {
 
 /** POST one copy to the recipient backend. The raw upstream error is not returned. */
 function postToRecipient(
+  supervisor: Supervisor,
   backend: TenantBackend,
   payload: string,
   token: string,
@@ -371,6 +372,8 @@ function postToRecipient(
   confirm: () => boolean,
 ): Promise<{ status: number, reason?: ShareReason }> {
   if (signal.aborted) return Promise.reject(new DeliveryCancelled())
+  // Stop already asked this generation to drain. Do not hand it another body.
+  if (!supervisor.beginShare(backend.user)) return Promise.reject(new DeliveryCancelled())
   backend.activeSockets += 1
   return new Promise<{ status: number, reason?: ShareReason }>((settle, fail) => {
     const headers: Record<string, string> = {
@@ -424,6 +427,7 @@ function postToRecipient(
   }).finally(() => {
     backend.activeSockets = Math.max(0, backend.activeSockets - 1)
     backend.lastActivity = Date.now()
+    supervisor.endShare(backend.user)
   })
 }
 
@@ -526,7 +530,7 @@ export async function handleReportShare(
         await pause(signal, context.hooks?.afterToken)
         const beforeSend = stopped()
         if (beforeSend !== undefined) return beforeSend
-        const posted = await postToRecipient(backend, envelope, token, signal, () =>
+        const posted = await postToRecipient(context.supervisor, backend, envelope, token, signal, () =>
           sameAccount(file, sender.name, sender.principal) && sameAccount(file, name, intendedPrincipal))
         context.supervisor.touch(backend)
         if (posted.status === 200 && posted.reason === undefined) return { name, ok: true }
