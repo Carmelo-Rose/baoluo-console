@@ -19,6 +19,8 @@ import type { GatewayConfig } from './config.ts'
 /** What kind of change one audit line records. */
 export type AuditAction =
   | 'models.credential'
+  | 'models.endpoint'
+  | 'models.models'
   | 'models.route'
   | 'models.publish'
   | 'template.creator'

@@ -4,7 +4,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync,
 import { dirname, join, resolve } from 'node:path'
 import { assertAdmin } from './admin-authorization.ts'
 import { appendAudit } from './admin-audit.ts'
-import { modelSecretFile, readModelPolicy } from './admin-models.ts'
+import { applyLegacyModelPolicy, modelSecretFile, readModelPolicy, writeQianwenLaunchPatch } from './admin-models.ts'
 import type { GatewayConfig } from './config.ts'
 import { isValidUsername, loadUsers } from './users.ts'
 import { readTenantDeployments, validateTenantDeploymentAssets, validateTenantDeployments, validateTenantGatewayCli, type TenantAssignment, type TenantDeploymentRegistry } from './tenant-deployments.ts'
@@ -130,8 +130,10 @@ export function publishModelPolicy(config: GatewayConfig, actor: string, tenant:
 export function publishAllModelPolicy(config: GatewayConfig, actor: string, defaultReleaseId: string | undefined): TenantAssignment {
   assertAdmin(config, actor)
   const file = tenantDeploymentsFile(config)
+  if (readTenantDeployments(file, { validateAssets: false }) === undefined) return applyLegacyModelPolicy(config, actor)
   return locked(file, () => {
     const registry = publicationRegistry(config, file)
+    writeQianwenLaunchPatch(config)
     const releaseId = approvedDefaultRelease(registry, defaultReleaseId)
     const users = loadUsers(config.usersFile)
     const policyRevision = publishSnapshot(config, file, registry, revision => {

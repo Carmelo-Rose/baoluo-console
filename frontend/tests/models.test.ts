@@ -97,7 +97,7 @@ it('sends the replacement key only on save, then clears the input', async () => 
   await input.setValue('sk-test-only');
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
   expect(button(wrapper, '应用到正式环境').attributes('disabled')).toBeDefined();
-  await wrapper.find('form.credential-form').trigger('submit');
+  await wrapper.findAll('form.credential-form').find(form => form.find('input[aria-label="千问平台 API Key"]').exists())!.trigger('submit');
   await flushPromises();
   const request = fetcher.mock.calls.find(([path, init]) => path === '/api/baoluo/models/credential' && init?.method === 'PUT')!;
   expect(JSON.parse(String(request[1]!.body))).toEqual({ apiKey: 'sk-test-only' });

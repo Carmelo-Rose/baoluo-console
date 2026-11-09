@@ -27,6 +27,7 @@ import { assertTenantHomeClaim, provisionTenantHome } from './tenant-template.ts
 import { ensureTenantProfile } from './tenant-profile.ts'
 import { loadUsers } from './users.ts'
 import { assignNewTenantDefault, tenantDeploymentsFile } from './admin-model-deployments.ts'
+import { qianwenLaunchPatchFile } from './admin-models.ts'
 import { resolveTenantLaunch } from './tenant-deployments.ts'
 
 /** Readiness line printed by packages/bundle/web-app/src/index.ts. */
@@ -187,6 +188,7 @@ export function tenantLaunch(
   const args = [
     config.dshCli ?? join(config.repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'), 'web',
     ...config.patches.flatMap(patch => ['--patch', patch]),
+    ...(existsSync(qianwenLaunchPatchFile(config)) ? ['--patch', qianwenLaunchPatchFile(config)] : []),
     ...composition.rolePatches.flatMap(patch => ['--patch', patch]),
     ...(managedModels.patch === undefined ? [] : ['--patch', managedModels.patch]),
     // Last, so they follow every role layer, whether hand-written or generated.
