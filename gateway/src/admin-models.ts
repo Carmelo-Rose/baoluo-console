@@ -12,7 +12,8 @@ export const QIANWEN_ENDPOINT = 'https://maas.qianwenaiapi.com/compatible-mode/v
 export const MODEL_SLOTS = ['conversation', 'imageToPrompt', 'videoToPrompt', 'dewuJudge', 'complianceVision', 'productAngle'] as const
 export type ModelSlot = typeof MODEL_SLOTS[number]
 type Selection = { provider: 'qianwen'; model: string }
-export type ModelPolicy = { version: 1; routes: Record<ModelSlot, Selection | null> }
+export type ModelPolicy = { version: 1; endpoint: string; models: string[]; routes: Record<ModelSlot, Selection | null> }
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/u
 
 export const MODEL_CATALOG = [
   { id: 'qwen3.8-max', capabilities: ['text', 'image', 'video', 'tools'] },
@@ -35,9 +36,33 @@ export function modelSecretFile(config: GatewayConfig): string {
   return config.modelCredentialFile ?? join(dirname(config.consoleSettingsFile), 'model-credentials', 'draft.key')
 }
 function modelPolicyMarker(config: GatewayConfig): string { return join(modelDraftDirectory(config), '.model-routing-initialized') }
+export function liveModelRoutingFile(config: GatewayConfig): string { return join(dirname(config.consoleSettingsFile), 'model-routing.json') }
+export function liveQianwenKeyFile(config: GatewayConfig): string { return join(dirname(config.consoleSettingsFile), '.qianwen-api-key') }
+export function qianwenProviderPatchFile(config: GatewayConfig): string { return join(dirname(config.consoleSettingsFile), 'qianwen-provider.cordis.patch.yml') }
+
+const defaultModelIds: readonly string[] = MODEL_CATALOG.map(model => model.id)
 
 function emptyPolicy(): ModelPolicy {
-  return { version: 1, routes: Object.fromEntries(MODEL_SLOTS.map(slot => [slot, null])) as ModelPolicy['routes'] }
+  return { version: 1, endpoint: QIANWEN_ENDPOINT, models: [...defaultModelIds], routes: Object.fromEntries(MODEL_SLOTS.map(slot => [slot, null])) as ModelPolicy['routes'] }
+}
+
+/** HTTPS, or HTTP only on localhost. No userinfo, query, or fragment. */
+export function requireModelEndpoint(value: unknown): string {
+  if (typeof value !== 'string') throw new Error('请输入有效的 API 地址')
+  const endpoint = value.trim()
+  let url: URL
+  try { url = new URL(endpoint) } catch { throw new Error('请输入有效的 API 地址') }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  if (!url.hostname || url.username || url.password || url.search || url.hash
+    || (url.protocol !== 'https:' && !(url.protocol === 'http:' && local))) throw new Error('请输入有效的 API 地址')
+  return endpoint
+}
+
+function parseModelIdList(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 80
+    || value.some(item => typeof item !== 'string' || !MODEL_ID.test(item))
+    || new Set(value).size !== value.length) throw new Error('请填写有效的模型 ID')
+  return value as string[]
 }
 
 function parseModelPolicy(text: string): ModelPolicy {
@@ -46,14 +71,24 @@ function parseModelPolicy(text: string): ModelPolicy {
     || typeof value.routes !== 'object' || value.routes === null || Array.isArray(value.routes)) throw new Error('invalid model routing policy')
   const routes = value.routes as Record<string, unknown>
   const result = emptyPolicy()
+  if ('endpoint' in value && value.endpoint !== undefined) result.endpoint = requireModelEndpoint(value.endpoint)
+  if ('models' in value && value.models !== undefined) result.models = parseModelIdList(value.models)
   for (const slot of MODEL_SLOTS) {
     const selection = routes[slot]
     if (selection === null) continue
     if (typeof selection !== 'object' || selection === null || !('provider' in selection) || selection.provider !== 'qianwen'
-      || !('model' in selection) || typeof selection.model !== 'string' || !MODEL_CATALOG.some(model => model.id === selection.model)) throw new Error('invalid model routing policy')
+      || !('model' in selection) || typeof selection.model !== 'string' || !result.models.includes(selection.model)) throw new Error('invalid model routing policy')
     result.routes[slot] = { provider: 'qianwen', model: selection.model }
   }
   return result
+}
+
+function policyText(policy: ModelPolicy): string {
+  return JSON.stringify({ version: 1, endpoint: policy.endpoint, models: policy.models, routes: policy.routes }) + '\n'
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 export function readModelPolicy(config: GatewayConfig): ModelPolicy {
@@ -125,7 +160,12 @@ function atomicWrite(path: string, value: string): void {
 }
 
 export function modelPayload(config: GatewayConfig): object {
-  return { endpoint: QIANWEN_ENDPOINT, models: MODEL_CATALOG, routes: readModelPolicy(config).routes, baseline: modelBaselines(config), credentialConfigured: existsSync(modelSecretFile(config)) }
+  const policy = readModelPolicy(config)
+  return {
+    endpoint: policy.endpoint,
+    models: policy.models.map(id => MODEL_CATALOG.find(model => model.id === id) ?? { id, capabilities: [] }),
+    routes: policy.routes, baseline: modelBaselines(config), credentialConfigured: existsSync(modelSecretFile(config)),
+  }
 }
 
 export function setModelCredential(config: GatewayConfig, actor: string, value: unknown): void {
@@ -139,13 +179,89 @@ export function setModelRoute(config: GatewayConfig, actor: string, slot: unknow
   assertAdmin(config, actor)
   if (typeof slot !== 'string' || !(MODEL_SLOTS as readonly string[]).includes(slot)) throw new Error('invalid model route')
   if (model !== null && typeof model !== 'string') throw new Error('invalid model')
-  const entry = MODEL_CATALOG.find(item => item.id === model)
-  if (model !== null && entry === undefined) throw new Error('unknown model')
-  const required = slot === 'videoToPrompt' ? 'video' : slot === 'conversation' ? 'tools' : 'image'
-  if (entry !== undefined && !(entry.capabilities as readonly string[]).includes(required)) throw new Error('model does not support this feature')
   if (model !== null && !existsSync(modelSecretFile(config))) throw new Error('configure the Qianwen API key first')
   const policy = readModelPolicy(config)
+  if (model !== null && !policy.models.includes(model)) throw new Error('unknown model')
   policy.routes[slot as ModelSlot] = model === null ? null : { provider: 'qianwen', model }
-  atomicWrite(modelPolicyFile(config), JSON.stringify(policy) + '\n')
+  atomicWrite(modelPolicyFile(config), policyText(policy))
   appendAudit(config, { actor, action: 'models.route', target: slot, summary: model === null ? 'restored inherited route' : `selected ${model}` })
+}
+
+export function setModelEndpoint(config: GatewayConfig, actor: string, value: unknown): void {
+  assertAdmin(config, actor)
+  const policy = readModelPolicy(config)
+  policy.endpoint = requireModelEndpoint(value)
+  atomicWrite(modelPolicyFile(config), policyText(policy))
+  appendAudit(config, { actor, action: 'models.endpoint', target: 'qianwen', summary: 'endpoint updated' })
+}
+
+export function setModelCatalog(config: GatewayConfig, actor: string, value: unknown): void {
+  assertAdmin(config, actor)
+  const models = parseModelIdList(value)
+  const policy = readModelPolicy(config)
+  if (MODEL_SLOTS.some(slot => {
+    const selected = policy.routes[slot]
+    return selected !== null && !models.includes(selected.model)
+  })) throw new Error('模型仍被槽位使用')
+  policy.models = models
+  atomicWrite(modelPolicyFile(config), policyText(policy))
+  appendAudit(config, { actor, action: 'models.catalog', target: 'qianwen', summary: `listed ${models.length} models` })
+}
+
+/** Ask the saved endpoint for model ids. The key stays on this machine. */
+export async function discoverModelIds(config: GatewayConfig, actor: string): Promise<string[]> {
+  assertAdmin(config, actor)
+  const policy = readModelPolicy(config)
+  if (!existsSync(modelSecretFile(config))) throw new Error('请先配置模型密钥')
+  const key = readFileSync(modelSecretFile(config), 'utf8').trim()
+  const base = policy.endpoint.endsWith('/') ? policy.endpoint : `${policy.endpoint}/`
+  let response: Response
+  try {
+    response = await fetch(new URL('models', base), {
+      headers: { authorization: `Bearer ${key}` }, redirect: 'error', signal: AbortSignal.timeout(15_000),
+    })
+  } catch { throw new Error('无法读取模型列表，请核对地址和密钥') }
+  if (!response.ok) throw new Error('无法读取模型列表，请核对地址和密钥')
+  const text = await response.text()
+  if (text.length > 1_000_000) throw new Error('无法读取模型列表，请核对地址和密钥')
+  let parsed: unknown
+  try { parsed = JSON.parse(text) } catch { throw new Error('无法读取模型列表，请核对地址和密钥') }
+  const data = isRecord(parsed) && Array.isArray(parsed.data) ? parsed.data : undefined
+  if (data === undefined) throw new Error('无法读取模型列表，请核对地址和密钥')
+  const ids: string[] = []
+  for (const item of data) {
+    if (!isRecord(item) || typeof item.id !== 'string' || !MODEL_ID.test(item.id) || ids.includes(item.id)) continue
+    ids.push(item.id)
+    if (ids.length === 80) break
+  }
+  if (ids.length === 0) throw new Error('无法读取模型列表，请核对地址和密钥')
+  return ids
+}
+
+/** Startup patch: replace only the provider address, and add ids the sealed catalog does not list. */
+export function writeQianwenProviderPatch(config: GatewayConfig, policy = readModelPolicy(config)): void {
+  const extras = policy.models.filter(id => !defaultModelIds.includes(id))
+  const lines = [
+    '- id: llm-pi-ai-qianwen',
+    '  config:',
+    '    providers:',
+    '      baoluo-qianwen:',
+    `        baseURL: ${JSON.stringify(policy.endpoint)}`,
+  ]
+  if (extras.length > 0) {
+    lines.push('        models:')
+    for (const id of extras) lines.push(`          - id: ${id}`)
+  }
+  atomicWrite(qianwenProviderPatchFile(config), lines.join('\n') + '\n')
+}
+
+/** Copy the saved draft onto the files unassigned tenants already read. */
+export function applyLegacyModelPolicy(config: GatewayConfig): void {
+  const policy = readModelPolicy(config)
+  if (Object.values(policy.routes).some(route => route !== null) && !existsSync(modelSecretFile(config))) throw new Error('请先配置模型密钥')
+  const text = policyText(policy)
+  atomicWrite(modelPolicyFile(config), text)
+  atomicWrite(liveModelRoutingFile(config), text)
+  if (existsSync(modelSecretFile(config))) atomicWrite(liveQianwenKeyFile(config), readFileSync(modelSecretFile(config), 'utf8'))
+  writeQianwenProviderPatch(config, policy)
 }

@@ -95,7 +95,7 @@ describe('signed independent management API', () => {
     const revision = keyWrite.headers.get('etag')!
     expect(revision).not.toBe(initialRevision)
     expect((await fetch(base+'/models/route', {method:'PUT', body:route, headers:signed('PUT','/models/route',route,initialRevision)})).status).toBe(409)
-    const wrong = JSON.stringify({slot:'imageToPrompt',model:'deepseek-v4-flash-0731'})
+    const wrong = JSON.stringify({slot:'imageToPrompt',model:'not-in-the-list'})
     expect((await fetch(base+'/models/route', {method:'PUT', body:wrong, headers:signed('PUT','/models/route',wrong,revision)})).status).toBe(400)
     const saved = await fetch(base+'/models/route', {method:'PUT', body:route, headers:signed('PUT','/models/route',route,revision)})
     expect(saved.status).toBe(200)
