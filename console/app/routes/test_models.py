@@ -15,6 +15,7 @@ import time
 import uuid
 from contextlib import contextmanager
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -152,11 +153,21 @@ def _unique_object(pairs):
     return result
 
 
-def _valid_model(slot, model):
-    if slot not in SLOTS or (model is not None and (not isinstance(model, str) or model not in MODELS)):
-        return False
-    required = "video" if slot == "videoToPrompt" else "tools" if slot == "conversation" else "image"
-    return model is None or required in MODELS[model]["capabilities"]
+def _model_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,119}", value) is not None
+
+
+def _endpoint_valid(value):
+    parsed = None
+    if isinstance(value, str):
+        from urllib.parse import urlparse
+        parsed = urlparse(value.strip())
+    return (parsed is not None and parsed.scheme == "https" and bool(parsed.hostname)
+            and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment)
+
+
+def _valid_model(slot, model, allowed):
+    return slot in SLOTS and (model is None or (isinstance(model, str) and model in allowed))
 
 
 def _key_valid(value):
@@ -176,9 +187,19 @@ def _state():
         policy = {"version": 1, "routes": dict.fromkeys(SLOTS)}
     else:
         policy = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
-    if (not isinstance(policy, dict) or set(policy) != {"version", "routes"}
+    if (not isinstance(policy, dict) or not {"version", "routes"} <= set(policy) <= {"version", "routes", "endpoint", "models"}
             or type(policy["version"]) is not int or policy["version"] != 1):
         raise StorageError()
+    endpoint = policy.get("endpoint", ENDPOINT)
+    if not _endpoint_valid(endpoint):
+        raise StorageError()
+    if "models" in policy:
+        listed = policy["models"]
+        if (not isinstance(listed, list) or not listed or len(listed) > 50 or len(set(listed)) != len(listed)
+                or any(not _model_id(model) for model in listed)):
+            raise StorageError()
+    else:
+        listed = [entry["id"] for entry in MODEL_CATALOG]
     routes = policy["routes"]
     if not isinstance(routes, dict) or set(routes) != set(SLOTS):
         raise StorageError()
@@ -187,7 +208,7 @@ def _state():
             continue
         if (not isinstance(selection, dict) or set(selection) != {"provider", "model"}
                 or selection["provider"] != "qianwen" or not isinstance(selection["model"], str)
-                or not _valid_model(slot, selection["model"])):
+                or not _valid_model(slot, selection["model"], listed)):
             raise StorageError()
     key, key_info = _read(KEY_FILE, 16384)
     if key is not None and not _key_valid(key.decode("utf-8")):
@@ -200,7 +221,9 @@ def _state():
     material = json.dumps([policy, (revision or b"").decode("ascii"), key_identity],
                           sort_keys=True, separators=(",", ":")).encode()
     etag = '"test-models-' + hashlib.sha256(material).hexdigest() + '"'
-    payload = {"endpoint": ENDPOINT, "models": MODEL_CATALOG, "routes": routes,
+    described = [{"id": model_id, "capabilities": MODELS[model_id]["capabilities"] if model_id in MODELS else []}
+                 for model_id in listed]
+    payload = {"endpoint": endpoint.strip() if isinstance(endpoint, str) else endpoint, "models": described, "routes": routes,
                "credentialConfigured": key is not None}
     return policy, payload, etag
 
@@ -245,6 +268,13 @@ def _operate(if_match=None, change=None):
                 if model is not None and not payload["credentialConfigured"]:
                     raise HTTPException(409, "Configure the test Qianwen API key first")
                 policy["routes"][slot] = None if model is None else {"provider": "qianwen", "model": model}
+            elif kind == "endpoint":
+                policy["endpoint"] = body["endpoint"].strip()
+            elif kind == "models":
+                for selection in policy["routes"].values():
+                    if selection is not None and selection["model"] not in body["models"]:
+                        raise HTTPException(409, "模型列表缺少已分配的模型")
+                policy["models"] = body["models"]
             # Advance first: even after a partial I/O failure, retries must reload.
             _atomic(REVISION_FILE, (uuid.uuid4().hex + "\n").encode())
             _atomic(POLICY_FILE, (json.dumps(policy, separators=(",", ":")) + "\n").encode())
@@ -277,11 +307,72 @@ async def get_models():
     return await run_in_threadpool(_operate)
 
 
+def _allowed_ids():
+    _, payload, _ = _state()
+    return [model["id"] for model in payload["models"]]
+
+
+@router.put("/endpoint")
+async def set_endpoint(request: Request):
+    body = await _body(request, ("endpoint",))
+    if not _endpoint_valid(body["endpoint"]):
+        raise HTTPException(422, "请输入有效的 API 地址")
+    return await run_in_threadpool(_operate, request.headers.get("if-match"), ("endpoint", body))
+
+
+@router.put("/models")
+async def set_models(request: Request):
+    body = await _body(request, ("models",))
+    models = body["models"]
+    if (not isinstance(models, list) or not models or len(models) > 50 or len(set(models)) != len(models)
+            or any(not _model_id(model) for model in models)):
+        raise HTTPException(422, "模型列表无效")
+    return await run_in_threadpool(_operate, request.headers.get("if-match"), ("models", body))
+
+
+@router.post("/discover")
+async def discover_models():
+    def read():
+        with _locked():
+            _, payload, _ = _state()
+            key, _ = _read(KEY_FILE, 16384)
+            return payload, None if key is None else key.decode("utf-8").strip()
+    try:
+        payload, key = await run_in_threadpool(read)
+    except (OSError, ValueError, UnicodeError, RecursionError, StorageError):
+        raise HTTPException(503, "Test model settings storage is unavailable or invalid") from None
+    if not key:
+        raise HTTPException(409, "Configure the test Qianwen API key first")
+    url = payload["endpoint"].rstrip("/") + "/models"
+    try:
+        response = httpx.get(url, headers={"authorization": "Bearer " + key}, timeout=15, follow_redirects=False, trust_env=False)
+        data = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, "拉取模型列表失败") from None
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise HTTPException(502, "拉取模型列表失败")
+    ids = []
+    for row in rows:
+        model_id = row.get("id").strip() if isinstance(row, dict) and isinstance(row.get("id"), str) else ""
+        if _model_id(model_id) and model_id not in ids:
+            ids.append(model_id)
+        if len(ids) == 50:
+            break
+    if not ids:
+        raise HTTPException(502, "拉取模型列表失败")
+    return {"models": ids}
+
+
 @router.put("/route")
 async def set_route(request: Request):
     body = await _body(request, ("slot", "model"))
-    if not isinstance(body["slot"], str) or not _valid_model(body["slot"], body["model"]):
-        raise HTTPException(422, "Unknown slot, model, or unsupported model capability")
+    try:
+        allowed = await run_in_threadpool(_allowed_ids)
+    except (OSError, ValueError, UnicodeError, RecursionError, StorageError):
+        raise HTTPException(503, "Test model settings storage is unavailable or invalid") from None
+    if not isinstance(body["slot"], str) or not _valid_model(body["slot"], body["model"], allowed):
+        raise HTTPException(422, "Unknown slot or model")
     return await run_in_threadpool(_operate, request.headers.get("if-match"), ("route", body))
 
 
