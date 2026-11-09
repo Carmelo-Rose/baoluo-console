@@ -1,10 +1,10 @@
 /** Publish immutable model policies to explicit tenants without granting features. */
 import { createHash, randomBytes } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { assertAdmin } from './admin-authorization.ts'
 import { appendAudit } from './admin-audit.ts'
-import { modelSecretFile, readModelPolicy } from './admin-models.ts'
+import { atomicWrite, modelSecretFile, readModelPolicy, type ModelPolicy, type ModelProvider } from './admin-models.ts'
 import type { GatewayConfig } from './config.ts'
 import { isValidUsername, loadUsers } from './users.ts'
 import { readTenantDeployments, validateTenantDeploymentAssets, validateTenantDeployments, validateTenantGatewayCli, type TenantAssignment, type TenantDeploymentRegistry } from './tenant-deployments.ts'
@@ -137,11 +137,49 @@ export function publishModelPolicy(config: GatewayConfig, actor: string, tenant:
   })
 }
 
+/** Result of publishing in the registry-less (legacy) deployment mode. */
+export type LegacyPublication = { legacy: true; routes: ModelPolicy['routes'] }
+
+/** Legacy key files by provider, the same names the supervisor hands to every legacy tenant. */
+function legacyKeyFile(config: GatewayConfig, provider: ModelProvider): string {
+  return join(dirname(config.consoleSettingsFile), provider === 'qianwen' ? '.qianwen-api-key' : '.qianwen-plan-api-key')
+}
+
+/**
+ * Apply the saved draft to the files legacy tenants read: the routing file and the
+ * key of every provider a route names. The previous files are kept under
+ * model-publish-backups so one publish can be undone by copying them back.
+ */
+function publishLegacyModelPolicy(config: GatewayConfig, actor: string): LegacyPublication {
+  const policy = readModelPolicy(config)
+  const providers = [...new Set(Object.values(policy.routes).flatMap(route => route === null ? [] : [route.provider]))]
+  for (const provider of providers) {
+    if (!existsSync(modelSecretFile(config, provider))) throw new Error('请先配置模型密钥')
+  }
+  const root = dirname(config.consoleSettingsFile)
+  const routingFile = join(root, 'model-routing.json')
+  const targets = [routingFile, ...providers.map(provider => legacyKeyFile(config, provider))]
+  const backup = join(root, 'model-publish-backups', new Date().toISOString().replace(/[:.]/gu, '-'))
+  mkdirSync(backup, { recursive: true, mode: 0o700 })
+  for (const target of targets) {
+    if (existsSync(target)) writeFileSync(join(backup, basename(target)), readFileSync(target), { mode: 0o600 })
+  }
+  // Keys first: a route must never name a provider whose key is not in place yet.
+  for (const provider of providers) atomicWrite(legacyKeyFile(config, provider), readFileSync(modelSecretFile(config, provider)))
+  atomicWrite(routingFile, JSON.stringify(policy) + '\n')
+  const named = Object.entries(policy.routes).filter(([, route]) => route !== null).map(([slot, route]) => `${slot}=${route!.provider}/${route!.model}`)
+  appendAudit(config, { actor, action: 'models.publish', target: 'legacy', summary: `published to legacy tenants: ${named.length === 0 ? 'inherited routes only' : named.join(', ')}` })
+  return { legacy: true, routes: policy.routes }
+}
+
 /** Publish saved model choices to all users and set the approved first-launch default. */
-export function publishAllModelPolicy(config: GatewayConfig, actor: string, defaultReleaseId: string | undefined): TenantAssignment {
+export function publishAllModelPolicy(config: GatewayConfig, actor: string, defaultReleaseId: string | undefined): TenantAssignment | LegacyPublication {
   assertAdmin(config, actor)
   const file = tenantDeploymentsFile(config)
   return locked(file, () => {
+    // Without a registry every tenant runs the legacy way: it reads the routing
+    // file and the key files next to the console settings at call time.
+    if (readTenantDeployments(file, { validateAssets: false }) === undefined) return publishLegacyModelPolicy(config, actor)
     const registry = publicationRegistry(config, file)
     const releaseId = approvedDefaultRelease(registry, defaultReleaseId)
     const users = loadUsers(config.usersFile)

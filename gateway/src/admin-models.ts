@@ -156,7 +156,7 @@ export function initializeModelPolicy(config: GatewayConfig): void {
   })
 }
 
-function atomicWrite(path: string, value: string): void {
+export function atomicWrite(path: string, value: string | Buffer): void {
   // Fresh installs do not have a model-credentials directory yet.
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const tmp = `${path}.${randomBytes(8).toString('hex')}.tmp`

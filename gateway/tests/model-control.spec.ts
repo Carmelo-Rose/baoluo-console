@@ -113,6 +113,34 @@ describe('independent model policy publishing', () => {
     expect(readTenantDeployments(tenantDeploymentsFile(config))!.defaults.newTenants?.releaseId).toBe('stable')
   })
 
+  it('publishes the draft to the files legacy tenants read when no registry exists', async () => {
+    rmSync(tenantDeploymentsFile(config))
+    writeFileSync(join(root, 'model-routing.json'), '{"version":1,"routes":{"conversation":null}}\n')
+    writeFileSync(join(root, '.qianwen-api-key'), 'old-platform-key')
+    expect((await write('PUT', '/models/credential', { apiKey: 'plan-key', provider: 'qianwen-plan' })).status).toBe(200)
+    expect((await write('PUT', '/models/route', { slot: 'conversation', model: 'qwen3.8-max', provider: 'qianwen-plan' })).status).toBe(200)
+    const published = await write('POST', '/models/publish-all', {})
+    expect(published.status).toBe(200)
+    expect(((await published.json()) as { assignment: { legacy: boolean } }).assignment.legacy).toBe(true)
+    const routing = JSON.parse(readFileSync(join(root, 'model-routing.json'), 'utf8')) as { routes: Record<string, unknown> }
+    expect(routing.routes.conversation).toEqual({ provider: 'qianwen-plan', model: 'qwen3.8-max' })
+    expect(readFileSync(join(root, '.qianwen-plan-api-key'), 'utf8')).toBe('plan-key')
+    // No route names the platform provider, so its key file stays as it was.
+    expect(readFileSync(join(root, '.qianwen-api-key'), 'utf8')).toBe('old-platform-key')
+    const backups = readdirSync(join(root, 'model-publish-backups'))
+    expect(backups).toHaveLength(1)
+    expect(readFileSync(join(root, 'model-publish-backups', backups[0]!, 'model-routing.json'), 'utf8')).toContain('"conversation":null')
+    expect(readFileSync(config.auditFile, 'utf8')).toContain('published to legacy tenants: conversation=qianwen-plan/qwen3.8-max')
+  })
+  it('refuses a legacy publish whose route names a provider without a key', async () => {
+    rmSync(tenantDeploymentsFile(config))
+    expect((await write('PUT', '/models/credential', { apiKey: 'plan-key', provider: 'qianwen-plan' })).status).toBe(200)
+    expect((await write('PUT', '/models/route', { slot: 'conversation', model: 'qwen3.8-max', provider: 'qianwen-plan' })).status).toBe(200)
+    rmSync(modelSecretFile(config, 'qianwen-plan'))
+    expect((await write('POST', '/models/publish-all', {})).status).toBe(400)
+    expect(existsSync(join(root, 'model-routing.json'))).toBe(false)
+  })
+
   it('rejects unsigned requests and exposes only model operations', async () => {
     expect((await fetch(base + '/models')).status).toBe(401)
     expect((await get('/users')).status).toBe(404)
