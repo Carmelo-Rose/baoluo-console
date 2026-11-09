@@ -12,7 +12,7 @@ import { tenantDeploymentsFile } from './admin-model-deployments.ts'
 const responses = new WeakMap<ServerResponse, GatewayConfig>()
 
 export function adminRevision(config: GatewayConfig): string {
-  const files = [config.usersFile, config.consoleStateFile, config.consoleSettingsFile, modelProvidersFile(config), config.loginLinksFile, productTemplateMetadataFile(config), modelPolicyFile(config), modelSecretFile(config), tenantDeploymentsFile(config)]
+  const files = [config.usersFile, config.consoleStateFile, config.consoleSettingsFile, modelProvidersFile(config), config.loginLinksFile, productTemplateMetadataFile(config), modelPolicyFile(config), modelSecretFile(config), modelSecretFile(config, 'qianwen-plan'), tenantDeploymentsFile(config)]
   if (config.consoleOverlayDir !== '' && existsSync(config.consoleOverlayDir)) {
     files.push(...readdirSync(config.consoleOverlayDir).sort().map(file => join(config.consoleOverlayDir, file)))
   }

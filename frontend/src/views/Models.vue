@@ -6,13 +6,16 @@ import { api } from '../api';
 
 type Slot = 'conversation' | 'imageToPrompt' | 'videoToPrompt' | 'dewuJudge' | 'complianceVision' | 'productAngle';
 interface Model { id: string; capabilities: string[] }
-interface Route { provider: 'qianwen'; model: string }
+interface Provider { id: string; label: string; models: Model[]; credentialConfigured: boolean }
+interface Route { provider: string; model: string }
 interface Baseline {
   observations: { source: 'tenant-profile' | 'deployment-overlay'; model: string; provider: string | null; count: number }[];
   unknownCount: number;
 }
 interface ModelConfig {
+  /** Default provider's catalog; kept so a gateway without `providers` still renders. */
   models: Model[];
+  providers?: Provider[];
   routes: Record<Slot, Route | null>;
   credentialConfigured: boolean;
   baseline?: Record<Slot, Baseline>;
@@ -36,13 +39,36 @@ const error = ref('');
 const loading = ref(false);
 const keyBusy = ref(false);
 const publishBusy = ref(false);
-const apiKey = ref('');
+const apiKeys = reactive<Record<string, string>>({});
+const keyBusyProvider = ref('');
 const drafts = reactive<Record<Slot, string>>({ conversation: '', imageToPrompt: '', videoToPrompt: '', dewuJudge: '', complianceVision: '', productAngle: '' });
 const busy = reactive<Record<Slot, boolean>>({ conversation: false, imageToPrompt: false, videoToPrompt: false, dewuJudge: false, complianceVision: false, productAngle: false });
 
+/** A route is one select value: `<provider>::<model>`. A bare id means the default provider. */
+const DEFAULT_PROVIDER = 'qianwen';
+const encodeRoute = (route: Route | null | undefined): string => route ? `${route.provider}::${route.model}` : INHERIT;
+function decodeRoute(value: string): Route {
+  const at = value.indexOf('::');
+  return at < 0 ? { provider: DEFAULT_PROVIDER, model: value } : { provider: value.slice(0, at), model: value.slice(at + 2) };
+}
+const providers = computed<Provider[]>(() => {
+  const saved = config.value;
+  if (saved === null) return [];
+  return saved.providers ?? [{ id: DEFAULT_PROVIDER, label: '千问 AI 平台', models: saved.models, credentialConfigured: saved.credentialConfigured }];
+});
+const providerLabel = (id: string) => providers.value.find(provider => provider.id === id)?.label ?? id;
+const selectedModel = (value: string) => {
+  const route = decodeRoute(value);
+  return providers.value.find(provider => provider.id === route.provider)?.models.find(model => model.id === route.model);
+};
+const canUse = (value: string) => !!providers.value.find(provider => provider.id === decodeRoute(value).provider)?.credentialConfigured;
+const anyKeyConfigured = computed(() => providers.value.some(provider => provider.credentialConfigured));
+const modelsFor = (provider: Provider, slot: { id: Slot; capability: string }) =>
+  provider.models.filter(m => m.capabilities.includes(slot.capability) && (slot.id !== 'conversation' || m.capabilities.includes('tools')));
+
 const hasUnsavedChanges = computed(() => {
   const saved = config.value;
-  return !!apiKey.value.trim() || (saved !== null && slots.some(slot => drafts[slot.id] !== (saved.routes[slot.id]?.model ?? INHERIT)));
+  return Object.values(apiKeys).some(value => !!value.trim()) || (saved !== null && slots.some(slot => drafts[slot.id] !== encodeRoute(saved.routes[slot.id])));
 });
 const publishDisabled = computed(() => editingDisabled.value || hasUnsavedChanges.value);
 
@@ -71,14 +97,14 @@ async function switchEnvironment(target: 'production' | 'test') {
   if (target === environment.value || switchingDisabled.value) return;
   environment.value = target;
   config.value = null;
-  apiKey.value = '';
+  for (const id of Object.keys(apiKeys)) apiKeys[id] = '';
   testRevision = '';
   modelRevision.value = '';
   await load();
 }
 
 async function load(savedSlot?: Slot) {
-  const edited = new Map(slots.filter(slot => config.value !== null && slot.id !== savedSlot && drafts[slot.id] !== (config.value.routes[slot.id]?.model ?? INHERIT)).map(slot => [slot.id, drafts[slot.id]]));
+  const edited = new Map(slots.filter(slot => config.value !== null && slot.id !== savedSlot && drafts[slot.id] !== encodeRoute(config.value.routes[slot.id])).map(slot => [slot.id, drafts[slot.id]]));
   loading.value = true;
   error.value = '';
   modelRevision.value = '';
@@ -92,7 +118,7 @@ async function load(savedSlot?: Slot) {
       modelRevision.value = draftRevision;
     }
     config.value = next;
-    for (const slot of slots) drafts[slot.id] = edited.get(slot.id) ?? next.routes[slot.id]?.model ?? INHERIT;
+    for (const slot of slots) drafts[slot.id] = edited.get(slot.id) ?? encodeRoute(next.routes[slot.id]);
   } catch (e) { error.value = (e as Error).message; }
   finally { loading.value = false; }
 }
@@ -109,26 +135,29 @@ async function productionWrite(method: string, path: string, body: unknown) {
   }
 }
 
-async function saveKey() {
+async function saveKey(provider: string) {
   if (editingDisabled.value) return;
-  const key = apiKey.value.trim();
-  if (!key) { Message.error('请输入千问 AI 平台通用 API Key'); return; }
+  const key = (apiKeys[provider] ?? '').trim();
+  if (!key) { Message.error(`请输入${providerLabel(provider)} API Key`); return; }
   keyBusy.value = true;
+  keyBusyProvider.value = provider;
   try {
-    if (environment.value === 'test') await testRequest('/credential', { apiKey: key });
-    else await productionWrite('PUT', '/api/baoluo/models/credential', { apiKey: key });
+    if (environment.value === 'test') await testRequest('/credential', { apiKey: key, provider });
+    else await productionWrite('PUT', '/api/baoluo/models/credential', { apiKey: key, provider });
     Message.success(environment.value === 'production' ? '密钥草稿已保存' : '密钥已保存');
     await load();
   } catch (e) { Message.error((e as Error).message); }
-  finally { apiKey.value = ''; keyBusy.value = false; }
+  finally { apiKeys[provider] = ''; keyBusy.value = false; keyBusyProvider.value = ''; }
 }
 
-async function saveRoute(slot: Slot, model: string | null) {
+async function saveRoute(slot: Slot, value: string | null) {
   if (editingDisabled.value) return;
+  const model = value === null ? null : decodeRoute(value).model;
+  const provider = value === null ? DEFAULT_PROVIDER : decodeRoute(value).provider;
   busy[slot] = true;
   try {
-    if (environment.value === 'test') await testRequest('/route', { slot, model });
-    else await productionWrite('PUT', '/api/baoluo/models/route', { slot, model });
+    if (environment.value === 'test') await testRequest('/route', { slot, model, provider });
+    else await productionWrite('PUT', '/api/baoluo/models/route', { slot, model, provider });
     Message.success(environment.value === 'production' ? (model ? '模型草稿已保存' : '草稿已恢复为原有配置') : (model ? '模型分配已保存' : '已恢复为原有配置'));
     await load(slot);
   } catch (e) { Message.error((e as Error).message); }
@@ -171,24 +200,28 @@ onMounted(load);
   </div>
   <a-alert v-if="error" type="error" :title="error" class="section-alert" />
   <template v-if="config">
-    <section class="model-panel credential-panel" aria-labelledby="credential-title">
+    <section v-for="(provider, index) in providers" :key="provider.id" class="model-panel credential-panel" :class="{ 'credential-next': index > 0 }" :aria-labelledby="'credential-title-' + provider.id">
       <div class="panel-heading">
         <div>
           <div class="eyebrow">模型供应商</div>
-          <h2 id="credential-title">千问 AI 平台</h2>
+          <h2 :id="'credential-title-' + provider.id">{{ provider.label }}</h2>
         </div>
-        <span class="status" :class="config.credentialConfigured ? 'status-ready' : 'status-pending'">
-          <span class="status-dot"></span>{{ config.credentialConfigured ? '密钥已配置' : '未配置密钥' }}
+        <span class="status" :class="provider.credentialConfigured ? 'status-ready' : 'status-pending'">
+          <span class="status-dot"></span>{{ provider.credentialConfigured ? '密钥已配置' : '未配置密钥' }}
         </span>
       </div>
-      <form class="credential-form" @submit.prevent="saveKey">
+      <form class="credential-form" @submit.prevent="saveKey(provider.id)">
         <label class="key-field">
           <span>API Key</span>
-          <a-input-password v-model="apiKey" autocomplete="new-password" placeholder="输入新密钥以保存或替换" :disabled="editingDisabled" :input-attrs="{'aria-label':'千问平台 API Key'}" />
+          <a-input-password v-model="apiKeys[provider.id]" autocomplete="new-password" placeholder="输入新密钥以保存或替换" :disabled="editingDisabled" :input-attrs="{'aria-label': provider.label + ' API Key'}" />
         </label>
-        <a-button html-type="submit" type="primary" :loading="keyBusy" :disabled="!apiKey.trim() || editingDisabled">保存密钥{{ environment === 'production' ? '草稿' : '' }}</a-button>
+        <a-button html-type="submit" type="primary" :loading="keyBusy && keyBusyProvider === provider.id" :disabled="!(apiKeys[provider.id] ?? '').trim() || editingDisabled">保存密钥{{ environment === 'production' ? '草稿' : '' }}</a-button>
       </form>
-      <div class="credential-foot">密钥保存后不会再次显示 <a href="https://platform.qianwenai.com/docs/resources/free-quota" target="_blank" rel="noopener noreferrer">查看额度规则 ↗</a></div>
+      <div class="credential-foot">
+        密钥保存后不会再次显示
+        <a v-if="provider.id === 'qianwen'" href="https://platform.qianwenai.com/docs/resources/free-quota" target="_blank" rel="noopener noreferrer">查看额度规则 ↗</a>
+        <span v-else-if="provider.id === 'qianwen-plan'">Token Plan 使用独立的 Key 与额度，与千问 AI 平台互不影响</span>
+      </div>
     </section>
 
     <section class="model-panel routes-panel" aria-labelledby="routes-title">
@@ -196,23 +229,25 @@ onMounted(load);
         <div><div class="eyebrow">{{ environment === 'production' ? '正式环境 · 草稿' : '测试环境 · 3080' }}</div><h2 id="routes-title">模型分配</h2></div>
         <span class="route-hint">{{ environment === 'test' ? '未分配时沿用测试环境原有配置' : '保存草稿后，点击下方按钮统一应用' }}</span>
       </div>
-      <div v-if="!config.credentialConfigured" class="key-notice">请先配置 API Key，再分配模型。</div>
+      <div v-if="!anyKeyConfigured" class="key-notice">请先配置 API Key，再分配模型。</div>
       <div class="route-list">
         <div v-for="slot in slots" :key="slot.id" class="route-row">
           <div class="route-info">
             <div class="route-title">{{ slot.title }} <span v-if="slot.note" class="route-note">{{ slot.note }}</span></div>
-            <div class="route-current"><span class="route-indicator" :class="{ active: config.routes[slot.id] }"></span>{{ config.routes[slot.id] ? '草稿：' + config.routes[slot.id]?.model : '草稿：沿用原有配置' }}</div>
+            <div class="route-current"><span class="route-indicator" :class="{ active: config.routes[slot.id] }"></span>{{ config.routes[slot.id] ? '草稿：' + (providers.length > 1 ? providerLabel(config.routes[slot.id]!.provider) + ' / ' : '') + config.routes[slot.id]?.model : '草稿：沿用原有配置' }}</div>
             <div v-if="!config.routes[slot.id] && config.baseline?.[slot.id]?.unknownCount" class="route-observed">部分配置未知</div>
           </div>
           <div class="route-actions">
             <a-select v-model="drafts[slot.id]" :aria-label="slot.title + '模型'" placeholder="选择模型" :disabled="editingDisabled" allow-search>
               <a-option v-if="!config.routes[slot.id]" :value="INHERIT" disabled>{{ environment === 'test' ? '沿用测试原配置' : '原配置线索：' + observedModels(slot.id) }}</a-option>
-              <a-option v-for="model in config.models.filter(m => m.capabilities.includes(slot.capability) && (slot.id !== 'conversation' || m.capabilities.includes('tools')))" :key="model.id" :value="model.id">{{ model.id }}{{ slot.id === 'videoToPrompt' && model.capabilities.includes('audio') ? ' · 支持音频' : '' }}</a-option>
+              <a-optgroup v-for="provider in providers" :key="provider.id" :label="provider.label">
+                <a-option v-for="model in modelsFor(provider, slot)" :key="provider.id + '::' + model.id" :value="provider.id + '::' + model.id">{{ model.id }}{{ slot.id === 'videoToPrompt' && model.capabilities.includes('audio') ? ' · 支持音频' : '' }}</a-option>
+              </a-optgroup>
             </a-select>
-            <a-button type="primary" :loading="busy[slot.id]" :disabled="editingDisabled || !drafts[slot.id] || drafts[slot.id] === INHERIT || !config.credentialConfigured || drafts[slot.id] === config.routes[slot.id]?.model" @click="saveRoute(slot.id, drafts[slot.id])">{{ environment === 'production' ? '保存草稿' : '应用' }}</a-button>
+            <a-button type="primary" :loading="busy[slot.id]" :disabled="editingDisabled || !drafts[slot.id] || drafts[slot.id] === INHERIT || !canUse(drafts[slot.id]) || drafts[slot.id] === encodeRoute(config.routes[slot.id])" @click="saveRoute(slot.id, drafts[slot.id])">{{ environment === 'production' ? '保存草稿' : '应用' }}</a-button>
             <a-button v-if="config.routes[slot.id] || (drafts[slot.id] && drafts[slot.id] !== INHERIT)" type="text" :disabled="editingDisabled" @click="saveRoute(slot.id, null)">{{ environment === 'production' ? '草稿恢复原配置' : '恢复原有配置' }}</a-button>
           </div>
-          <a-alert v-if="slot.id === 'conversation' && drafts.conversation && drafts.conversation !== INHERIT && !config.models.find(m => m.id === drafts.conversation)?.capabilities.includes('image')" type="warning" class="route-warning">该模型未声明图片输入能力，依赖看图的工具可能无法工作。</a-alert>
+          <a-alert v-if="slot.id === 'conversation' && drafts.conversation && drafts.conversation !== INHERIT && !selectedModel(drafts.conversation)?.capabilities.includes('image')" type="warning" class="route-warning">该模型未声明图片输入能力，依赖看图的工具可能无法工作。</a-alert>
         </div>
       </div>
       <div v-if="environment === 'production'" class="apply-controls">
@@ -232,6 +267,7 @@ onMounted(load);
 .apply-note { color: #8693a5; font-size: 12px; }
 .unsaved-notice { flex-basis: 100%; }
 .credential-panel { padding: 24px 28px; }
+.credential-next { margin-top: 16px; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .eyebrow { color: #8693a5; font-size: 12px; font-weight: 500; margin-bottom: 5px; }
 h2 { margin: 0; color: #1d2939; font-size: 17px; line-height: 1.4; font-weight: 600; }

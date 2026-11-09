@@ -67,17 +67,22 @@ function publicationRegistry(config: GatewayConfig, file: string): TenantDeploym
 function publishSnapshot(config: GatewayConfig, file: string, registry: TenantDeploymentRegistry,
   update: (policyRevision: string) => TenantDeploymentRegistry): string {
   const policy = readModelPolicy(config)
-  if (Object.values(policy.routes).some(route => route !== null) && !existsSync(modelSecretFile(config))) throw new Error('请先配置模型密钥')
+  // Every provider that a saved route names needs its own key before publishing.
+  for (const provider of new Set(Object.values(policy.routes).flatMap(route => route === null ? [] : [route.provider]))) {
+    if (!existsSync(modelSecretFile(config, provider))) throw new Error('请先配置模型密钥')
+  }
   const content = JSON.stringify(policy) + '\n'
   const sha256 = createHash('sha256').update(content).digest('hex')
   const policyRevision = `policy-${sha256.slice(0, 32)}-${randomBytes(8).toString('hex')}`
   const snapshot = join(dirname(file), 'model-policies', `${policyRevision}.json`)
   const credential = join(dirname(file), 'model-credentials', `${policyRevision}.key`)
+  const planCredential = join(dirname(file), 'model-credentials', `${policyRevision}.qianwen-plan.key`)
   mkdirSync(dirname(snapshot), { recursive: true, mode: 0o700 })
   mkdirSync(dirname(credential), { recursive: true, mode: 0o700 })
   let saved = false
   let snapshotWritten = false
   let credentialWritten = false
+  let planCredentialWritten = false
   try {
     writeFileSync(snapshot, content, { flag: 'wx', mode: 0o600 })
     snapshotWritten = true
@@ -85,9 +90,14 @@ function publishSnapshot(config: GatewayConfig, file: string, registry: TenantDe
       writeFileSync(credential, readFileSync(modelSecretFile(config)), { flag: 'wx', mode: 0o600 })
       credentialWritten = true
     }
+    if (existsSync(modelSecretFile(config, 'qianwen-plan'))) {
+      writeFileSync(planCredential, readFileSync(modelSecretFile(config, 'qianwen-plan')), { flag: 'wx', mode: 0o600 })
+      planCredentialWritten = true
+    }
     const updated = update(policyRevision)
     const next: TenantDeploymentRegistry = { ...updated, revision: registry.revision + 1,
-      policies: { ...registry.policies, [policyRevision]: { file: snapshot, sha256, keyFile: credential } } }
+      policies: { ...registry.policies, [policyRevision]: { file: snapshot, sha256, keyFile: credential,
+        ...(planCredentialWritten ? { planKeyFile: planCredential } : {}) } } }
     const selected = [...Object.values(next.assignments), ...(next.defaults.newTenants ? [next.defaults.newTenants] : [])]
       .filter(assignment => assignment.policyRevision === policyRevision)
     for (const releaseId of new Set(selected.map(assignment => assignment.releaseId))) {
@@ -101,6 +111,7 @@ function publishSnapshot(config: GatewayConfig, file: string, registry: TenantDe
     if (!saved) {
       if (snapshotWritten) unlinkSync(snapshot)
       if (credentialWritten) unlinkSync(credential)
+      if (planCredentialWritten) unlinkSync(planCredential)
     }
   }
 }

@@ -41,8 +41,32 @@ MODEL_CATALOG = [
     {"id": "kimi-k3", "capabilities": ["text", "tools"]},
 ]
 MODELS = {entry["id"]: entry for entry in MODEL_CATALOG}
+# Token Plan: same vendor, separate host and key. Capabilities were measured on that endpoint.
+PLAN_ENDPOINT = "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+PLAN_MODEL_CATALOG = [
+    {"id": "qwen3.8-max", "capabilities": ["text", "image", "video", "tools"]},
+    {"id": "qwen3.8-flash", "capabilities": ["text", "image", "video", "tools"]},
+    {"id": "qwen3.7-plus", "capabilities": ["text", "image", "video", "tools"]},
+    {"id": "qwen3.6-flash", "capabilities": ["text", "image", "video", "tools"]},
+    {"id": "qwen3.7-max", "capabilities": ["text", "tools"]},
+    {"id": "deepseek-v4.1-flash", "capabilities": ["text", "image", "tools"]},
+    {"id": "deepseek-v4.1-flash-1017", "capabilities": ["text", "tools"]},
+    {"id": "deepseek-v4-pro-0813", "capabilities": ["text", "tools"]},
+    {"id": "deepseek-v4-pro", "capabilities": ["text", "tools"]},
+    {"id": "deepseek-v4-flash-0731", "capabilities": ["text", "tools"]},
+    {"id": "glm-5.3", "capabilities": ["text", "tools"]},
+    {"id": "glm-5.2", "capabilities": ["text", "tools"]},
+]
+DEFAULT_PROVIDER = "qianwen"
+PROVIDERS = {
+    "qianwen": {"label": "千问 AI 平台", "endpoint": ENDPOINT, "catalog": MODEL_CATALOG,
+                "models": MODELS, "key_file": ".qianwen-api-key"},
+    "qianwen-plan": {"label": "千问 Plan", "endpoint": PLAN_ENDPOINT, "catalog": PLAN_MODEL_CATALOG,
+                     "models": {entry["id"]: entry for entry in PLAN_MODEL_CATALOG},
+                     "key_file": ".qianwen-plan-api-key"},
+}
 POLICY_FILE = "model-routing.json"
-KEY_FILE = ".qianwen-api-key"
+KEY_FILE = PROVIDERS[DEFAULT_PROVIDER]["key_file"]
 MARKER_FILE = ".model-routing-initialized"
 REVISION_FILE = ".test-models-revision"
 LOCK_FILE = ".test-models.lock"
@@ -152,11 +176,14 @@ def _unique_object(pairs):
     return result
 
 
-def _valid_model(slot, model):
-    if slot not in SLOTS or (model is not None and (not isinstance(model, str) or model not in MODELS)):
+def _valid_model(slot, model, provider=DEFAULT_PROVIDER):
+    if provider not in PROVIDERS:
+        return False
+    models = PROVIDERS[provider]["models"]
+    if slot not in SLOTS or (model is not None and (not isinstance(model, str) or model not in models)):
         return False
     required = "video" if slot == "videoToPrompt" else "tools" if slot == "conversation" else "image"
-    return model is None or required in MODELS[model]["capabilities"]
+    return model is None or required in models[model]["capabilities"]
 
 
 def _key_valid(value):
@@ -186,22 +213,31 @@ def _state():
         if selection is None:
             continue
         if (not isinstance(selection, dict) or set(selection) != {"provider", "model"}
-                or selection["provider"] != "qianwen" or not isinstance(selection["model"], str)
-                or not _valid_model(slot, selection["model"])):
+                or not isinstance(selection["provider"], str) or not isinstance(selection["model"], str)
+                or not _valid_model(slot, selection["model"], selection["provider"])):
             raise StorageError()
-    key, key_info = _read(KEY_FILE, 16384)
-    if key is not None and not _key_valid(key.decode("utf-8")):
-        raise StorageError()
+    keys = {}
+    identities = []
+    for provider_id, provider in PROVIDERS.items():
+        key, key_info = _read(provider["key_file"], 16384)
+        if key is not None and not _key_valid(key.decode("utf-8")):
+            raise StorageError()
+        keys[provider_id] = key is not None
+        identities.append(None if key_info is None else [key_info.st_ino, key_info.st_mtime_ns, key_info.st_ctime_ns])
     revision, _ = _read(REVISION_FILE, 33)
     if revision is not None and re.fullmatch(rb"[0-9a-f]{32}\n?", revision) is None:
         raise StorageError()
     # No credential bytes or credential digest ever enter a public ETag.
-    key_identity = None if key_info is None else [key_info.st_ino, key_info.st_mtime_ns, key_info.st_ctime_ns]
+    key_identity = identities[0] if identities[1] is None else identities
     material = json.dumps([policy, (revision or b"").decode("ascii"), key_identity],
                           sort_keys=True, separators=(",", ":")).encode()
     etag = '"test-models-' + hashlib.sha256(material).hexdigest() + '"'
+    # Top-level endpoint/models/credentialConfigured describe the default provider for older clients.
     payload = {"endpoint": ENDPOINT, "models": MODEL_CATALOG, "routes": routes,
-               "credentialConfigured": key is not None}
+               "credentialConfigured": keys[DEFAULT_PROVIDER],
+               "providers": [{"id": provider_id, "label": provider["label"], "endpoint": provider["endpoint"],
+                              "models": provider["catalog"], "credentialConfigured": keys[provider_id]}
+                             for provider_id, provider in PROVIDERS.items()]}
     return policy, payload, etag
 
 
@@ -241,23 +277,24 @@ def _operate(if_match=None, change=None):
                                     headers={"ETag": etag})
             kind, body = change
             if kind == "route":
-                slot, model = body["slot"], body["model"]
-                if model is not None and not payload["credentialConfigured"]:
+                slot, model, provider = body["slot"], body["model"], body.get("provider", DEFAULT_PROVIDER)
+                configured = {entry["id"]: entry["credentialConfigured"] for entry in payload["providers"]}
+                if model is not None and not configured[provider]:
                     raise HTTPException(409, "Configure the test Qianwen API key first")
-                policy["routes"][slot] = None if model is None else {"provider": "qianwen", "model": model}
+                policy["routes"][slot] = None if model is None else {"provider": provider, "model": model}
             # Advance first: even after a partial I/O failure, retries must reload.
             _atomic(REVISION_FILE, (uuid.uuid4().hex + "\n").encode())
             _atomic(POLICY_FILE, (json.dumps(policy, separators=(",", ":")) + "\n").encode())
             _atomic(MARKER_FILE, b"1\n")
             if kind == "credential":
-                _atomic(KEY_FILE, body["apiKey"].strip().encode("utf-8"))
+                _atomic(PROVIDERS[body.get("provider", DEFAULT_PROVIDER)]["key_file"], body["apiKey"].strip().encode("utf-8"))
             _, payload, etag = _state()
             return _response(payload, etag)
     except (OSError, ValueError, UnicodeError, RecursionError, StorageError):
         raise HTTPException(503, "Test model settings storage is unavailable or invalid") from None
 
 
-async def _body(request, keys):
+async def _body(request, keys, optional=()):
     data = bytearray()
     async for chunk in request.stream():
         data.extend(chunk)
@@ -267,9 +304,17 @@ async def _body(request, keys):
         value = json.loads(data, object_pairs_hook=_unique_object)
     except (ValueError, UnicodeError, RecursionError):
         raise HTTPException(422, "Invalid request body") from None
-    if not isinstance(value, dict) or set(value) != set(keys):
+    if (not isinstance(value, dict) or not set(keys) <= set(value)
+            or not set(value) <= set(keys) | set(optional)):
         raise HTTPException(422, "Invalid request body")
     return value
+
+
+def _provider_of(body):
+    provider = body.setdefault("provider", DEFAULT_PROVIDER)
+    if not isinstance(provider, str) or provider not in PROVIDERS:
+        raise HTTPException(422, "Unknown model provider")
+    return provider
 
 
 @router.get("")
@@ -279,15 +324,17 @@ async def get_models():
 
 @router.put("/route")
 async def set_route(request: Request):
-    body = await _body(request, ("slot", "model"))
-    if not isinstance(body["slot"], str) or not _valid_model(body["slot"], body["model"]):
+    body = await _body(request, ("slot", "model"), ("provider",))
+    provider = _provider_of(body)
+    if not isinstance(body["slot"], str) or not _valid_model(body["slot"], body["model"], provider):
         raise HTTPException(422, "Unknown slot, model, or unsupported model capability")
     return await run_in_threadpool(_operate, request.headers.get("if-match"), ("route", body))
 
 
 @router.put("/credential")
 async def set_credential(request: Request):
-    body = await _body(request, ("apiKey",))
+    body = await _body(request, ("apiKey",), ("provider",))
+    _provider_of(body)
     if not _key_valid(body["apiKey"]):
         raise HTTPException(422, "Invalid API key")
     return await run_in_threadpool(_operate, request.headers.get("if-match"), ("credential", body))

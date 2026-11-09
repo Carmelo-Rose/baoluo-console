@@ -31,8 +31,8 @@ export function createModelControl(config: GatewayConfig, defaultReleaseId?: str
       const body: unknown = raw === undefined ? undefined : JSON.parse(raw)
       if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new Error('请填写有效配置')
       const data = body as Record<string, unknown>
-      if (path.endsWith('/route')) setModelRoute(config, actor, data.slot, data.model)
-      else if (path.endsWith('/credential')) setModelCredential(config, actor, data.apiKey)
+      if (path.endsWith('/route')) setModelRoute(config, actor, data.slot, data.model, data.provider ?? 'qianwen')
+      else if (path.endsWith('/credential')) setModelCredential(config, actor, data.apiKey, data.provider ?? 'qianwen')
       else if (path.endsWith('/publish-all')) { reply(200, { ok: true, assignment: publishAllModelPolicy(config, actor, defaultReleaseId) }); return }
       else { reply(200, { ok: true, assignment: publishModelPolicy(config, actor, data.tenant, data.releaseId) }); return }
       reply(200, { ok: true })

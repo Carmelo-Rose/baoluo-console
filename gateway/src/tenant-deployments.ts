@@ -25,6 +25,8 @@ export interface TenantPolicy {
   readonly file: string
   readonly sha256: string
   readonly keyFile: string
+  /** Token Plan key snapshot; absent for policies published before the plan existed. */
+  readonly planKeyFile?: string
 }
 
 export interface TenantAssignment {
@@ -250,12 +252,15 @@ export function validateTenantDeployments(
   const policies: Record<string, TenantPolicy> = Object.create(null) as Record<string, TenantPolicy>
   for (const [revision, raw] of Object.entries(value.policies)) {
     if (!validPolicyId(revision)
-      || !record(raw) || !exactKeys(raw, ['file', 'sha256', 'keyFile'])) fail(`policy ${JSON.stringify(revision)} is invalid`)
+      || !record(raw) || !exactKeys(raw, ['file', 'sha256', 'keyFile'], ['planKeyFile'])) fail(`policy ${JSON.stringify(revision)} is invalid`)
     const file = registryPath(raw.file, `policy ${revision} file`, 'file', validateAssets)!
     validSha256(raw.sha256, `policy ${revision} SHA-256`)
     if (validateAssets) verifyFile(file, raw.sha256, `policy ${revision} file`)
     const keyFile = registryPath(raw.keyFile, `policy ${revision} keyFile`, 'file', validateAssets, true)
-    policies[revision] = { file, sha256: raw.sha256, keyFile: keyFile ?? resolve(raw.keyFile as string) }
+    const planKeyFile = raw.planKeyFile === undefined ? undefined
+      : registryPath(raw.planKeyFile, `policy ${revision} planKeyFile`, 'file', validateAssets, true)
+    policies[revision] = { file, sha256: raw.sha256, keyFile: keyFile ?? resolve(raw.keyFile as string),
+      ...(planKeyFile === undefined ? {} : { planKeyFile }) }
   }
 
   const assignments: Record<string, TenantAssignment> = Object.create(null) as Record<string, TenantAssignment>
@@ -337,7 +342,10 @@ export function validateTenantDeploymentAssets(
     ...(sourceCli === undefined ? {} : { sourceCli }),
     patches,
   }
-  const policy: TenantPolicy = { file, sha256: rawPolicy.sha256, keyFile: keyFile ?? resolve(rawPolicy.keyFile) }
+  const planKeyFile = rawPolicy.planKeyFile === undefined ? undefined
+    : assertSecurePath(rawPolicy.planKeyFile, `policy ${policyRevision} planKeyFile`, 'file', true) ?? resolve(rawPolicy.planKeyFile)
+  const policy: TenantPolicy = { file, sha256: rawPolicy.sha256, keyFile: keyFile ?? resolve(rawPolicy.keyFile),
+    ...(planKeyFile === undefined ? {} : { planKeyFile }) }
   return {
     ...registry,
     tenantRoot: assertSecurePath(registry.tenantRoot, 'tenantRoot', 'directory')!,
@@ -480,6 +488,7 @@ export function resolveTenantLaunch(input: TenantLaunchInput): TenantLaunch {
     if (releaseMarker !== selected.releaseId || policyMarker !== String(selected.policyRevision)
       || input.args[0] !== release.cli || !samePath(input.cwd, release.repoRoot)
       || input.env.DSH_MODEL_ROUTING_FILE !== policy.file || input.env.DSH_QIANWEN_KEY_FILE !== policy.keyFile
+      || (policy.planKeyFile !== undefined && input.env.DSH_QIANWEN_PLAN_KEY_FILE !== policy.planKeyFile)
       || input.env.DSH_TENANT_DEPLOYMENTS_FILE !== resolve(input.deploymentsFile)) {
       fail('resolved launch markers do not match the assigned release and policy')
     }
@@ -490,6 +499,7 @@ export function resolveTenantLaunch(input: TenantLaunchInput): TenantLaunch {
     ...input.env,
     DSH_MODEL_ROUTING_FILE: policy.file,
     DSH_QIANWEN_KEY_FILE: policy.keyFile,
+    ...(policy.planKeyFile === undefined ? {} : { DSH_QIANWEN_PLAN_KEY_FILE: policy.planKeyFile }),
     DSH_TENANT_DEPLOYMENTS_FILE: resolve(input.deploymentsFile),
     DSH_TENANT_RELEASE_ID: selected.releaseId,
     DSH_MODEL_POLICY_REVISION: String(selected.policyRevision),

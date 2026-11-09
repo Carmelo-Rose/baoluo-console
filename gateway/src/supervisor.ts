@@ -200,6 +200,9 @@ export function tenantLaunch(
     DSH_HOME: record.home,
     DSH_MODEL_ROUTING_FILE: join(dirname(config.consoleSettingsFile), 'model-routing.json'),
     DSH_QIANWEN_KEY_FILE: join(dirname(config.consoleSettingsFile), '.qianwen-api-key'),
+    // Legacy (unassigned) tenants never carry plan routes; an assigned tenant
+    // replaces this with its policy's immutable key snapshot.
+    DSH_QIANWEN_PLAN_KEY_FILE: join(dirname(config.consoleSettingsFile), '.qianwen-plan-api-key'),
     DSH_GATEWAY_ADMIN: String(composition.isAdmin),
     DSH_GATEWAY_PUBLISHED_DIR: config.publishedDir,
     DSH_LUOPAN_TOKEN_FILE: config.luopan?.tokenFile ?? '',
@@ -274,6 +277,7 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv)
     .update('\0').update(env.DEEPSEEK_REASONING_EFFORT ?? '')
     .update('\0').update(env.DSH_TENANT_RELEASE_ID ?? '').update('\0').update(env.DSH_MODEL_POLICY_REVISION ?? '')
     .update('\0').update(env.DSH_MODEL_ROUTING_FILE ?? '').update('\0').update(env.DSH_QIANWEN_KEY_FILE ?? '')
+    .update('\0').update(env.DSH_QIANWEN_PLAN_KEY_FILE ?? '')
     .update('\0').update(env.DSH_BAOLUO_MODEL_REVISION ?? '')
   // DSH_GATEWAY_SHARE_TOKEN is random per launch. Hashing it would mark every
   // running backend stale and restart it on the next admin status poll.

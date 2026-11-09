@@ -224,3 +224,55 @@ describe('independent model policy publishing', () => {
     expect(launch.env.DSH_HOME).toBe(home)
   })
 })
+
+describe('Qianwen Token Plan provider', () => {
+  it('lists both providers and reports each key separately', async () => {
+    const payload = await (await get('/models')).json() as { providers: { id: string; credentialConfigured: boolean; models: { id: string }[] }[] }
+    expect(payload.providers.map(provider => [provider.id, provider.credentialConfigured])).toEqual([['qianwen', true], ['qianwen-plan', false]])
+    expect(payload.providers[1]!.models.map(model => model.id)).toContain('qwen3.8-flash')
+    expect(payload.providers[1]!.models.map(model => model.id)).not.toContain('qwen3.8-omni-flash')
+  })
+
+  it('needs the plan key, the plan catalog and the slot capability before a plan route is saved', async () => {
+    const route = (slot: string, model: string) => write('PUT', '/models/route', { slot, model, provider: 'qianwen-plan' })
+    expect((await route('imageToPrompt', 'qwen3.8-flash')).status).toBe(400)
+    expect((await write('PUT', '/models/credential', { apiKey: 'plan-private-key', provider: 'qianwen-plan' })).status).toBe(200)
+    expect(readFileSync(modelSecretFile(config, 'qianwen-plan'), 'utf8')).toBe('plan-private-key')
+    expect(readFileSync(modelSecretFile(config), 'utf8')).toBe('private-model-key')
+    expect((await route('imageToPrompt', 'qwen3.8-omni-flash')).status).toBe(400)
+    expect((await route('imageToPrompt', 'glm-5.3')).status).toBe(400)
+    expect((await route('videoToPrompt', 'deepseek-v4.1-flash')).status).toBe(400)
+    expect((await route('imageToPrompt', 'qwen3.8-flash')).status).toBe(200)
+    expect((await write('PUT', '/models/route', { slot: 'videoToPrompt', model: 'qwen3.8-omni-flash' })).status).toBe(200)
+    const policy = JSON.parse(readFileSync(modelPolicyFile(config), 'utf8')) as { routes: Record<string, unknown> }
+    expect(policy.routes.imageToPrompt).toEqual({ provider: 'qianwen-plan', model: 'qwen3.8-flash' })
+    expect(policy.routes.videoToPrompt).toEqual({ provider: 'qianwen', model: 'qwen3.8-omni-flash' })
+    expect((await write('PUT', '/models/credential', { apiKey: 'x', provider: 'unknown' })).status).toBe(400)
+  })
+
+  it('pins the plan key in the published snapshot and hands it to the assigned tenant', async () => {
+    await write('PUT', '/models/credential', { apiKey: 'plan-private-key', provider: 'qianwen-plan' })
+    await write('PUT', '/models/route', { slot: 'dewuJudge', model: 'deepseek-v4.1-flash', provider: 'qianwen-plan' })
+    expect((await write('POST', '/models/publish', { tenant: 'test', releaseId: 'stable' })).status).toBe(200)
+    const registry = readTenantDeployments(tenantDeploymentsFile(config))!
+    const entry = registry.policies[registry.assignments.test!.policyRevision]!
+    expect(readFileSync(entry.file, 'utf8')).toContain('qianwen-plan')
+    expect(readFileSync(entry.file, 'utf8')).not.toContain('plan-private-key')
+    expect(entry.planKeyFile).toBeDefined()
+    expect(entry.planKeyFile).not.toBe(modelSecretFile(config, 'qianwen-plan'))
+    expect(readFileSync(entry.planKeyFile!, 'utf8')).toBe('plan-private-key')
+    // A later draft edit never reaches the snapshot a tenant already runs on.
+    await write('PUT', '/models/credential', { apiKey: 'rotated-plan-key', provider: 'qianwen-plan' })
+    expect(readFileSync(entry.planKeyFile!, 'utf8')).toBe('plan-private-key')
+    const home = join(config.tenantRoot, 'test')
+    const launch = tenantLaunch(config, { user: 'test', home, port: 4201 }, resolveTenantManagedRoots(home), { rolePatches: [], isAdmin: false })
+    expect(launch.env.DSH_QIANWEN_PLAN_KEY_FILE).toBe(entry.planKeyFile)
+    expect(launch.env.DSH_QIANWEN_KEY_FILE).toBe(entry.keyFile)
+  })
+
+  it('leaves an unassigned tenant on the legacy plan key path', () => {
+    const home = join(config.tenantRoot, 'other')
+    const launch = tenantLaunch(config, { user: 'other', home, port: 4202 }, resolveTenantManagedRoots(home), { rolePatches: [], isAdmin: false })
+    expect(launch.env.DSH_QIANWEN_PLAN_KEY_FILE).toBe(join(root, '.qianwen-plan-api-key'))
+  })
+})
