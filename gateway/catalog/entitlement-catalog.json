@@ -50,6 +50,8 @@
         "gpt-image-2.5",
         "gpt-image-2.5-sunburst",
         "gpt-image-2.6",
+        "gpt-image-2.6-flare",
+        "gpt-image-2.6-sunburst",
         "nano-banana-2.1"
       ]
     },
