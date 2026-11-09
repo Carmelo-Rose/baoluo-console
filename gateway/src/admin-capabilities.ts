@@ -82,10 +82,22 @@ export function capabilityChanges(role: ConsoleRole, features: FeatureCatalog, c
   return changes
 }
 
+/** Keep a role's daily limits for the values the catalog still offers. */
+function retainLimits(
+  target: Record<string, Record<string, number>>,
+  entry: EntitlementCatalog['keys'][number],
+  limits: Readonly<Record<string, number>>,
+): void {
+  const retained = Object.fromEntries(Object.entries(limits).filter(([value]) => entry.values.some(candidate => String(candidate) === value)))
+  if (Object.keys(retained).length) target[entry.key] = retained
+}
+
 /**
  * Materialize existing grants, remove retired values, and apply new-capability defaults.
  * The first run records existing behavior without expanding it. Later releases grant additions
  * only to exact admin.roles members; role inheritance does not confer this default.
+ * An axis a role leaves unrestricted (全部可用, no `allow` key) stays unrestricted: it is the
+ * runtime's "every declared value", so it neither freezes nor needs a grant for new values.
  * @param config - Writable deployment state and catalogs.
  */
 export function reconcileCapabilities(config: GatewayConfig): void {
@@ -101,14 +113,22 @@ export function reconcileCapabilities(config: GatewayConfig): void {
     const previous = role.reviewedCapabilities ?? snapshot, admin = config.adminRoles.includes(role.name)
     const allow: Record<string, EntitlementValue[]> = {}, dailyLimits: Record<string, Record<string, number>> = {}
     for (const entry of catalog.keys) {
-      const reviewed = previous.entitlements[entry.key] ?? []
+      const seen = previous.entitlements[entry.key]
+      // 全部可用 is an omitted key, and the harness reads an omitted key as every
+      // value the runtime declares. Freezing it into a list would stop later
+      // catalog values reaching the role, and a catalog running ahead of the
+      // live runtime would write values the runtime refuses to load. Only an
+      // axis no review has seen is decided here, below.
+      if (seen !== undefined && effective.allow[entry.key] === undefined) {
+        const limits = effective.dailyLimits[entry.key]
+        if (limits !== undefined) retainLimits(dailyLimits, entry, limits)
+        continue
+      }
+      const reviewed = seen ?? []
       const granted = effective.allow[entry.key] ?? reviewed
       allow[entry.key] = entry.values.filter(value => granted.includes(value) || admin && !reviewed.includes(value))
       const limits = effective.dailyLimits[entry.key]
-      if (limits !== undefined) {
-        const retained = Object.fromEntries(Object.entries(limits).filter(([value]) => entry.values.some(candidate => String(candidate) === value)))
-        if (Object.keys(retained).length) dailyLimits[entry.key] = retained
-      }
+      if (limits !== undefined) retainLimits(dailyLimits, entry, limits)
     }
     return {
       ...role,
