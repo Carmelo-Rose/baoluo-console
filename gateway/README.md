@@ -2,7 +2,7 @@
 
 模型管理保存六项集中路由草稿和独立密钥。保存草稿不会改变租户：管理员需要明确发布，系统才将路由及凭据快照分配给现有租户和新租户默认版本；已运行的租户后端需要重启后使用新配置。密钥和状态文件应由部署账户保护；现有租户后端共用同一 Windows 账户，不能提供租户之间的操作系统级密钥隔离。
 
-`GET /internal/admin/v1/models` 返回候选模型、路由草稿和配置线索；`PUT /internal/admin/v1/models/credential` 与 `PUT /internal/admin/v1/models/route` 保存草稿，`POST /internal/admin/v1/models/publish-all` 发布已保存的草稿。写入要求已认证的签名请求和最新 ETag。管理台的 `baoluo.model_admin_url` 可以将模型请求转发到独立的 loopback 模型控制服务；批量发布使用 `DSH_MODEL_DEFAULT_RELEASE` 指定已登记的新租户默认版本，并检查该版本是否接受当前网关入口。
+`GET /internal/admin/v1/models` 返回接口地址、模型列表、路由草稿和配置线索。`PUT .../credential`、`PUT .../endpoint`、`PUT .../catalog` 与 `PUT .../route` 保存草稿，`POST .../discover` 用已保存的地址和密钥读取模型 ID，不回传密钥。`POST .../publish-all` 在没有租户版本注册表时，把草稿写到租户读取的 `model-routing.json`、`.qianwen-api-key` 和 `qianwen-provider.cordis.patch.yml`；注册表存在时仍发布快照，并写同一份启动补丁。正在运行的租户需重启后才使用新地址和模型列表。写入要求已认证的签名请求和最新 ETag。管理台的 `baoluo.model_admin_url` 可以将模型请求转发到独立的 loopback 模型控制服务；注册表存在时，批量发布使用 `DSH_MODEL_DEFAULT_RELEASE` 指定已登记的新租户默认版本，并检查该版本是否接受当前网关入口。
 
 版本部署注册表保存在 Gateway 状态目录的 `tenant-deployments.json`。首次升级时须先停止旧版 Gateway 和模型控制服务，再启动新版，避免旧进程在草稿迁移期间修改原配置。若独立草稿不存在，初始化会校验并保留已有旧路由与密钥；已有草稿不会被旧文件覆盖。初始化发现数据损坏、必需凭据缺失或配置冲突时会报错，旧文件和已发布快照不会被删除。每次切换网关入口或版本时，部署流程仍须检查所有已分配版本及新租户默认版本的 CLI 与补丁映射；模型发布预检不代替切换前检查。
 

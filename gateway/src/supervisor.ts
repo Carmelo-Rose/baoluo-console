@@ -19,6 +19,7 @@ import { consoleRoleBases, loadConsoleState } from './admin-entitlements.ts'
 import { isAdminIn } from './admin-authorization.ts'
 import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
 import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, type ReasoningEffort } from './console-settings.ts'
+import { qianwenProviderPatchFile } from './admin-models.ts'
 import { modelProviderLaunch, syncModelCredentials } from './model-providers.ts'
 import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
 import { currentShareToken, issueShareToken, shareTokenFor, userPrincipal } from './share-token.ts'
@@ -184,11 +185,13 @@ export function tenantLaunch(
   shareToken?: string,
 ): { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv; readonly cwd?: string } {
   const managedModels = modelProviderLaunch(config, record.home, composition.rolePatches)
+  const qianwenPatch = qianwenProviderPatchFile(config)
   const args = [
     config.dshCli ?? join(config.repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'), 'web',
     ...config.patches.flatMap(patch => ['--patch', patch]),
     ...composition.rolePatches.flatMap(patch => ['--patch', patch]),
     ...(managedModels.patch === undefined ? [] : ['--patch', managedModels.patch]),
+    ...(existsSync(qianwenPatch) ? ['--patch', qianwenPatch] : []),
     // Last, so they follow every role layer, whether hand-written or generated.
     '--patch', join(config.policyRoot ?? config.repoRoot, 'model-selection-policy.cordis.patch.yml'),
     '--patch', join(config.policyRoot ?? config.repoRoot, 'admin-surfaces.cordis.patch.yml'),

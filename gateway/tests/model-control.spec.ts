@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { loadGatewayConfig, type GatewayConfig } from '../src/config.ts'
-import { initializeModelPolicy, modelPolicyFile, modelSecretFile } from '../src/admin-models.ts'
+import { initializeModelPolicy, liveModelRoutingFile, liveQianwenKeyFile, modelPayload, modelPolicyFile, modelSecretFile, qianwenProviderPatchFile, QIANWEN_ENDPOINT } from '../src/admin-models.ts'
 import { assignNewTenantDefault, tenantDeploymentsFile, publishAllModelPolicy } from '../src/admin-model-deployments.ts'
 import { withConsoleAdmin } from '../src/admin-principal.ts'
 import { createModelControl } from '../src/model-control.ts'
@@ -222,5 +222,51 @@ describe('independent model policy publishing', () => {
     expect(readFileSync(modelPolicyFile(config), 'utf8')).toContain('qwen3.8-flash')
     expect(readFileSync(modelSecretFile(config), 'utf8')).toBe('changed-draft-key')
     expect(launch.env.DSH_HOME).toBe(home)
+  })
+  it('reads an old policy that has no endpoint or model list', () => {
+    const routes = { conversation: { provider: 'qianwen', model: 'qwen3.8-max' }, imageToPrompt: null, videoToPrompt: null,
+      dewuJudge: null, complianceVision: null, productAngle: null }
+    writeFileSync(modelPolicyFile(config), JSON.stringify({ version: 1, routes }) + '\n')
+    const payload = modelPayload(config) as { endpoint: string; models: { id: string }[]; routes: typeof routes }
+    expect(payload.endpoint).toBe(QIANWEN_ENDPOINT)
+    expect(payload.models.some(model => model.id === 'qwen3.8-max')).toBe(true)
+    expect(payload.routes.conversation).toEqual({ provider: 'qianwen', model: 'qwen3.8-max' })
+  })
+  it('writes the live routing, key, and provider patch when no registry exists', async () => {
+    expect((await write('PUT', '/models/endpoint', { endpoint: 'https://token-plan.example/v1' })).status).toBe(200)
+    expect((await write('PUT', '/models/catalog', { models: ['qwen3.8-max', 'extra-model'] })).status).toBe(200)
+    expect((await write('PUT', '/models/route', { slot: 'conversation', model: 'extra-model' })).status).toBe(200)
+    expect(await (await write('PUT', '/models/endpoint', { endpoint: 'http://example.com/v1' })).json()).toMatchObject({ error: '请输入有效的 API 地址' })
+    expect(await (await write('PUT', '/models/catalog', { models: ['qwen3.8-flash'] })).json()).toMatchObject({ error: '模型仍被槽位使用' })
+    rmSync(tenantDeploymentsFile(config))
+    expect((await write('POST', '/models/publish-all', {})).status).toBe(200)
+    expect(readFileSync(liveModelRoutingFile(config), 'utf8')).toBe(readFileSync(modelPolicyFile(config), 'utf8'))
+    const live = JSON.parse(readFileSync(liveModelRoutingFile(config), 'utf8'))
+    expect(live.endpoint).toBe('https://token-plan.example/v1')
+    expect(live.routes.conversation).toEqual({ provider: 'qianwen', model: 'extra-model' })
+    expect(readFileSync(liveQianwenKeyFile(config), 'utf8')).toBe('private-model-key')
+    const patch = readFileSync(qianwenProviderPatchFile(config), 'utf8')
+    expect(patch).toContain('https://token-plan.example/v1')
+    expect(patch).toContain('extra-model')
+    expect(patch).not.toContain('qwen3.8-max')
+    const home = join(config.tenantRoot, 'other')
+    const launch = tenantLaunch(config, { user: 'other', home, port: 4200 }, resolveTenantManagedRoots(home), { rolePatches: [], isAdmin: false })
+    expect(launch.args).toContain(qianwenProviderPatchFile(config))
+  })
+  it('returns discovered model ids without saving them', async () => {
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(input)
+      if (target.includes('/internal/')) return realFetch(input, init)
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer private-model-key')
+      expect(init?.redirect).toBe('error')
+      return new Response(JSON.stringify({ data: [{ id: 'glm-5.2' }, { id: 'bad id' }, { id: 'glm-5.2' }] }), { status: 200 })
+    }) as typeof fetch
+    try {
+      const response = await write('POST', '/models/discover', {})
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ models: ['glm-5.2'] })
+      expect(readFileSync(modelPolicyFile(config), 'utf8')).not.toContain('glm-5.2')
+    } finally { globalThis.fetch = realFetch }
   })
 })

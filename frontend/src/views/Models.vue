@@ -12,6 +12,7 @@ interface Baseline {
   unknownCount: number;
 }
 interface ModelConfig {
+  endpoint?: string;
   models: Model[];
   routes: Record<Slot, Route | null>;
   credentialConfigured: boolean;
@@ -29,20 +30,26 @@ const INHERIT = '__inherit__';
 const environment = ref<'production' | 'test'>('production');
 let testRevision = '';
 const modelRevision = ref('');
-const switchingDisabled = computed(() => loading.value || keyBusy.value || publishBusy.value || Object.values(busy).some(Boolean));
+const switchingDisabled = computed(() => loading.value || keyBusy.value || endpointBusy.value || catalogBusy.value || discoverBusy.value || publishBusy.value || Object.values(busy).some(Boolean));
 const editingDisabled = computed(() => switchingDisabled.value || (environment.value === 'production' && !modelRevision.value));
 const config = ref<ModelConfig | null>(null);
 const error = ref('');
 const loading = ref(false);
 const keyBusy = ref(false);
+const endpointBusy = ref(false);
+const catalogBusy = ref(false);
+const discoverBusy = ref(false);
 const publishBusy = ref(false);
 const apiKey = ref('');
+const endpointDraft = ref('');
+const catalogDraft = ref('');
 const drafts = reactive<Record<Slot, string>>({ conversation: '', imageToPrompt: '', videoToPrompt: '', dewuJudge: '', complianceVision: '', productAngle: '' });
 const busy = reactive<Record<Slot, boolean>>({ conversation: false, imageToPrompt: false, videoToPrompt: false, dewuJudge: false, complianceVision: false, productAngle: false });
 
+function savedCatalog(saved: ModelConfig): string { return saved.models.map(model => model.id).join('\n'); }
 const hasUnsavedChanges = computed(() => {
   const saved = config.value;
-  return !!apiKey.value.trim() || (saved !== null && slots.some(slot => drafts[slot.id] !== (saved.routes[slot.id]?.model ?? INHERIT)));
+  return !!apiKey.value.trim() || (saved !== null && (endpointDraft.value.trim() !== (saved.endpoint ?? '') || catalogDraft.value.trim() !== savedCatalog(saved) || slots.some(slot => drafts[slot.id] !== (saved.routes[slot.id]?.model ?? INHERIT))));
 });
 const publishDisabled = computed(() => editingDisabled.value || hasUnsavedChanges.value);
 
@@ -52,14 +59,14 @@ function observedModels(slot: Slot): string {
   return models.length ? models.join('、') : '未发现模型配置';
 }
 
-async function testRequest<T>(path = '', body?: unknown): Promise<T> {
+async function testRequest<T>(path = '', body?: unknown, method = 'PUT'): Promise<T> {
   const headers = new Headers();
   if (body !== undefined) {
     if (!testRevision) throw new Error('请先刷新测试环境配置');
     headers.set('content-type', 'application/json');
     headers.set('if-match', testRevision);
   }
-  const response = await fetch('/api/test-models' + path, { method: body === undefined ? 'GET' : 'PUT', headers, credentials: 'same-origin', ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const response = await fetch('/api/test-models' + path, { method: body === undefined ? 'GET' : method, headers, credentials: 'same-origin', ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const data = await response.json();
   if (!response.ok) throw new Error(data.detail || data.error || `HTTP ${response.status}`);
   const revision = response.headers.get('etag');
@@ -78,7 +85,10 @@ async function switchEnvironment(target: 'production' | 'test') {
 }
 
 async function load(savedSlot?: Slot) {
-  const edited = new Map(slots.filter(slot => config.value !== null && slot.id !== savedSlot && drafts[slot.id] !== (config.value.routes[slot.id]?.model ?? INHERIT)).map(slot => [slot.id, drafts[slot.id]]));
+  const saved = config.value;
+  const keepEndpoint = saved !== null && endpointDraft.value.trim() !== (saved.endpoint ?? '');
+  const keepCatalog = saved !== null && catalogDraft.value.trim() !== savedCatalog(saved);
+  const edited = new Map(slots.filter(slot => saved !== null && slot.id !== savedSlot && drafts[slot.id] !== (saved.routes[slot.id]?.model ?? INHERIT)).map(slot => [slot.id, drafts[slot.id]]));
   loading.value = true;
   error.value = '';
   modelRevision.value = '';
@@ -92,21 +102,71 @@ async function load(savedSlot?: Slot) {
       modelRevision.value = draftRevision;
     }
     config.value = next;
+    if (!keepEndpoint) endpointDraft.value = next.endpoint ?? '';
+    if (!keepCatalog) catalogDraft.value = next.models.map(model => model.id).join('\n');
     for (const slot of slots) drafts[slot.id] = edited.get(slot.id) ?? next.routes[slot.id]?.model ?? INHERIT;
   } catch (e) { error.value = (e as Error).message; }
   finally { loading.value = false; }
 }
 
-async function productionWrite(method: string, path: string, body: unknown) {
+async function productionWrite<T>(method: string, path: string, body: unknown): Promise<T> {
   const revision = modelRevision.value;
   if (!revision) throw new Error('请先刷新并核对模型配置');
   modelRevision.value = '';
   try {
-    await api(path, { method, headers: { 'content-type': 'application/json', 'if-match': revision }, body: JSON.stringify(body) });
+    return await api<T>(path, { method, headers: { 'content-type': 'application/json', 'if-match': revision }, body: JSON.stringify(body) });
   } catch (e) {
     error.value = '请刷新后重新核对模型配置';
     throw e;
   }
+}
+
+async function saveEndpoint() {
+  if (editingDisabled.value) return;
+  const endpoint = endpointDraft.value.trim();
+  if (!endpoint) { Message.error('请输入接口地址'); return; }
+  endpointBusy.value = true;
+  try {
+    if (environment.value === 'test') await testRequest('/endpoint', { endpoint });
+    else await productionWrite('PUT', '/api/baoluo/models/endpoint', { endpoint });
+    Message.success(environment.value === 'production' ? '地址草稿已保存' : '地址已保存');
+    endpointDraft.value = endpoint;
+    await load();
+  } catch (e) { Message.error((e as Error).message); }
+  finally { endpointBusy.value = false; }
+}
+
+function catalogIds(): string[] {
+  return catalogDraft.value.split('\n').map(line => line.trim()).filter(Boolean);
+}
+
+async function saveCatalog() {
+  if (editingDisabled.value) return;
+  const models = catalogIds();
+  if (!models.length) { Message.error('请填写模型 ID'); return; }
+  catalogBusy.value = true;
+  try {
+    if (environment.value === 'test') await testRequest('/catalog', { models });
+    else await productionWrite('PUT', '/api/baoluo/models/catalog', { models });
+    Message.success(environment.value === 'production' ? '模型列表草稿已保存' : '模型列表已保存');
+    catalogDraft.value = models.join('\n');
+    await load();
+  } catch (e) { Message.error((e as Error).message); }
+  finally { catalogBusy.value = false; }
+}
+
+async function discoverCatalog() {
+  if (editingDisabled.value || !config.value?.credentialConfigured) return;
+  discoverBusy.value = true;
+  try {
+    const found = environment.value === 'test'
+      ? await testRequest<{ models: string[] }>('/discover', {}, 'POST')
+      : await productionWrite<{ models: string[] }>('POST', '/api/baoluo/models/discover', {});
+    catalogDraft.value = found.models.join('\n');
+    await load();
+    Message.success('已拉取模型列表，保存后才会写入');
+  } catch (e) { Message.error((e as Error).message); }
+  finally { discoverBusy.value = false; }
 }
 
 async function saveKey() {
@@ -181,6 +241,21 @@ onMounted(load);
           <span class="status-dot"></span>{{ config.credentialConfigured ? '密钥已配置' : '未配置密钥' }}
         </span>
       </div>
+      <form class="credential-form" @submit.prevent="saveEndpoint">
+        <label class="key-field">
+          <span>接口地址</span>
+          <a-input v-model="endpointDraft" placeholder="https://…" :disabled="editingDisabled" :input-attrs="{'aria-label':'千问接口地址'}" />
+        </label>
+        <a-button html-type="submit" type="primary" :loading="endpointBusy" :disabled="editingDisabled || !endpointDraft.trim() || endpointDraft.trim() === (config.endpoint ?? '')">保存地址{{ environment === 'production' ? '草稿' : '' }}</a-button>
+      </form>
+      <form class="credential-form" @submit.prevent="saveCatalog">
+        <label class="key-field catalog-field">
+          <span>模型列表</span>
+          <textarea v-model="catalogDraft" aria-label="模型列表" class="catalog-input" :disabled="editingDisabled" spellcheck="false" />
+        </label>
+        <a-button html-type="submit" type="primary" :loading="catalogBusy" :disabled="editingDisabled || !catalogDraft.trim() || catalogDraft.trim() === config.models.map(model => model.id).join('\n')">保存模型列表{{ environment === 'production' ? '草稿' : '' }}</a-button>
+        <a-button html-type="button" :loading="discoverBusy" :disabled="editingDisabled || !config.credentialConfigured" @click="discoverCatalog">拉取模型列表</a-button>
+      </form>
       <form class="credential-form" @submit.prevent="saveKey">
         <label class="key-field">
           <span>API Key</span>
@@ -207,7 +282,7 @@ onMounted(load);
           <div class="route-actions">
             <a-select v-model="drafts[slot.id]" :aria-label="slot.title + '模型'" placeholder="选择模型" :disabled="editingDisabled" allow-search>
               <a-option v-if="!config.routes[slot.id]" :value="INHERIT" disabled>{{ environment === 'test' ? '沿用测试原配置' : '原配置线索：' + observedModels(slot.id) }}</a-option>
-              <a-option v-for="model in config.models.filter(m => m.capabilities.includes(slot.capability) && (slot.id !== 'conversation' || m.capabilities.includes('tools')))" :key="model.id" :value="model.id">{{ model.id }}{{ slot.id === 'videoToPrompt' && model.capabilities.includes('audio') ? ' · 支持音频' : '' }}</a-option>
+              <a-option v-for="model in config.models" :key="model.id" :value="model.id">{{ model.id }}{{ slot.id === 'videoToPrompt' && model.capabilities.includes('audio') ? ' · 支持音频' : '' }}</a-option>
             </a-select>
             <a-button type="primary" :loading="busy[slot.id]" :disabled="editingDisabled || !drafts[slot.id] || drafts[slot.id] === INHERIT || !config.credentialConfigured || drafts[slot.id] === config.routes[slot.id]?.model" @click="saveRoute(slot.id, drafts[slot.id])">{{ environment === 'production' ? '保存草稿' : '应用' }}</a-button>
             <a-button v-if="config.routes[slot.id] || (drafts[slot.id] && drafts[slot.id] !== INHERIT)" type="text" :disabled="editingDisabled" @click="saveRoute(slot.id, null)">{{ environment === 'production' ? '草稿恢复原配置' : '恢复原有配置' }}</a-button>
@@ -239,7 +314,9 @@ h2 { margin: 0; color: #1d2939; font-size: 17px; line-height: 1.4; font-weight: 
 .status-ready { color: #15865d; background: #eaf8f1; }
 .status-pending { color: #ad6a13; background: #fff6e7; }
 .status-dot, .route-indicator { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: currentColor; }
-.credential-form { display: flex; align-items: end; gap: 12px; margin-top: 22px; }
+.credential-form { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-top: 22px; }
+.catalog-field { width: min(100%, 440px); }
+.catalog-input { width: 100%; min-height: 96px; box-sizing: border-box; padding: 8px 10px; border: 1px solid #e5e6eb; border-radius: 4px; color: #1d2939; font: inherit; resize: vertical; }
 .key-field { display: grid; gap: 8px; width: min(100%, 440px); color: #475467; font-size: 13px; font-weight: 500; }
 .credential-foot { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 12px; color: #98a2b3; font-size: 12px; }
 .credential-foot a { color: #4d78c8; text-decoration: none; }

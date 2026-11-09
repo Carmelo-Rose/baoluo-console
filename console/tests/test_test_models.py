@@ -135,8 +135,10 @@ class TestIsolatedModels(unittest.TestCase):
         self.assertNotEqual(result.headers["etag"], initial)
         self.assertEqual((self.path / models.KEY_FILE).read_text(), "fixture-only-key")
         tag = result.headers["etag"]
-        self.assertEqual(self.put("route", {"slot": "videoToPrompt", "model": "qwen3.8-27b"}, tag).status_code, 422)
-        self.assertEqual(self.put("route", {"slot": "imageToPrompt", "model": "kimi-k3"}, tag).status_code, 422)
+        self.assertEqual(self.put("route", {"slot": "videoToPrompt", "model": "missing-model"}, tag).status_code, 422)
+        listed = self.put("route", {"slot": "videoToPrompt", "model": "qwen3.8-27b"}, tag)
+        self.assertEqual(listed.status_code, 200)
+        tag = listed.headers["etag"]
         saved = self.put("route", body, tag)
         self.assertEqual(saved.status_code, 200)
         self.assertEqual(saved.json()["routes"]["conversation"], {"provider": "qianwen", "model": "qwen3.8-max"})

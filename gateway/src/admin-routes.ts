@@ -19,7 +19,7 @@ import {
   AdminAuthorizationError, applyUserDelete, applyUserRoleChange, assertAdmin, assertSameOrigin, effectiveRole, isAdmin, prepareUserDelete,
 } from './admin-authorization.ts'
 import { appendAudit, readAudit } from './admin-audit.ts'
-import { modelPayload, setModelCredential, setModelRoute } from './admin-models.ts'
+import { discoverModelIds, modelPayload, setModelCatalog, setModelCredential, setModelEndpoint, setModelRoute } from './admin-models.ts'
 import { deploymentPayload, publishModelPolicy, publishAllModelPolicy, withTenantModelAssignmentRemoved } from './admin-model-deployments.ts'
 import { adminRevision, registerRevisionResponse, sendRevision } from './admin-revision.ts'
 import {
@@ -885,6 +885,23 @@ async function dispatchAdminRequest(
       const body = await readJson(req)
       setModelCredential(config, context.user, body?.apiKey)
       sendJson(res, 200, { ok: true })
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/endpoint` && method === 'PUT') {
+      const body = await readJson(req)
+      setModelEndpoint(config, context.user, body?.endpoint)
+      sendJson(res, 200, { ok: true })
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/catalog` && method === 'PUT') {
+      const body = await readJson(req)
+      setModelCatalog(config, context.user, body?.models)
+      sendJson(res, 200, { ok: true })
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/discover` && method === 'POST') {
+      await readJson(req)
+      sendJson(res, 200, { models: await discoverModelIds(config, context.user) })
       return
     }
     if (path === `${ADMIN_PATH}/api/models/route` && method === 'PUT') {
