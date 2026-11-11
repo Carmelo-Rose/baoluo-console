@@ -242,6 +242,8 @@ describe('Qianwen Token Plan provider', () => {
     expect((await route('imageToPrompt', 'qwen3.8-omni-flash')).status).toBe(400)
     expect((await route('imageToPrompt', 'glm-5.3')).status).toBe(400)
     expect((await route('videoToPrompt', 'deepseek-v4.1-flash')).status).toBe(400)
+    expect((await route('imageToPrompt', 'deepseek-v4.1-flash-1017')).status).toBe(200)
+    expect((await route('videoToPrompt', 'deepseek-v4.1-flash-1017')).status).toBe(400)
     expect((await route('imageToPrompt', 'qwen3.8-flash')).status).toBe(200)
     expect((await write('PUT', '/models/route', { slot: 'videoToPrompt', model: 'qwen3.8-omni-flash' })).status).toBe(200)
     const policy = JSON.parse(readFileSync(modelPolicyFile(config), 'utf8')) as { routes: Record<string, unknown> }
