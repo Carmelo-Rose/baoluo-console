@@ -34,9 +34,10 @@ export const MODEL_CATALOG = [
 /**
  * Capabilities below were measured against the Token Plan endpoint with one
  * tiny request per modality (text, tools, image, video). The DeepSeek rows
- * other than v4.1-flash accept an image but silently ignore it, so they stay
- * text-only. `auto`, `decision-model-preview` and the generation models
- * (wan, qwen-image, qwen-audio) are not offered for these slots.
+ * other than v4.1-flash and v4.1-flash-1017 accept an image but silently
+ * ignore it, so they stay text-only. `auto`, `decision-model-preview` and
+ * the generation models (wan, qwen-image, qwen-audio) are not offered for
+ * these slots.
  */
 export const PLAN_MODEL_CATALOG = [
   { id: 'qwen3.8-max', capabilities: ['text', 'image', 'video', 'tools'] },
@@ -45,7 +46,7 @@ export const PLAN_MODEL_CATALOG = [
   { id: 'qwen3.6-flash', capabilities: ['text', 'image', 'video', 'tools'] },
   { id: 'qwen3.7-max', capabilities: ['text', 'tools'] },
   { id: 'deepseek-v4.1-flash', capabilities: ['text', 'image', 'tools'] },
-  { id: 'deepseek-v4.1-flash-1017', capabilities: ['text', 'tools'] },
+  { id: 'deepseek-v4.1-flash-1017', capabilities: ['text', 'image', 'tools'] },
   { id: 'deepseek-v4-pro-0813', capabilities: ['text', 'tools'] },
   { id: 'deepseek-v4-pro', capabilities: ['text', 'tools'] },
   { id: 'deepseek-v4-flash-0731', capabilities: ['text', 'tools'] },
