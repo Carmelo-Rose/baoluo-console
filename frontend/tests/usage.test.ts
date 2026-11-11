@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import ArcoVue from '@arco-design/web-vue';
 import Usage from '../src/views/Usage.vue';
 import { useConsole } from '../src/store';
-import { attention, imageModelUsage, lastActiveText, rangeDays, rankFeatures, tenantRows } from '../src/usage';
+import { attention, formatYuan, imageModelUsage, lastActiveText, rangeDays, rankFeatures, tenantRows } from '../src/usage';
 import type { UsageDay, UsageReportData, UsageResponse } from '../src/types';
 import { clearRevision, onUnauthorized } from '../src/api';
 
@@ -72,14 +72,31 @@ it('groups image jobs and output by tenant and selected dates, including zero an
   };
   const week = tenantRows(imageReport, dates(7), members);
   expect(imageModelUsage(week.find(row => row.user === 'alice')!)).toEqual([
-    { model: 'a-model', jobs: 1, images: 0 },
-    { model: 'z-model', jobs: 1, images: 2 },
-    { model: '未知模型', jobs: 1, images: 1 },
+    { model: 'a-model', jobs: 1, images: 0, amount: null },
+    { model: 'z-model', jobs: 1, images: 2, amount: null },
+    { model: '未知模型', jobs: 1, images: 1, amount: null },
   ]);
-  expect(imageModelUsage(week.find(row => row.user === 'bob')!)).toEqual([{ model: 'z-model', jobs: 4, images: 8 }]);
+  expect(imageModelUsage(week.find(row => row.user === 'bob')!)).toEqual([{ model: 'z-model', jobs: 4, images: 8, amount: null }]);
   const month = tenantRows(imageReport, dates(30), members);
-  expect(imageModelUsage(month.find(row => row.user === 'alice')!)[0]).toEqual({ model: 'z-model', jobs: 3, images: 5 });
+  expect(imageModelUsage(month.find(row => row.user === 'alice')!)[0]).toEqual({ model: 'z-model', jobs: 3, images: 5, amount: null });
   expect(rankFeatures(month, 'biz').find(item => item.id === 'image2')?.count).toBe(9);
+});
+
+it('prices each image job by the call rate and leaves unknown models unpriced', () => {
+  const priced: UsageReportData = {
+    ...report,
+    tenants: [{ ...report.tenants[0]!, days: [day('2026-10-21', { features: [
+      ['image2Model', 'gpt-image-2.5', 1, 0], ['image2ModelImages', 'gpt-image-2.5', 1, 0],
+      ['image2Model', 'nano-banana-2-lite', 3, 0], ['image2Model', 'custom', 2, 0],
+    ] })] }],
+  };
+  const usage = imageModelUsage(tenantRows(priced, dates(7), members).find(row => row.user === 'alice')!);
+  expect(usage.find(item => item.model === 'gpt-image-2.5')?.amount).toBe(30);
+  expect(usage.find(item => item.model === 'nano-banana-2-lite')?.amount).toBe(66);
+  expect(usage.find(item => item.model === 'custom')?.amount).toBeNull();
+  expect(formatYuan(30)).toBe('¥0.03');
+  expect(formatYuan(22)).toBe('¥0.022');
+  expect(formatYuan(120)).toBe('¥0.12');
 });
 
 const wrappers: ReturnType<typeof mount>[] = [];
@@ -131,8 +148,10 @@ it('shows a zero output count after a fresh scan', async () => {
   await wrapper.findAll('tr').find(row => row.text().includes('bob'))!.find('button').trigger('click');
   await flushPromises();
   const row = [...document.querySelectorAll('tr')].find(item => item.textContent?.includes('gpt-image-2.5'))!;
-  expect([...row.querySelectorAll('td')].map(cell => cell.textContent?.trim())).toEqual(['gpt-image-2.5', '1', '0']);
+  expect([...row.querySelectorAll('td')].map(cell => cell.textContent?.trim())).toEqual(['gpt-image-2.5', '1', '0', '¥0.03']);
+  expect(document.body.textContent).toContain('合计 ¥0.03');
   expect(document.body.textContent).not.toContain('待刷新');
+  expect(document.body.textContent).not.toContain('暂无单价');
 });
 
 it('caps the idle list and ignores members without a data directory', () => {

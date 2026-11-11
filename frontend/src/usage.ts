@@ -130,11 +130,38 @@ export function modelShare(rows: TenantRow[]): ShareItem[] {
   return [...counts].sort((a, b) => b[1] - a[1]).map(([id, count]) => ({ id, count, pct: count / sum * 100 }));
 }
 
-export interface ImageModelUsage { model: string; jobs: number; images: number }
+/** Yuan per Image2 call, in milli-yuan (0.022 yuan = 22) so totals stay exact. */
+export const IMAGE_CALL_PRICE_MILLI: Record<string, number> = {
+  'gpt-image-2': 30,
+  'gpt-image-2.5': 30,
+  'gpt-image-2.6': 30,
+  'gpt-image-2.5-flare': 100,
+  'gpt-image-2.6-flare': 100,
+  'gpt-image-2-vip': 100,
+  'gpt-image-2.5-sunburst': 120,
+  'gpt-image-2.6-sunburst': 120,
+  'nano-banana-2': 60,
+  'nano-banana-2.1': 60,
+  'nano-banana-2-lite': 22,
+  'nano-banana-fast': 22,
+  'nano-banana-pro': 90,
+  'nano-banana-2-cl': 300,
+  'nano-banana-2-2k-cl': 450,
+  'nano-banana-pro-cl': 500,
+  'nano-banana-2-4k-cl': 650,
+  'nano-banana-pro-4k-vip': 900,
+};
+
+export interface ImageModelUsage { model: string; jobs: number; images: number; amount: number | null }
+
+/** At least two decimal places, and a third only when the milli-yuan remainder needs it. */
+export function formatYuan(milli: number) {
+  return '¥' + (milli / 1000).toFixed(3).replace(/(\.\d\d)0$/, '$1');
+}
 
 /** Image2 jobs and their current output, grouped by the original selected model. */
 export function imageModelUsage(row: TenantRow): ImageModelUsage[] {
-  const models = new Map<string, ImageModelUsage>();
+  const models = new Map<string, { model: string; jobs: number; images: number }>();
   for (const [key, total] of row.features) {
     const [category, feature] = key.split('\u0000') as [string, string];
     if (category !== 'image2Model' && category !== 'image2ModelImages') continue;
@@ -145,6 +172,10 @@ export function imageModelUsage(row: TenantRow): ImageModelUsage[] {
     models.set(model, item);
   }
   return [...models.values()].filter(item => item.jobs > 0)
+    .map(item => {
+      const unit = IMAGE_CALL_PRICE_MILLI[item.model];
+      return { ...item, amount: unit === undefined ? null : item.jobs * unit };
+    })
     .sort((a, b) => b.jobs - a.jobs || a.model.localeCompare(b.model, 'en'));
 }
 

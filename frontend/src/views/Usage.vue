@@ -6,7 +6,7 @@ import PageHead from '../components/PageHead.vue';
 import { api, send } from '../api';
 import { useConsole } from '../store';
 import type { UsageResponse } from '../types';
-import { attention, dayOf, formatMs, imageModelUsage, lastActiveText, modelShare, rangeDays, rankFeatures, rowsCsv, tenantRows, trend, type RankTab, type TenantRow, type TrendMetric } from '../usage';
+import { attention, dayOf, formatMs, formatYuan, imageModelUsage, lastActiveText, modelShare, rangeDays, rankFeatures, rowsCsv, tenantRows, trend, type RankTab, type TenantRow, type TrendMetric } from '../usage';
 
 const store = useConsole();
 const data = ref<UsageResponse | null>(null);
@@ -99,11 +99,17 @@ const detailTrendMax = computed(() => Math.max(1, ...detailTrend.value.map(day =
 const detailRank = computed(() => detail.value ? rankFeatures([detail.value], 'all', 50) : []);
 const detailShare = computed(() => detail.value ? modelShare([detail.value]) : []);
 const detailImageModels = computed(() => detail.value ? imageModelUsage(detail.value) : []);
+const imageAmountMissing = computed(() => detailImageModels.value.filter(item => item.amount === null).length);
+const imageAmountTotal = computed(() => {
+  const priced = detailImageModels.value.filter(item => item.amount !== null);
+  return priced.length ? priced.reduce((sum, item) => sum + (item.amount ?? 0), 0) : null;
+});
 const hasImageModelImages = computed(() => Object.hasOwn(report.value?.categories ?? {}, 'image2ModelImages'));
 const imageModelColumns: TableColumnData[] = [
   { title: '模型', dataIndex: 'model' },
-  { title: '任务数', dataIndex: 'jobs', align: 'right', width: 100 },
-  { title: '成功出图张数', slotName: 'images', align: 'right', width: 140 },
+  { title: '任务数', dataIndex: 'jobs', align: 'right', width: 90 },
+  { title: '成功出图张数', slotName: 'images', align: 'right', width: 130 },
+  { title: '金额', slotName: 'amount', align: 'right', width: 100 },
 ];
 
 function lastStatus(lastActive: number | null) {
@@ -237,7 +243,7 @@ const columns = computed((): TableColumnData[] => [
     </a-card>
   </template>
 
-  <a-drawer :visible="!!detail" :width="560" :footer="false" unmount-on-close @cancel="detailUser = null">
+  <a-drawer :visible="!!detail" :width="640" :footer="false" unmount-on-close @cancel="detailUser = null">
     <template #title><span v-if="detail">{{ detail.name }} <span class="secondary small mono">{{ detail.user }} · {{ detail.role }}</span></span></template>
     <template v-if="detail">
       <div class="usage-drawer-stats">
@@ -263,7 +269,9 @@ const columns = computed((): TableColumnData[] => [
       <div class="usage-drawer-section">图片生成模型</div>
       <a-table v-if="detailImageModels.length" :data="detailImageModels" :columns="imageModelColumns" row-key="model" :pagination="false" :bordered="false" size="small">
         <template #images="{ record }">{{ hasImageModelImages ? fmt(record.images) : '待刷新' }}</template>
+        <template #amount="{ record }">{{ record.amount === null ? '—' : formatYuan(record.amount) }}</template>
       </a-table>
+      <div v-if="detailImageModels.length" class="secondary small usage-image-total">合计 {{ imageAmountTotal === null ? '—' : formatYuan(imageAmountTotal) }}<template v-if="imageAmountMissing"> · {{ imageAmountMissing }} 个模型暂无单价</template></div>
       <a-empty v-else description="所选时间内没有图片生成任务" />
       <template v-if="detailShare.length">
         <div class="usage-drawer-section">对话模型占比</div>
