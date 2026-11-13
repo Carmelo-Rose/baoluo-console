@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import get_config
+from .grsai_catalog import model_info
 from .grsai_client import GrsaiClient, GrsaiError, GrsaiSession, write_token_file
 
 log = logging.getLogger("console.grsai")
@@ -46,6 +47,11 @@ def _connect(db_path: Path) -> sqlite3.Connection:
         consumed_credits REAL NOT NULL, collected_at REAL NOT NULL,
         PRIMARY KEY(date,model,apikey))""")
     conn.execute("CREATE TABLE IF NOT EXISTS grsai_collect_state (key TEXT PRIMARY KEY, value TEXT)")
+    # 脱敏 apikey → 租户/标签 的手动绑定。key 是站点返回的掩码串（如 sk-c********3267）。
+    # 事实表只存 apikey，归属在查询时关联，改绑即重映射全部历史。
+    conn.execute("""CREATE TABLE IF NOT EXISTS grsai_key_bindings (
+        apikey TEXT PRIMARY KEY, tenant TEXT, label TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL, updated_by TEXT NOT NULL DEFAULT '')""")
     return conn
 
 
@@ -366,6 +372,123 @@ def query_summary(db_path: Path, since: int, until: int) -> dict:
     }
 
 
+def list_bindings(db_path: Path) -> list[dict]:
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT apikey,tenant,label,note,updated_at,updated_by FROM grsai_key_bindings ORDER BY apikey").fetchall()
+    finally:
+        conn.close()
+    return [{"apikey": r[0], "tenant": r[1], "label": r[2], "note": r[3], "updatedAt": r[4], "updatedBy": r[5]}
+            for r in rows]
+
+
+def save_binding(db_path: Path, apikey: str, tenant: str | None, label: str, note: str, actor: str) -> dict:
+    tenant = (tenant or "").strip() or None
+    label = (label or "").strip()
+    note = (note or "").strip()
+    now = time.time()
+    conn = _connect(db_path)
+    try:
+        with conn:
+            conn.execute("""INSERT INTO grsai_key_bindings(apikey,tenant,label,note,updated_at,updated_by)
+                VALUES(?,?,?,?,?,?)
+                ON CONFLICT(apikey) DO UPDATE SET
+                    tenant=excluded.tenant, label=excluded.label, note=excluded.note,
+                    updated_at=excluded.updated_at, updated_by=excluded.updated_by""",
+                         (apikey, tenant, label, note, now, actor))
+    finally:
+        conn.close()
+    return {"apikey": apikey, "tenant": tenant, "label": label, "note": note, "updatedAt": now, "updatedBy": actor}
+
+
+def delete_binding(db_path: Path, apikey: str) -> bool:
+    conn = _connect(db_path)
+    try:
+        with conn:
+            cursor = conn.execute("DELETE FROM grsai_key_bindings WHERE apikey=?", (apikey,))
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def known_keys(db_path: Path) -> list[str]:
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute("SELECT DISTINCT apikey FROM grsai_consumption_daily ORDER BY apikey").fetchall()
+    finally:
+        conn.close()
+    return [r[0] for r in rows if r[0]]
+
+
+def query_stats(db_path: Path, since: int, until: int, credits_per_yuan: float | None = None) -> dict:
+    """管理台统计：在 query_summary（退款口径）之上叠加人民币换算、模型分类、按 key/租户归属。
+
+    归属在查询时关联绑定表，改绑即重映射历史；事实数据不变。
+    """
+    base = query_summary(db_path, since, until)
+    rate = credits_per_yuan if credits_per_yuan is not None else get_config().grsai.credits_per_yuan
+    if not rate or rate <= 0:
+        rate = 20000.0
+
+    def yuan(credits: float) -> float:
+        return round(float(credits) / rate, 4)
+
+    since_date = datetime.fromtimestamp(since, BEIJING).strftime("%Y-%m-%d")
+    until_date = datetime.fromtimestamp(until, BEIJING).strftime("%Y-%m-%d")
+    conn = _connect(db_path)
+    try:
+        agg = conn.execute(
+            "SELECT date,model,apikey,consumed_credits FROM grsai_consumption_daily "
+            "WHERE date BETWEEN ? AND ?", (since_date, until_date)).fetchall()
+    finally:
+        conn.close()
+    bindings = {row["apikey"]: row for row in list_bindings(db_path)}
+
+    total_consumed = float(base["totalConsumedCredits"])
+    by_key: dict[str, dict] = {}
+    by_tenant: dict[str, dict] = {}
+    for _date, _model, apikey, consumed in agg:
+        amount = float(consumed or 0)
+        key_row = by_key.setdefault(apikey, {"apikey": apikey, "tenant": None, "label": "", "consumedCredits": 0.0})
+        key_row["consumedCredits"] += amount
+        binding = bindings.get(apikey)
+        if binding:
+            key_row["tenant"] = binding["tenant"]
+            key_row["label"] = binding["label"]
+        group = (binding["tenant"] if binding and binding["tenant"] else
+                 binding["label"] if binding and binding["label"] else "未绑定")
+        tenant_row = by_tenant.setdefault(group, {
+            "group": group, "tenant": key_row["tenant"], "label": key_row["label"],
+            "consumedCredits": 0.0, "keys": []})
+        tenant_row["consumedCredits"] += amount
+        if apikey not in tenant_row["keys"]:
+            tenant_row["keys"].append(apikey)
+
+    by_day = [{**row, "yuan": yuan(row["consumedCredits"])} for row in base["byDay"]]
+    by_model = []
+    for row in base["byModel"]:
+        info = model_info(row["model"])
+        share = (float(row["consumedCredits"]) / total_consumed * 100) if total_consumed else 0.0
+        by_model.append({**row, "name": info.name, "category": info.category,
+                         "yuan": yuan(row["consumedCredits"]), "sharePct": round(share, 2)})
+    key_rows = [{**row, "yuan": yuan(row["consumedCredits"])}
+                for row in sorted(by_key.values(), key=lambda r: r["consumedCredits"], reverse=True)]
+    tenant_rows = [{**row, "yuan": yuan(row["consumedCredits"])}
+                   for row in sorted(by_tenant.values(), key=lambda r: r["consumedCredits"], reverse=True)]
+
+    return {
+        "since": since, "until": until, "source": base["source"], "creditsPerYuan": rate,
+        "totals": {
+            "consumedCredits": total_consumed, "yuan": yuan(total_consumed),
+            "credits": float(base["totalCredits"]), "tasks": base["totalTasks"],
+            "keys": len(key_rows), "days": len(by_day),
+        },
+        "byDay": by_day, "byModel": by_model, "byKey": key_rows, "byTenant": tenant_rows,
+        "aggregateRows": base["aggregateRows"],
+    }
+
+
 def _read_text(path: Path) -> str:
     raw = path.read_bytes()
     for encoding in ("utf-8-sig", "gb18030", "utf-16"):
@@ -409,18 +532,21 @@ def _token(args, cfg) -> str:
     return os.environ.get("GRSAI_TOKEN", "").strip()
 
 
-def _save_session_token(args, cfg, session: GrsaiSession) -> None:
-    if not session.is_auth or not session.token:
-        return
-    path = _token_file(args, cfg)
-    if not path:
-        return
+def persist_session_token(path: Path | None, session: GrsaiSession) -> bool:
+    """登录态有效时把续期后的 token 写回私有文件；混写文件拒绝覆盖。返回是否写入。"""
+    if not path or not session.is_auth or not session.token:
+        return False
     if path.exists():
         existing = _read_text(path).strip()
         if existing and extract_token(existing) != existing:
             log.warning("token 文件里还有其他内容，已跳过硬写回；建议单独用一个只放 token 的文件")
-            return
+            return False
     write_token_file(path, session.token)
+    return True
+
+
+def _save_session_token(args, cfg, session: GrsaiSession) -> None:
+    persist_session_token(_token_file(args, cfg), session)
 
 
 def _db_path(args, cfg) -> Path:

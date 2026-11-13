@@ -65,14 +65,14 @@ it('drags a page onto another page in the same group and ignores drops from othe
   const wrapper = await mountMenu();
   await wrapper.find('.menu-edit-bar button').trigger('click');
   const rows = () => wrapper.findAll('.menu-edit-item');
+  const indexOf = (label: string) => rows().findIndex(node => node.text() === label);
   const dataTransfer = { setData() {}, effectAllowed: '' };
-  await rows()[1].trigger('dragstart', { dataTransfer });
-  await rows()[3].trigger('dragover', { dataTransfer });
-  await rows()[3].trigger('drop', { dataTransfer });
-  expect(editLabels(wrapper).slice(0, 4)).toEqual(['综合概览', '使用统计', '成员管理', '租户状态']);
+  await rows()[indexOf('租户状态')].trigger('dragstart', { dataTransfer });
+  await rows()[indexOf('成员管理')].trigger('dragover', { dataTransfer });
+  await rows()[indexOf('成员管理')].trigger('drop', { dataTransfer });
+  expect(editLabels(wrapper).slice(0, 5)).toEqual(['综合概览', '使用统计', '成员管理', '租户状态', '角色与权限']);
 
-  const last = rows().length - 1;
-  await rows()[1].trigger('dragstart', { dataTransfer });
-  await rows()[last].trigger('drop', { dataTransfer });
-  expect(editLabels(wrapper).slice(0, 4)).toEqual(['综合概览', '使用统计', '成员管理', '租户状态']);
+  await rows()[indexOf('租户状态')].trigger('dragstart', { dataTransfer });
+  await rows()[indexOf('管理员')].trigger('drop', { dataTransfer });
+  expect(editLabels(wrapper).slice(0, 5)).toEqual(['综合概览', '使用统计', '成员管理', '租户状态', '角色与权限']);
 });

@@ -236,5 +236,86 @@ class TestHttpRoundTrip(unittest.TestCase):
             server.server_close()
 
 
+class TestBindingsAndStats(unittest.TestCase):
+    def setUp(self):
+        self.sandbox = tempfile.TemporaryDirectory(prefix="grsai-stats-test-")
+        self.db_path = Path(self.sandbox.name) / "console.db"
+        self.since = gc.parse_day("2026-11-01")
+        self.until = gc.parse_day("2026-11-12", end_of_day=True)
+        self.aggregates = [
+            {"date": "2026-11-10", "model": "nano-banana-2.1", "apikey": "sk-c********3267", "consumedCredits": 1200},
+            {"date": "2026-11-10", "model": "wan-3.0", "apikey": "sk-3********8487", "consumedCredits": 3300},
+        ]
+
+    def tearDown(self):
+        self.sandbox.cleanup()
+
+    def _seed(self, aggregates=None, pages=None):
+        pages = pages if pages is not None else [{"list": [], "totalPage": 1}]
+        gc.collect_once(AggregateClient(pages, aggregates if aggregates is not None else self.aggregates),
+                        self.db_path, since_ts=self.since)
+
+    def _stats(self):
+        return gc.query_stats(self.db_path, self.since, self.until, credits_per_yuan=20000)
+
+    def test_binding_crud(self):
+        gc.save_binding(self.db_path, "sk-c********3267", "alice", "图片", "note", "op")
+        rows = gc.list_bindings(self.db_path)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["tenant"], "alice")
+        gc.save_binding(self.db_path, "sk-c********3267", "bob", "", "", "op")
+        self.assertEqual(gc.list_bindings(self.db_path)[0]["tenant"], "bob")
+        self.assertTrue(gc.delete_binding(self.db_path, "sk-c********3267"))
+        self.assertEqual(gc.list_bindings(self.db_path), [])
+        self.assertFalse(gc.delete_binding(self.db_path, "sk-c********3267"))
+
+    def test_query_stats_groups_yuan_and_category(self):
+        self._seed()
+        stats = self._stats()
+        self.assertEqual(stats["source"], "aggregate")
+        self.assertEqual(stats["totals"]["consumedCredits"], 4500)
+        self.assertEqual(stats["totals"]["yuan"], 0.225)
+        self.assertEqual(stats["totals"]["keys"], 2)
+        self.assertEqual(gc.known_keys(self.db_path), ["sk-3********8487", "sk-c********3267"])
+        by_key = {row["apikey"]: row for row in stats["byKey"]}
+        self.assertEqual(by_key["sk-c********3267"]["consumedCredits"], 1200)
+        self.assertEqual(by_key["sk-c********3267"]["yuan"], 0.06)
+        self.assertEqual({row["group"] for row in stats["byTenant"]}, {"未绑定"})
+        by_model = {row["model"]: row for row in stats["byModel"]}
+        self.assertEqual(by_model["nano-banana-2.1"]["category"], "image")
+        self.assertEqual(by_model["wan-3.0"]["category"], "video")
+        self.assertAlmostEqual(sum(row["sharePct"] for row in stats["byModel"]), 100.0, places=1)
+
+    def test_rebinding_remaps_history(self):
+        self._seed()
+        gc.save_binding(self.db_path, "sk-c********3267", "alice", "图片", "", "op")
+        gc.save_binding(self.db_path, "sk-3********8487", None, "公共", "", "op")
+        groups = {row["group"]: row for row in self._stats()["byTenant"]}
+        self.assertEqual(groups["alice"]["consumedCredits"], 1200)
+        self.assertEqual(groups["公共"]["consumedCredits"], 3300)
+        gc.save_binding(self.db_path, "sk-c********3267", "bob", "", "", "op")
+        groups = {row["group"] for row in self._stats()["byTenant"]}
+        self.assertIn("bob", groups)
+        self.assertNotIn("alice", groups)
+
+    def test_query_stats_logs_fallback_negates(self):
+        pages = [{"list": [_record("a1", "2026-11-10 12:00:00", -10)], "totalPage": 1}]
+        self._seed(aggregates=[], pages=pages)
+        stats = self._stats()
+        self.assertEqual(stats["source"], "logs")
+        self.assertEqual(stats["totals"]["consumedCredits"], 10)
+        self.assertEqual(stats["byKey"], [])
+
+    def test_persist_session_token_guard(self):
+        path = self.db_path.parent / "grsai-token"
+        session = GrsaiSession(token="abc.def.ghi", is_auth=True)
+        self.assertTrue(gc.persist_session_token(path, session))
+        self.assertEqual(path.read_text(encoding="utf-8"), "abc.def.ghi")
+        path.write_text("Token: abc\nother secret", encoding="utf-8")
+        self.assertFalse(gc.persist_session_token(path, session))
+        self.assertIn("other secret", path.read_text(encoding="utf-8"))
+        self.assertFalse(gc.persist_session_token(path, GrsaiSession(token="x", is_auth=False)))
+
+
 if __name__ == "__main__":
     unittest.main()

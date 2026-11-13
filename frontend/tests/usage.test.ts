@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ArcoVue from '@arco-design/web-vue';
-import Usage from '../src/views/Usage.vue';
+import TenantPanel from '../src/views/usage/TenantPanel.vue';
 import { useConsole } from '../src/store';
 import { attention, formatYuan, imageModelUsage, lastActiveText, rangeDays, rankFeatures, tenantRows } from '../src/usage';
 import type { UsageDay, UsageReportData, UsageResponse } from '../src/types';
@@ -99,6 +99,23 @@ it('prices each image job by the call rate and leaves unknown models unpriced', 
   expect(formatYuan(120)).toBe('¥0.12');
 });
 
+it('caps the idle list and ignores members without a data directory', () => {
+  const idleReport: UsageReportData = {
+    ...report,
+    tenants: Array.from({ length: 8 }, (_, i) => ({
+      user: `tenant-${i}`, sessionLogVersions: {}, features: [],
+      totals: { ...zero, activeDays: 1, firstActive: NOW - 30 * 86_400_000, lastActive: NOW - (10 + i) * 86_400_000 },
+      days: [],
+    })),
+  };
+  const rows = tenantRows(idleReport, dates(30), members);
+  const item = attention(rows, NOW).find(entry => entry.title.includes('未使用'))!;
+  expect(item.title).toBe('8 个租户 7 天以上未使用');
+  expect(item.text).toContain('等 8 个');
+  expect(item.text).not.toContain('tenant-0');
+  expect(item.text).not.toContain('小李');
+});
+
 const wrappers: ReturnType<typeof mount>[] = [];
 afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); vi.restoreAllMocks(); clearRevision(); });
 async function render(body: UsageResponse) {
@@ -106,14 +123,14 @@ async function render(body: UsageResponse) {
   setActivePinia(createPinia());
   useConsole().roles = { users: members, roles: [], features: [], defaultRole: '', adminRoles: [], writable: false, catalogReady: true, catalog: { keys: [] } };
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(body)));
-  const wrapper = mount(Usage, { global: { plugins: [ArcoVue] } });
+  const wrapper = mount(TenantPanel, { global: { plugins: [ArcoVue] } });
   wrappers.push(wrapper); await flushPromises(); return wrapper;
 }
 const status = { configured: true, running: false, generatedAt: NOW, lastAttemptAt: NOW, error: '', intervalMinutes: 60, days: 90 };
 
 it('renders counters, the ranking and member names, and opens the tenant drawer', async () => {
   const wrapper = await render({ status, report });
-  expect(wrapper.text()).toContain('使用统计');
+  expect(wrapper.text()).toContain('租户明细');
   expect(wrapper.text()).toContain('2 / 3');
   expect(wrapper.text()).toContain('商品套图');
   expect(wrapper.text()).toContain('小张');
@@ -154,84 +171,13 @@ it('shows a zero output count after a fresh scan', async () => {
   expect(document.body.textContent).not.toContain('暂无单价');
 });
 
-it('caps the idle list and ignores members without a data directory', () => {
-  const idleReport: UsageReportData = {
-    ...report,
-    tenants: Array.from({ length: 8 }, (_, i) => ({
-      user: `tenant-${i}`, sessionLogVersions: {}, features: [],
-      totals: { ...zero, activeDays: 1, firstActive: NOW - 30 * 86_400_000, lastActive: NOW - (10 + i) * 86_400_000 },
-      days: [],
-    })),
-  };
-  const rows = tenantRows(idleReport, dates(30), members);
-  const item = attention(rows, NOW).find(entry => entry.title.includes('未使用'))!;
-  expect(item.title).toBe('8 个租户 7 天以上未使用');
-  expect(item.text).toContain('等 8 个');
-  expect(item.text).not.toContain('tenant-0');
-  expect(item.text).not.toContain('小李');
-});
-
-it('shows a standalone today snapshot taken from the report day', async () => {
-  const wrapper = await render({ status, report });
-  const card = wrapper.find('.today-card');
-  expect(card.exists()).toBe(true);
-  expect(card.text()).toContain('今日');
-  expect(card.text()).toContain('10/21');
-  expect(card.text()).toContain('截至 10:00');
-  const metric = (label: string) => card.findAll('.today-metric').find(item => item.text().includes(label))!.text();
-  expect(metric('活跃租户')).toContain('1 / 3');
-  expect(metric('用户消息')).toContain('5');
-  expect(metric('功能调用')).toContain('30');
-  expect(metric('产出')).toContain('2');
-});
-
-it('offers a today range and hides the snapshot card there', async () => {
+it('offers compact range presets including today', async () => {
   const wrapper = await render({ status, report });
   const ranges = wrapper.findAll('.arco-radio-button').slice(0, 5);
-  expect(ranges.map(node => node.text())).toEqual(['今日', '近 7 天', '近 14 天', '近 30 天', '近 90 天']);
+  expect(ranges.map(node => node.text())).toEqual(['今日', '7天', '14天', '30天', '90天']);
   await ranges[0].find('input').setValue(true);
   await flushPromises();
-  expect(wrapper.find('.today-card').exists()).toBe(false);
-});
-
-it('caps the idle list and ignores members without a data directory', () => {
-  const idleReport: UsageReportData = {
-    ...report,
-    tenants: Array.from({ length: 8 }, (_, i) => ({
-      user: `tenant-${i}`, sessionLogVersions: {}, features: [],
-      totals: { ...zero, activeDays: 1, firstActive: NOW - 30 * 86_400_000, lastActive: NOW - (10 + i) * 86_400_000 },
-      days: [],
-    })),
-  };
-  const rows = tenantRows(idleReport, dates(30), members);
-  const item = attention(rows, NOW).find(entry => entry.title.includes('未使用'))!;
-  expect(item.title).toBe('8 个租户 7 天以上未使用');
-  expect(item.text).toContain('等 8 个');
-  expect(item.text).not.toContain('tenant-0');
-  expect(item.text).not.toContain('小李');
-});
-
-it('shows a standalone today snapshot taken from the report day', async () => {
-  const wrapper = await render({ status, report });
-  const card = wrapper.find('.today-card');
-  expect(card.exists()).toBe(true);
-  expect(card.text()).toContain('今日');
-  expect(card.text()).toContain('10/21');
-  expect(card.text()).toContain('截至 10:00');
-  const metric = (label: string) => card.findAll('.today-metric').find(item => item.text().includes(label))!.text();
-  expect(metric('活跃租户')).toContain('1 / 3');
-  expect(metric('用户消息')).toContain('5');
-  expect(metric('功能调用')).toContain('30');
-  expect(metric('产出')).toContain('2');
-});
-
-it('offers a today range and hides the snapshot card there', async () => {
-  const wrapper = await render({ status, report });
-  const ranges = wrapper.findAll('.arco-radio-button').slice(0, 5);
-  expect(ranges.map(node => node.text())).toEqual(['今日', '近 7 天', '近 14 天', '近 30 天', '近 90 天']);
-  await ranges[0].find('input').setValue(true);
-  await flushPromises();
-  expect(wrapper.find('.today-card').exists()).toBe(false);
+  expect(wrapper.text()).toContain('活跃租户');
 });
 
 it('explains a missing tenant root instead of showing empty statistics', async () => {

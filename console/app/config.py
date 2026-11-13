@@ -68,6 +68,16 @@ class GrsaiCfg(BaseModel):
     max_pages: int = 2000
     interval_minutes: int = 60
     timeout_seconds: float = 30.0
+    # 官方参考汇率 ¥1 = 20,000 积分，仅用于把 credits 折算成人民币展示。
+    credits_per_yuan: float = 20000.0
+    # 每日重拉近 N 天的站点汇总，吸收滞后到账的退款冲正。
+    aggregate_window_days: int = 3
+    # 增量日志回看重叠天数，防漏掉延迟入账的条目。
+    overlap_days: int = 2
+    # 每日自动采集时刻（北京时间 HH:MM）；Console 进程内调度用，CLI --loop 仍用 interval_minutes。
+    daily_run_time: str = "00:00"
+    # 可选：网关 model-providers.yaml 路径，仅用于把脱敏 apikey 比对出 provider 名，绝不回传完整 key。
+    provider_key_file: str = ""
 
 
 class ProxyTargetCfg(BaseModel):

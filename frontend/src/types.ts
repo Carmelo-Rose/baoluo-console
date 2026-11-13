@@ -105,3 +105,30 @@ export interface UsageStatus {
   error: string; intervalMinutes: number; days: number;
 }
 export interface UsageResponse { status: UsageStatus; report: UsageReportData | null }
+
+export type GrsaiTokenState = 'valid' | 'expiring' | 'expired' | 'missing' | 'unknown' | 'unconfigured';
+export interface GrsaiTokenStatus {
+  state: GrsaiTokenState; expiresAt: number | null; daysLeft: number | null; isAuth: boolean | null;
+  email: string; probedAt: number | null; error: string;
+}
+export interface GrsaiStatus {
+  configured: boolean; enabled: boolean; running: boolean; error: string;
+  nextRunAt: number; creditsPerYuan: number; dailyRunTime: string;
+  rows?: number; aggregateRows?: number; oldestCreateTs?: number | null; newestCreateTs?: number | null;
+  lastRunAt?: number | null; lastSuccessAt?: number | null; lastAggregateAt?: number | null;
+  lastError?: string; lastPages?: number | null; lastFetched?: number | null;
+  lastResult: { pages?: number; fetched?: number; written?: number; aggregateRows?: number; warning?: string; aggregateWarning?: string } | null;
+  token: GrsaiTokenStatus;
+}
+export interface GrsaiDayRow { date: string; credits: number; consumedCredits: number; tasks: number; yuan: number }
+export interface GrsaiModelRow { model: string; name: string; category: string; credits: number; consumedCredits: number; tasks: number; yuan: number; sharePct: number }
+export interface GrsaiKeyRow { apikey: string; tenant: string | null; label: string; consumedCredits: number; yuan: number }
+export interface GrsaiTenantRow { group: string; tenant: string | null; label: string; consumedCredits: number; yuan: number; keys: string[] }
+export interface GrsaiStats {
+  since: number; until: number; source: 'aggregate' | 'logs'; creditsPerYuan: number;
+  totals: { consumedCredits: number; yuan: number; credits: number; tasks: number; keys: number; days: number };
+  byDay: GrsaiDayRow[]; byModel: GrsaiModelRow[]; byKey: GrsaiKeyRow[]; byTenant: GrsaiTenantRow[];
+  aggregateRows: number;
+}
+export interface GrsaiBinding { apikey: string; tenant: string | null; label: string; note: string; updatedAt: number; updatedBy: string }
+export interface GrsaiBindingsResponse { bindings: GrsaiBinding[]; knownKeys: string[]; providerHints: Record<string, string> }

@@ -26,6 +26,7 @@ export const router = createRouter({
     { path: '/overview', component: Overview, meta: { title: '综合概览' } },
     { path: '/baoluo/status', component: Tenants, meta: { title: '租户状态', group: 'Baoluo' } },
     { path: '/baoluo/usage', component: Usage, meta: { title: '使用统计', group: 'Baoluo' } },
+    { path: '/baoluo/grsai', redirect: '/baoluo/usage' },
     { path: '/baoluo/users', component: Members, meta: { title: '成员管理', group: 'Baoluo' } },
     { path: '/baoluo/roles', component: Roles, meta: { title: '角色与权限', group: 'Baoluo' } },
     { path: '/baoluo/product-templates', component: ProductTemplates, meta: { title: '商品模板统计', group: 'Baoluo' } },

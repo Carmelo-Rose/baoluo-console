@@ -35,6 +35,15 @@ grsai:
   page_size: 100
   max_pages: 2000
   interval_minutes: 60
+  # 官方参考汇率 ¥1 = 20,000 积分，仅用于人民币参考换算。
+  credits_per_yuan: 20000
+  # 每日重拉近 N 天汇总（退款滞后）；增量日志回看 overlap_days 天。
+  aggregate_window_days: 3
+  overlap_days: 2
+  # 每日自动采集时刻（北京时间 HH:MM），Console 进程内调度。
+  daily_run_time: "00:00"
+  # 可选：网关 model-providers.yaml，仅用于脱敏 key 的 provider 名比对。
+  provider_key_file: ""
 proxy_health:
   # Configure deployment-specific addresses and labels in the private config.
   targets: []
