@@ -57,6 +57,19 @@ class UsageCfg(BaseModel):
     cache_file: str = ""
 
 
+class GrsaiCfg(BaseModel):
+    # grsai 没有公开统计接口，按站点消费日志页实际调用的内部接口采集。
+    enabled: bool = False
+    base_url: str = "https://eb.grsaiapi.com"
+    # 邮箱验证码登录后保存 token 的私有文件；留空则只认 GRSAI_TOKEN 环境变量。
+    token_file: str = ""
+    backfill_start: str = "2026-11-01"
+    page_size: int = 100
+    max_pages: int = 2000
+    interval_minutes: int = 60
+    timeout_seconds: float = 30.0
+
+
 class ProxyTargetCfg(BaseModel):
     ip: str
     label: str
@@ -72,6 +85,7 @@ class AppConfig(BaseModel):
     auth: AuthCfg = AuthCfg()
     baoluo: BaoluoCfg = BaoluoCfg()
     usage: UsageCfg = UsageCfg()
+    grsai: GrsaiCfg = GrsaiCfg()
     proxy_health: ProxyHealthCfg = ProxyHealthCfg()
     hosts: dict[str, HostAuthCfg] = {}
     database: DatabaseCfg = DatabaseCfg()

@@ -1,0 +1,240 @@
+"""grsai 采集器离线测试：签名复刻、时间解析、分页去重与增量停止。"""
+import base64
+import hashlib
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from app import grsai_collect as gc
+from app.grsai_client import GrsaiClient, GrsaiSession, _aes_encrypt, sign_payload
+
+BEIJING = timezone(timedelta(hours=8))
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def _synthetic_session() -> tuple[GrsaiSession, bytes, bytes]:
+    """按站点 kis 结构造一组已知密钥，返回 session 和最终签名密钥/IV。"""
+    key_material = "K" * 32
+    iv_material = "I" * 16
+    aes_key = "FoS1kkymlpWEqOdWmjFnxdOBWHUGXqqI"
+    aes_iv = "KcWIXBcTt8G4mKIR"
+    parts = ["f" * 32 for _ in range(100)]
+    parts[99] = key_material
+    parts[55] = iv_material
+    session = GrsaiSession(
+        token="fixture-token",
+        kis=_b64("=sj+Ow2R/v".join(parts).encode("utf-8")),
+        ra1=_b64(_aes_encrypt(aes_key.encode(), key_material.encode(), iv_material.encode())),
+        ra2=_b64(_aes_encrypt(aes_iv.encode(), key_material.encode(), iv_material.encode())),
+        random=209900552,
+        is_auth=True,
+    )
+    return session, aes_key.encode(), aes_iv.encode()
+
+
+class TestSignature(unittest.TestCase):
+    def test_matches_reference_encryption(self):
+        session, aes_key, aes_iv = _synthetic_session()
+        payload = {"endTime": 1762041599, "startTime": 1761955200, "model": "nano-banana-2"}
+        material = "".join(
+            f"{name}={_b64(json.dumps(payload[name], ensure_ascii=False, separators=(',', ':')).encode())}"
+            for name in sorted(payload)
+        )
+        expected = hashlib.md5(_b64(_aes_encrypt(material.encode(), aes_key, aes_iv)).encode()).hexdigest()
+        self.assertEqual(sign_payload(payload, session), expected)
+
+    def test_empty_payload_still_signs(self):
+        session, aes_key, aes_iv = _synthetic_session()
+        expected = hashlib.md5(_b64(_aes_encrypt(b"", aes_key, aes_iv)).encode()).hexdigest()
+        self.assertEqual(sign_payload({}, session), expected)
+
+    def test_unsigned_without_session(self):
+        self.assertEqual(sign_payload({"a": 1}, GrsaiSession(token="")), "")
+
+
+class TestParsing(unittest.TestCase):
+    def test_create_time_string_is_beijing(self):
+        self.assertEqual(gc.parse_create_ts("2026-11-01 08:30:00"),
+                         int(datetime(2026, 11, 1, 8, 30, tzinfo=BEIJING).timestamp()))
+
+    def test_create_time_milliseconds(self):
+        self.assertEqual(gc.parse_create_ts(1761955200000), 1761955200)
+
+    def test_parse_day(self):
+        self.assertEqual(gc.parse_day("2026-11-01"),
+                         int(datetime(2026, 11, 1, tzinfo=BEIJING).timestamp()))
+        self.assertEqual(gc.parse_day("2026-11-01", end_of_day=True) - gc.parse_day("2026-11-01"), 86399)
+
+    def test_task_key_falls_back_to_hash(self):
+        first = gc.log_key({"createTime": "2026-11-01 08:30:00", "modelName": "m", "credits": 1})
+        second = gc.log_key({"createTime": "2026-11-01 08:30:00", "modelName": "m", "credits": 1})
+        other = gc.log_key({"createTime": "2026-11-01 08:30:00", "modelName": "m", "credits": 2})
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, other)
+
+
+class FakeClient:
+    session = GrsaiSession(token="fixture-token", is_auth=True)
+
+    def __init__(self, pages: list[dict]):
+        self.pages = pages
+        self.calls: list[int] = []
+
+    def bootstrap(self):
+        return self.session
+
+    def credits_logs(self, page: int = 1, limit: int = 50):
+        self.calls.append(page)
+        return self.pages[page - 1] if page <= len(self.pages) else {"list": [], "totalPage": len(self.pages)}
+
+    def consumption(self, start_time: int, end_time: int):
+        return []
+
+
+class AggregateClient(FakeClient):
+    def __init__(self, pages: list[dict], aggregates: list[dict]):
+        super().__init__(pages)
+        self.aggregates = aggregates
+
+    def consumption(self, start_time: int, end_time: int):
+        return self.aggregates
+
+
+def _record(task_id: str, create_time: str, credits: float, model: str = "nano-banana-2") -> dict:
+    return {"taskId": task_id, "createTime": create_time, "modelName": model,
+            "credits": credits, "resultType": 0, "service": "image"}
+
+
+class TestCollector(unittest.TestCase):
+    def setUp(self):
+        self.sandbox = tempfile.TemporaryDirectory(prefix="grsai-collect-test-")
+        self.db_path = Path(self.sandbox.name) / "console.db"
+        self.pages = [
+            {"list": [_record("t1", "2026-11-10 12:00:00", 10),
+                      _record("t2", "2026-11-09 09:00:00", 5)], "totalPage": 3},
+            {"list": [_record("t3", "2026-11-01 00:00:01", 3),
+                      _record("t4", "2026-10-31 23:59:59", 1)], "totalPage": 3},
+            {"list": [_record("t5", "2026-10-01 10:00:00", 99)], "totalPage": 3},
+        ]
+
+    def tearDown(self):
+        self.sandbox.cleanup()
+
+    def test_stops_when_page_crosses_since_and_dedups(self):
+        client = FakeClient(self.pages)
+        since = gc.parse_day("2026-11-01")
+        first = gc.collect_once(client, self.db_path, since_ts=since, page_size=2)
+        self.assertEqual(first["pages"], 2)
+        self.assertEqual(first["fetched"], 4)
+        self.assertEqual(first["written"], 3)
+        self.assertEqual(client.calls, [1, 2])
+
+        second = gc.collect_once(FakeClient(self.pages), self.db_path, since_ts=since, page_size=2)
+        self.assertEqual(second["written"], 3)
+        summary = gc.query_summary(self.db_path, since, gc.parse_day("2026-11-12", end_of_day=True))
+        self.assertEqual(summary["totalTasks"], 3)
+        self.assertEqual(summary["totalCredits"], 18)
+        self.assertEqual(gc.status(self.db_path)["rows"], 3)
+
+    def test_page_limit_warns(self):
+        result = gc.collect_once(FakeClient(self.pages), self.db_path, since_ts=0, page_size=2, max_pages=1)
+        self.assertEqual(result["pages"], 1)
+        self.assertTrue(result["warning"])
+
+    def test_rejects_anonymous_session(self):
+        class Anonymous(FakeClient):
+            session = GrsaiSession(token="anonymous", is_auth=False)
+
+        with self.assertRaises(Exception):
+            gc.collect_once(Anonymous(self.pages), self.db_path, since_ts=0)
+
+    def test_records_without_create_time_are_kept(self):
+        pages = [{"list": [_record("no-time", "", 4)], "totalPage": 1}]
+        result = gc.collect_once(FakeClient(pages), self.db_path, since_ts=gc.parse_day("2026-11-01"))
+        self.assertEqual(result["written"], 1)
+        self.assertEqual(gc.status(self.db_path)["rows"], 1)
+
+    def test_aggregate_overrides_raw_log_total(self):
+        pages = [{"list": [_record("a1", "2026-11-10 12:00:00", -10)], "totalPage": 1}]
+        aggregates = [{"date": "2026-11-10", "model": "nano-banana-2", "apikey": "k", "consumedCredits": 8}]
+        since = gc.parse_day("2026-11-01")
+        result = gc.collect_once(AggregateClient(pages, aggregates), self.db_path, since_ts=since)
+        self.assertEqual(result["aggregateRows"], 1)
+        summary = gc.query_summary(self.db_path, since, gc.parse_day("2026-11-12", end_of_day=True))
+        self.assertEqual(summary["source"], "aggregate")
+        self.assertEqual(summary["totalConsumedCredits"], 8)
+        self.assertEqual(summary["totalTasks"], 1)
+        self.assertEqual(summary["byDay"][0]["consumedCredits"], 8)
+
+
+class TestHttpRoundTrip(unittest.TestCase):
+    """走真实 httpx 请求，确认 Authorization / xtx 与分页参数都按站点格式发出。"""
+
+    def test_signed_requests_and_pagination(self):
+        session, _, _ = _synthetic_session()
+        pages = [
+            {"list": [_record("h1", "2026-11-10 12:00:00", 10)], "totalPage": 2},
+            {"list": [_record("h2", "2026-11-01 10:00:00", 2)], "totalPage": 2},
+        ]
+        seen: list[tuple[str | None, str | None, str]] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                if self.path == "/client/common/getConfig":
+                    data = {"token": session.token, "kis": session.kis, "ra1": session.ra1,
+                            "ra2": session.ra2, "random": session.random, "isAuth": True,
+                            "email": "fixture@example.com"}
+                elif self.path == "/client/grsai/getConsumption":
+                    data = {"list": []}
+                else:
+                    seen.append((self.headers.get("Authorization"), self.headers.get("xtx"),
+                                 sign_payload(payload, session)))
+                    data = pages[int(payload["page"]) - 1]
+                body = json.dumps({"code": 0, "data": data}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory(prefix="grsai-http-test-") as sandbox:
+                client = GrsaiClient("fixture-token", base_url=f"http://127.0.0.1:{server.server_port}", timeout=5)
+                try:
+                    result = gc.collect_once(client, Path(sandbox) / "console.db",
+                                             since_ts=gc.parse_day("2026-11-01"), page_size=1)
+                finally:
+                    client.close()
+            self.assertEqual(result["written"], 2)
+            self.assertEqual(result["pages"], 2)
+            self.assertEqual(len(seen), 2)
+            for authorization, xtx, expected in seen:
+                self.assertEqual(authorization, "fixture-token")
+                self.assertEqual(xtx, expected)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

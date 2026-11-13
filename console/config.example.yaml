@@ -26,6 +26,15 @@ usage:
   node: node
   days: 90
   interval_minutes: 60
+grsai:
+  # 按消费日志页实际调用的内部接口采集；token 用邮箱验证码登录后保存在私有文件。
+  enabled: false
+  base_url: https://eb.grsaiapi.com
+  token_file: /workspace/baoluo-lab/console-data/grsai-token
+  backfill_start: "2026-11-01"
+  page_size: 100
+  max_pages: 2000
+  interval_minutes: 60
 proxy_health:
   # Configure deployment-specific addresses and labels in the private config.
   targets: []
