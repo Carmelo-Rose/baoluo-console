@@ -1,4 +1,4 @@
-﻿# Explicit opt-in product-pipeline Web overlay. The release web-app bundle remains
+# Explicit opt-in product-pipeline Web overlay. The release web-app bundle remains
 # independent of experimental packages; this file adds them only through --patch.
 #
 # Web disables host `tool-jobs` so presets opt in. `product_set` starts background
@@ -185,6 +185,13 @@
         browserAllowFakeIp: !!js process.env.PRODUCT_COMPLIANCE_ALLOW_FAKE_IP === '1'
         browserDnsServers: !!js "process.env.PRODUCT_COMPLIANCE_DNS_SERVERS ? process.env.PRODUCT_COMPLIANCE_DNS_SERVERS.split(',').map(value => value.trim()) : []"
         browserProfileDir: !!js "process.env.PRODUCT_COMPLIANCE_BROWSER_DIR || (process.env.DSH_HOME ? process.env.DSH_HOME + '/product-compliance/browser-profile' : undefined)"
+        logoReferences: !!js "[{ id: 'miniso-wordmark', path: process.env.PRODUCT_COMPLIANCE_LOGO_REFERENCE || 'D:/hyk_sort/data/product-compliance/logo-standards/miniso-wordmark.png' }]"
+        # Main-image templates; other sizes with the same aspect ratio use the rectangle scaled.
+        logoPlacements:
+          - { width: 1440, height: 1440, box: { x: 55, y: 58, width: 317, height: 71 } }
+          - { width: 1440, height: 1920, box: { x: 55, y: 58, width: 317, height: 71 } }
+          - { width: 800, height: 800, box: { x: 31, y: 32, width: 176, height: 39 } }
+        masterWorkbookPath: !!js process.env.PRODUCT_COMPLIANCE_MASTER_PATH || 'D:/hyk_sort/data/product-compliance/名创爆款.xlsx'
     - id: tool-product-compliance
       name: '@deepseek-ai/dsh-tool-product-compliance'
     - id: ui-product-compliance

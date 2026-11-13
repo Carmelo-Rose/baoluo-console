@@ -206,6 +206,9 @@ def check_status(proj) -> dict:
     state.json 记的 pid 还活着，但配置的端口实际被另一个 pid 占用时，报
     conflict——这就是之前 8100 端口出现过双监听、接管逻辑随便挑一个然后
     显示绿色的那种情况，不能再当成单纯的 running。
+    external 记录例外：它只是上次探测到的端口归属快照，端口换主说明服务被
+    控制台之外重启了，跟着认新主即可；否则旧的常驻系统进程（如 svchost）
+    会让项目永久卡在 conflict。
     """
     with _state_lock:
         entry = _state.get(proj.id)
@@ -217,6 +220,19 @@ def check_status(proj) -> dict:
             if port:
                 owner = _find_port_owner(port)
                 if owner and owner != pid and not _is_ancestor(pid, owner):
+                    if entry.get("external"):
+                        try:
+                            new_ctime = psutil.Process(owner).create_time()
+                        except psutil.Error:
+                            new_ctime = None
+                        with _state_lock:
+                            _state[proj.id] = {"pid": owner, "create_time": new_ctime, "external": True}
+                        _save_state()
+                        log.info(
+                            "external project=%s 端口 %s 换主 pid %s -> %s，重新接管",
+                            proj.id, port, pid, owner,
+                        )
+                        return {"status": "running", "pid": owner, "external": True, "message": None}
                     return {
                         "status": "conflict",
                         "pid": pid,
