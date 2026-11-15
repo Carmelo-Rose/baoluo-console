@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import ArcoVue from '@arco-design/web-vue';
 import TenantPanel from '../src/views/usage/TenantPanel.vue';
 import { useConsole } from '../src/store';
-import { attention, formatYuan, imageModelUsage, lastActiveText, rangeDays, rankFeatures, tenantRows } from '../src/usage';
+import { attention, formatYuan, imageModelUsage, lastActiveText, rangeDays, rankFeatures, rankUiActions, rowsCsv, tenantRows } from '../src/usage';
 import type { UsageDay, UsageReportData, UsageResponse } from '../src/types';
 import { clearRevision, onUnauthorized } from '../src/api';
 
@@ -21,7 +21,7 @@ const report: UsageReportData = {
       totals: { ...zero, activeDays: 2, firstActive: NOW - 86_400_000 * 20, lastActive: NOW - 3_600_000 },
       days: [
         day('2026-10-21', { userMessages: 5, toolCalls: 30, toolErrors: 3, productOk: 2, productFailed: 1,
-          features: [['tool', 'product_set', 25, 3], ['tool', 'pwsh', 5, 0], ['model', 'deepseek/deepseek-flash', 4, 0]] }),
+          features: [['tool', 'product_set', 25, 3], ['tool', 'pwsh', 5, 0], ['model', 'deepseek/deepseek-flash', 4, 0], ['ui', 'image2/storyboard', 2, 0], ['ui', 'image2/retry', 1, 0], ['ui', 'custom-plugin/future-action', 4, 0]] }),
         // Outside a 7-day range.
         day('2026-10-01', { userMessages: 40, features: [['tool', 'read', 40, 0]] }),
       ] },
@@ -42,6 +42,20 @@ it('aggregates only the selected Shanghai days and adds configured members with 
   expect(rows.find(row => row.user === 'carol')).toMatchObject({ name: '小李', hasData: false, lastActive: null });
   expect(tenantRows(report, dates(30), members).find(row => row.user === 'alice')!.userMessages).toBe(45);
   expect(rangeDays(NOW, 7).at(-1)!.date).toBe('2026-10-21');
+});
+
+it('ranks interface clicks apart from tool calls and keeps an unknown action readable', () => {
+  const rows = tenantRows(report, dates(7), members);
+  const alice = rows.find(row => row.user === 'alice')!;
+  expect(alice.uiClicks).toBe(7);
+  expect(rankUiActions(rows).map(item => [item.id, item.label, item.count, item.tenants])).toEqual([
+    ['custom-plugin/future-action', 'custom-plugin · future-action', 4, 1],
+    ['image2/storyboard', '图片生成 · 分镜', 2, 1],
+    ['image2/retry', '图片生成 · 重试', 1, 1],
+  ]);
+  expect(rankFeatures(rows, 'all').map(item => item.id)).not.toContain('image2/storyboard');
+  expect(rowsCsv([alice], NOW)).toContain('图片生成 · 分镜');
+  expect(tenantRows(report, dates(1), members).find(row => row.user === 'bob')!.uiClicks).toBe(0);
 });
 
 it('ranks business features, folds Image2 jobs in, and flags error rates and idle tenants', () => {
@@ -133,6 +147,8 @@ it('renders counters, the ranking and member names, and opens the tenant drawer'
   expect(wrapper.text()).toContain('租户明细');
   expect(wrapper.text()).toContain('2 / 3');
   expect(wrapper.text()).toContain('商品套图');
+  expect(wrapper.text()).toContain('图片生成 · 分镜');
+  expect(wrapper.text()).toContain('按钮点击，不含新建任务');
   expect(wrapper.text()).toContain('小张');
   await wrapper.findAll('button').find(button => button.text() === '详情')!.trigger('click');
   await flushPromises();
