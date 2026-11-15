@@ -186,10 +186,11 @@ class GrsaiClient:
         return self._check(response)
 
     def credits_logs(self, page: int = 1, limit: int = 50, locale: str = "zh",
-                     last_create_time: int | None = None) -> dict:
+                     task_id: str | None = None) -> dict:
+        """消费日志分页查询。task_id 精确匹配单条，是服务端唯一支持的过滤；totalPage 不受过滤影响。"""
         payload: dict = {"page": page, "limit": limit, "locale": locale}
-        if last_create_time:
-            payload["lastCreateTime"] = int(last_create_time)
+        if task_id:
+            payload["taskId"] = task_id
         return self.post("/client/grsai/getCreditsLogList", payload)
 
     def consumption(self, start_time: int, end_time: int) -> list[dict]:

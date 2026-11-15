@@ -132,3 +132,17 @@ export interface GrsaiStats {
 }
 export interface GrsaiBinding { apikey: string; tenant: string | null; label: string; note: string; updatedAt: number; updatedBy: string }
 export interface GrsaiBindingsResponse { bindings: GrsaiBinding[]; knownKeys: string[]; providerHints: Record<string, string> }
+export interface GrsaiLogRow {
+  logKey: string; taskId: string | null; createTime: string | null; createTs: number | null;
+  service: string | null; model: string | null; credits: number | null; useSecond: number | null;
+  resultType: number | null; remark: string | null;
+}
+export interface GrsaiLogsSummary {
+  totals: { consumedCredits: number; credits: number; yuan: number; tasks: number; models: number };
+  byDay: GrsaiDayRow[];
+  byModel: GrsaiModelRow[];
+}
+export interface GrsaiLogsResponse {
+  since: number; until: number; page: number; pageSize: number; total: number;
+  rows: GrsaiLogRow[]; summary: GrsaiLogsSummary; creditsPerYuan: number; models: string[];
+}

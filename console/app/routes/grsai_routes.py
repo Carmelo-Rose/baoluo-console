@@ -66,6 +66,27 @@ def get_stats(since: str | None = None, until: str | None = None,
     return gc.query_stats(service.db_path(), since_ts, until_ts)
 
 
+@router.get("/logs")
+def get_logs(since: str | None = None, until: str | None = None, model: str = "",
+             resultType: int | None = None, keyword: str = "", page: int = 1,
+             pageSize: int = 20, sort: str = "time", order: str = "desc",
+             _: str = Depends(auth.require_session)) -> dict:
+    today = datetime.now(gc.BEIJING).date()
+    since_ts = _parse_date(since) if since else gc.parse_day((today - timedelta(days=29)).isoformat())
+    until_ts = _parse_date(until, end_of_day=True) if until else gc.parse_day(today.isoformat(), end_of_day=True)
+    if since_ts > until_ts:
+        raise HTTPException(status_code=400, detail="起始日期不能晚于结束日期")
+    if until_ts - since_ts > _MAX_SPAN_DAYS * 86_400:
+        raise HTTPException(status_code=400, detail=f"时间跨度不能超过 {_MAX_SPAN_DAYS} 天")
+    if sort not in gc._LOG_SORTS:
+        raise HTTPException(status_code=400, detail="非法排序字段")
+    if order not in ("asc", "desc"):
+        raise HTTPException(status_code=400, detail="非法排序方向")
+    return gc.query_logs(service.db_path(), since_ts, until_ts, model=model.strip(),
+                         result_type=resultType, keyword=keyword.strip(),
+                         page=page, page_size=pageSize, sort=sort, order=order)
+
+
 @router.post("/refresh")
 async def refresh(actor: str = Depends(auth.require_session)) -> dict:
     started = service.trigger()
