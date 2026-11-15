@@ -2,9 +2,10 @@
 /**
  * Read-only tenant usage report. Scans one DSH_HOME or a gateway tenant root
  * (one DSH_HOME per login under it) and counts sessions, user messages, turns,
- * tool / skill calls, models, Image2 jobs, product-set jobs and script-cut
- * tasks per tenant, in total and per Asia/Shanghai day. Only `--out` / `--json`
- * are written; tenant data is never modified.
+ * tool / skill calls, models, Image2 jobs, product-set jobs, script-cut
+ * tasks, and interface clicks in storages/ui_actions.jsonl per tenant, in total
+ * and per Asia/Shanghai day. Click targets are not copied into the report.
+ * Only `--out` / `--json` are written; tenant data is never modified.
  *
  * Usage:
  *   node tenant-usage-report.mjs --tenants <tenantRoot> --out <dir> [--since YYYY-MM-DD] [--until YYYY-MM-DD]
@@ -17,7 +18,7 @@
  *
  * Requires Node >= 22.15 (zlib zstd).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path'
 import zlib from 'node:zlib'
 
@@ -40,6 +41,7 @@ const CATEGORY_LABELS = {
   productStatus: '商品套图状态',
   scriptCutMode: '剪辑模式',
   scriptCutStage: '剪辑阶段',
+  ui: '界面操作',
 }
 
 /** Counters kept per tenant in total and per day. */
@@ -374,6 +376,78 @@ function countProductJobs(tenant, args, warnings) {
   }
 }
 
+const UI_ACTION_MAX_LINE_BYTES = 512
+const UI_ACTION_READ_MAX_BYTES = 32 * 1024 * 1024
+const UI_ACTION_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const UI_ACTION_TARGET = /^[A-Za-z0-9_.:-]{1,64}$/
+const UI_ACTION_KEYS = new Set(['v', 'at', 'plugin', 'action', 'target'])
+
+/**
+ * Accept one `storages/ui_actions.jsonl` line. Extra fields, an illegal target,
+ * and a line over 512 bytes are dropped so a prompt cannot enter the report.
+ * The target itself is not returned to the caller.
+ */
+function acceptUiActionLine(line) {
+  if (Buffer.byteLength(line, 'utf8') + 1 > UI_ACTION_MAX_LINE_BYTES) return undefined
+  let value
+  try {
+    value = JSON.parse(line)
+  } catch {
+    return undefined
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const keys = Object.keys(value)
+  if (keys.some(key => !UI_ACTION_KEYS.has(key))) return undefined
+  const hasTarget = Object.hasOwn(value, 'target')
+  if (keys.length !== (hasTarget ? 5 : 4)) return undefined
+  if (value.v !== 1 || !Number.isSafeInteger(value.at) || value.at < 0) return undefined
+  if (typeof value.plugin !== 'string' || !UI_ACTION_ID.test(value.plugin)) return undefined
+  if (typeof value.action !== 'string' || !UI_ACTION_ID.test(value.action)) return undefined
+  if (hasTarget && (typeof value.target !== 'string' || !UI_ACTION_TARGET.test(value.target))) return undefined
+  return { at: value.at, plugin: value.plugin, action: value.action }
+}
+
+/** Count interface clicks. A missing file is no usage. Invalid lines are skipped. */
+function countUiActions(tenant, args, warnings) {
+  const file = join(tenant.home, 'storages', 'ui_actions.jsonl')
+  if (!existsSync(file)) return
+  let raw
+  let fd
+  try {
+    fd = openSync(file, 'r')
+    const info = fstatSync(fd)
+    if (!info.isFile()) return
+    const length = Math.min(info.size, UI_ACTION_READ_MAX_BYTES)
+    raw = Buffer.alloc(length)
+    let offset = 0
+    while (offset < length) {
+      const read = readSync(fd, raw, offset, length - offset, offset)
+      if (read === 0) break
+      offset += read
+    }
+    if (offset < length) raw = raw.subarray(0, offset)
+    if (info.size > UI_ACTION_READ_MAX_BYTES) warnings.push(`${file}: larger than ${UI_ACTION_READ_MAX_BYTES} bytes; counted the first part only`)
+  } catch (error) {
+    warnings.push(`${file}: ${error.message}`)
+    return
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+  let skipped = 0
+  for (const line of raw.toString('utf8').split('\n')) {
+    if (line === '') continue
+    const event = acceptUiActionLine(line)
+    if (event === undefined) {
+      skipped++
+      continue
+    }
+    if (!inWindow(event.at, args)) continue
+    bump(tenant, event.at, 'ui', `${event.plugin}/${event.action}`)
+    markActive(tenant, event.at)
+  }
+  if (skipped > 0) warnings.push(`${file}: skipped ${skipped} invalid lines`)
+}
+
 function countScriptCut(tenant, args, warnings) {
   const root = join(tenant.home, 'script-cut')
   if (!existsSync(root)) return
@@ -409,6 +483,7 @@ function scanTenant(name, home, args, warnings) {
   countImage2(tenant, args, warnings)
   countProductJobs(tenant, args, warnings)
   countScriptCut(tenant, args, warnings)
+  countUiActions(tenant, args, warnings)
   return tenant
 }
 

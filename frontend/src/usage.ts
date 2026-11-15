@@ -53,9 +53,13 @@ export interface FeatureTotal { count: number; errors: number }
 export interface TenantRow extends UsageCounters {
   user: string; name: string; role: string; hasData: boolean;
   activeDays: number; lastActive: number | null;
+  /** Interface clicks in range. Separate from tool calls and created jobs. */
+  uiClicks: number;
   /** `category\u0000feature` → totals in range. */
   features: Map<string, FeatureTotal>;
   top: string[];
+  /** Top interface-click labels in range. */
+  uiTop: string[];
 }
 
 function emptyCounters(): UsageCounters {
@@ -70,7 +74,7 @@ export function tenantRows(report: UsageReportData, dates: Set<string>, members:
   return [...tenants].map(([user, tenant]) => {
     const row: TenantRow = {
       ...emptyCounters(), user, name: people.get(user)?.displayName || user, role: people.get(user)?.role || '—',
-      hasData: tenant !== undefined, activeDays: 0, lastActive: tenant?.totals.lastActive ?? null, features: new Map(), top: [],
+      hasData: tenant !== undefined, activeDays: 0, lastActive: tenant?.totals.lastActive ?? null, uiClicks: 0, features: new Map(), top: [], uiTop: [],
     };
     for (const day of tenant?.days ?? []) {
       if (!dates.has(day.date)) continue;
@@ -81,9 +85,11 @@ export function tenantRows(report: UsageReportData, dates: Set<string>, members:
         const total = row.features.get(key) ?? { count: 0, errors: 0 };
         total.count += count; total.errors += errors;
         row.features.set(key, total);
+        if (category === 'ui') row.uiClicks += count;
       }
     }
     row.top = rankFeatures([row], 'all').slice(0, 3).map(item => item.label);
+    row.uiTop = rankUiActions([row], 3).map(item => item.label);
     return row;
   });
 }
@@ -116,6 +122,59 @@ export function rankFeatures(rows: TenantRow[], tab: RankTab, limit = 10): RankI
   const list = [...items.values()].filter(item => item.count > 0).sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)).slice(0, limit);
   const max = Math.max(1, ...list.map(item => item.count));
   return list.map(item => ({ ...item, rate: item.errors / item.count, pct: item.count / max * 100 }));
+}
+
+/** Chinese names from DSH `ui-action-catalog.json` version 1. An unknown id stays readable. */
+const UI_ACTION_LABELS: Record<string, string> = {
+  'image2/storyboard': '图片生成 · 分镜',
+  'image2/retry': '图片生成 · 重试',
+  'image2/edit': '图片生成 · 编辑',
+  'image2/download': '图片生成 · 下载',
+  'image2/reference': '图片生成 · 参考图',
+  'image2/open': '图片生成 · 查看原图',
+  'image2/regenerate': '图片生成 · 重新生成',
+  'image2/save-template': '图片生成 · 保存模板',
+  'image2/aspect-ratio': '图片生成 · 画面比例',
+  'product-pipeline/retry': '商品套图 · 重试失败图',
+  'product-pipeline/download': '商品套图 · 下载',
+  'product-compliance/open': '商品合规 · 打开报告',
+  'product-compliance/retry': '商品合规 · 重新读取',
+  'dewu-sourcing/open': '得物选品 · 打开结果',
+  'generate-video/edit': '视频生成 · 重新编辑',
+  'generate-video/download': '视频生成 · 下载',
+  'script-cut/open': '口播剪辑 · 打开审阅',
+  'script-cut/retry': '口播剪辑 · 重试',
+  'luopan/open': '罗盘 · 查看图片',
+  'luopan-report/open': '罗盘日报 · 打开报告',
+  'luopan-report/zoom': '罗盘日报 · 放大',
+  'inventory-reconciliation/reconcile': '库存对账 · 开始核对',
+  'inventory-reconciliation/download': '库存对账 · 下载结果',
+};
+
+export function uiActionLabel(id: string) {
+  const known = UI_ACTION_LABELS[id];
+  if (known) return known;
+  const slash = id.indexOf('/');
+  return slash > 0 ? id.slice(0, slash) + ' · ' + id.slice(slash + 1) : id;
+}
+
+/** Interface-click ranking. These stay out of {@link rankFeatures}. */
+export function rankUiActions(rows: TenantRow[], limit = 30): RankItem[] {
+  const items = new Map<string, RankItem>();
+  for (const row of rows) {
+    const seen = new Set<string>();
+    for (const [key, total] of row.features) {
+      const [category, feature] = key.split('\u0000') as [string, string];
+      if (category !== 'ui' || total.count <= 0) continue;
+      const item = items.get(feature) ?? { id: feature, label: uiActionLabel(feature), category: 'ui', count: 0, errors: 0, tenants: 0, rate: 0, pct: 0 };
+      item.count += total.count;
+      if (!seen.has(feature)) { item.tenants++; seen.add(feature); }
+      items.set(feature, item);
+    }
+  }
+  const list = [...items.values()].sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)).slice(0, limit);
+  const max = Math.max(1, ...list.map(item => item.count));
+  return list.map(item => ({ ...item, pct: item.count / max * 100 }));
 }
 
 export interface ShareItem { id: string; count: number; pct: number }
@@ -232,9 +291,9 @@ export function formatMs(ms: number | null | undefined) {
 
 /** CSV of the visible tenant rows; BOM so Excel reads UTF-8. */
 export function rowsCsv(rows: TenantRow[], generatedAt: number) {
-  const header = ['登录名', '成员', '角色', '用户消息', '会话', '对话轮次', '活跃天数', '最后活跃', '工具调用', '工具出错', 'Image2任务', 'Image2出图', '商品套图成功', '商品套图失败', '剪辑任务', '常用功能'];
+  const header = ['登录名', '成员', '角色', '用户消息', '会话', '对话轮次', '活跃天数', '最后活跃', '工具调用', '工具出错', 'Image2任务', 'Image2出图', '商品套图成功', '商品套图失败', '剪辑任务', '常用功能', '界面操作次数', '界面操作'];
   const lines = rows.map(row => [row.user, row.name, row.role, row.userMessages, row.sessions, row.turns, row.activeDays, lastActiveText(row.lastActive, generatedAt),
-    row.toolCalls, row.toolErrors, row.image2Jobs, row.image2Images, row.productOk, row.productFailed, row.scriptCutTasks, row.top.join(' ')]);
+    row.toolCalls, row.toolErrors, row.image2Jobs, row.image2Images, row.productOk, row.productFailed, row.scriptCutTasks, row.top.join(' '), row.uiClicks, row.uiTop.join(' ')]);
   const cell = (value: unknown) => { const text = String(value); return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text; };
   return '﻿' + [header, ...lines].map(line => line.map(cell).join(',')).join('\r\n') + '\r\n';
 }

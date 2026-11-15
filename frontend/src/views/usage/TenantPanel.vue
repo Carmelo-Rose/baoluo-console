@@ -5,7 +5,7 @@ import { IconRefresh, IconDownload, IconExclamationCircle } from '@arco-design/w
 import { api, send } from '../../api';
 import { useConsole } from '../../store';
 import type { UsageResponse } from '../../types';
-import { attention, dayOf, formatMs, formatYuan, imageModelUsage, lastActiveText, modelShare, rangeDays, rankFeatures, rowsCsv, tenantRows, trend, type RankTab, type TenantRow, type TrendMetric } from '../../usage';
+import { attention, dayOf, formatMs, formatYuan, imageModelUsage, lastActiveText, modelShare, rangeDays, rankFeatures, rankUiActions, rowsCsv, tenantRows, trend, type RankTab, type TenantRow, type TrendMetric } from '../../usage';
 
 const store = useConsole();
 const data = ref<UsageResponse | null>(null);
@@ -62,7 +62,7 @@ const stats = computed(() => {
   const calls = sum('toolCalls');
   const errors = sum('toolErrors');
   return [
-    { label: '活跃租户', value: rows.value.filter(row => row.activeDays > 0).length + ' / ' + rows.value.length, hint: '有消息或任务' },
+    { label: '活跃租户', value: rows.value.filter(row => row.activeDays > 0).length + ' / ' + rows.value.length, hint: '有消息、任务或界面操作' },
     { label: '用户消息', value: fmt(sum('userMessages')), hint: '日均 ' + fmt(Math.round(sum('userMessages') / range.value)) },
     { label: '功能调用', value: fmt(calls), hint: '出错 ' + fmt(errors) + (calls ? ' · ' + (errors / calls * 100).toFixed(1) + '%' : '') },
     { label: '产出', value: fmt(sum('image2Images') + sum('productOk')), hint: '图 ' + fmt(sum('image2Images')) + ' · 套图 ' + fmt(sum('productOk')) },
@@ -73,6 +73,7 @@ const trendMax = computed(() => Math.max(1, ...trendData.value.map(day => day.va
 const trendUnit = computed(() => ({ userMessages: '条消息', tenants: '个活跃租户', toolCalls: '次调用' })[trendMetric.value]);
 const axisEvery = computed(() => range.value > 30 ? 15 : range.value > 14 ? 5 : range.value > 7 ? 2 : 1);
 const rank = computed(() => rankFeatures(rows.value, rankTab.value));
+const uiRank = computed(() => rankUiActions(rows.value));
 const share = computed(() => modelShare(rows.value));
 const attentionItems = computed(() => attention(rows.value, now.value));
 const SHARE_COLORS = ['rgb(var(--arcoblue-6))', 'rgb(var(--cyan-5))', 'rgb(var(--orange-5))', 'rgb(var(--purple-5))', 'rgb(var(--green-5))', 'rgb(var(--gray-5))'];
@@ -81,6 +82,7 @@ const detail = computed(() => rows.value.find(row => row.user === detailUser.val
 const detailTrend = computed(() => report.value && detail.value ? trend(report.value, days.value, 'userMessages', detail.value.user) : []);
 const detailTrendMax = computed(() => Math.max(1, ...detailTrend.value.map(day => day.value)));
 const detailRank = computed(() => detail.value ? rankFeatures([detail.value], 'all', 50) : []);
+const detailUi = computed(() => detail.value ? rankUiActions([detail.value], 50) : []);
 const detailShare = computed(() => detail.value ? modelShare([detail.value]) : []);
 const detailImageModels = computed(() => detail.value ? imageModelUsage(detail.value) : []);
 const imageAmountMissing = computed(() => detailImageModels.value.filter(item => item.amount === null).length);
@@ -115,6 +117,7 @@ const columns = computed((): TableColumnData[] => [
   { title: '成员', slotName: 'member', width: 210, fixed: 'left', filterable: { filters: roleFilters.value, filter: (value: string[], row: TableData) => value.includes(String(row.role)) } },
   { title: '消息', dataIndex: 'userMessages', width: 90, align: 'right', sortable: { ...sortable, defaultSortOrder: 'descend' } },
   { title: '调用', slotName: 'calls', width: 100, align: 'right', sortable },
+  { title: '界面操作', dataIndex: 'uiClicks', width: 100, align: 'right', sortable },
   { title: '活跃天数', dataIndex: 'activeDays', width: 95, align: 'right', sortable },
   { title: '最后活跃', dataIndex: 'lastActive', slotName: 'last', width: 120, sortable },
   { title: '产出', slotName: 'output', width: 130, align: 'right' },
@@ -186,6 +189,19 @@ const columns = computed((): TableColumnData[] => [
       </a-card>
     </div>
 
+    <a-card title="界面操作" :bordered="false" class="usage-card section-card">
+      <template #extra><span class="secondary small">按钮点击，不含新建任务</span></template>
+      <div class="usage-rank usage-rank-ui head"><span /><span>操作</span><span class="usage-rank-track-head" /><span class="num">次数</span><span class="num usage-rank-tenants">租户</span></div>
+      <div v-for="(item, i) in uiRank" :key="item.id" class="usage-rank usage-rank-ui">
+        <span class="usage-rank-no">{{ i + 1 }}</span>
+        <span class="usage-rank-name">{{ item.label }}<small class="mono">{{ item.id }}</small></span>
+        <div class="usage-rank-track"><div :style="{ width: item.pct + '%' }" /></div>
+        <span class="num">{{ fmt(item.count) }}</span>
+        <span class="num secondary usage-rank-tenants">{{ item.tenants }} / {{ rows.length }}</span>
+      </div>
+      <a-empty v-if="!uiRank.length" description="无界面操作记录" />
+    </a-card>
+
     <div v-if="attentionItems.length" class="attention-chips section-card">
       <a-tooltip v-for="item in attentionItems" :key="item.title" :content="item.text">
         <a-tag color="orangered" size="medium"><IconExclamationCircle /> {{ item.title }}</a-tag>
@@ -197,7 +213,7 @@ const columns = computed((): TableColumnData[] => [
         <a-input-search v-model="keyword" class="search-input" placeholder="搜索成员 / 登录名 / 角色" allow-clear />
         <span class="toolbar-count">{{ filtered.length }} 位成员<template v-if="report.warningCount"> · 警告 {{ report.warningCount }}</template></span>
       </div>
-      <a-table :data="filtered" :columns="columns" row-key="user" :bordered="false" :pagination="{ pageSize: 20 }" :scroll="{ x: 820 }" size="small">
+      <a-table :data="filtered" :columns="columns" row-key="user" :bordered="false" :pagination="{ pageSize: 20 }" :scroll="{ x: 920 }" size="small">
         <template #member="{ record }"><div class="member-cell"><a-avatar :size="30">{{ record.name.slice(-1) }}</a-avatar><div class="usage-member"><div class="table-name">{{ record.name }} <a-tag size="small">{{ record.role }}</a-tag></div><div class="secondary small mono">{{ record.user }}</div></div></div></template>
         <template #calls="{ record }">{{ fmt(record.toolCalls) }}<div v-if="record.toolErrors" class="danger-text small">错 {{ record.toolErrors }}</div></template>
         <template #last="{ record }"><a-badge :status="lastStatus(record.lastActive)" :text="record.hasData ? lastActiveText(record.lastActive, now) : '无数据'" /></template>
@@ -230,6 +246,13 @@ const columns = computed((): TableColumnData[] => [
         <span class="num" :class="item.errors ? 'danger-text' : 'secondary'">{{ item.errors ? '错 ' + item.errors : '—' }}</span>
       </div>
       <a-empty v-if="!detailRank.length" description="无使用记录" />
+      <div class="usage-drawer-section">界面操作</div>
+      <div v-for="item in detailUi" :key="item.id" class="usage-rank usage-rank-compact">
+        <span class="usage-rank-name">{{ item.label }}</span>
+        <div class="usage-rank-track"><div :style="{ width: item.pct + '%' }" /></div>
+        <span class="num">{{ item.count }}</span>
+      </div>
+      <a-empty v-if="!detailUi.length" description="无界面操作记录" />
       <div class="usage-drawer-section">图片生成模型</div>
       <a-table v-if="detailImageModels.length" :data="detailImageModels" :columns="imageModelColumns" row-key="model" :pagination="false" :bordered="false" size="small">
         <template #images="{ record }">{{ hasImageModelImages ? fmt(record.images) : '待刷新' }}</template>
