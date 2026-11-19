@@ -54,8 +54,8 @@ export function statsCsv(stats: GrsaiStats, view: CsvView, members: Member[]) {
     header = ['模型', '分类', '消费积分', '人民币(参考)', '任务数', '占比%'];
     lines = stats.byModel.map(row => [row.model, categoryLabel(row.category), row.consumedCredits, formatYuanRef(row.consumedCredits, rate), row.tasks, row.sharePct]);
   } else if (view === 'key') {
-    header = ['API Key', '租户/标签', '消费积分', '人民币(参考)'];
-    lines = stats.byKey.map(row => [row.apikey, bindingLabel(row, members), row.consumedCredits, formatYuanRef(row.consumedCredits, rate)]);
+    header = ['API Key', '租户/标签', '消费积分', '人民币(参考)', '本地视频次数'];
+    lines = stats.byKey.map(row => [row.apikey, bindingLabel(row, members), row.consumedCredits, formatYuanRef(row.consumedCredits, rate), row.videoTasks ?? 0]);
   } else {
     header = ['租户/标签', '消费积分', '人民币(参考)', 'Key数'];
     lines = stats.byTenant.map(row => [row.group, row.consumedCredits, formatYuanRef(row.consumedCredits, rate), row.keys.length]);

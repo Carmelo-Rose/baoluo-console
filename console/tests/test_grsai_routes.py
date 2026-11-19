@@ -146,6 +146,16 @@ class GrsaiRouteTests(unittest.TestCase):
         actions = [op["action"] for op in db.recent_operations(50)]
         self.assertIn("binding", actions)
 
+    def test_full_key_is_stored_masked(self):
+        full = "sk-deadbeefdeadbeefdeadbeefdeadbeef"
+        response = self.client.post("/api/grsai/bindings", headers=ORIGIN,
+                                    json={"apikey": full, "tenant": "yangyuqin", "label": "A组"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["apikey"], "sk-d********beef")
+        self.assertNotIn(full, response.text)
+        stored = gc.list_bindings(self.db_path)
+        self.assertEqual(stored[0]["apikey"], "sk-d********beef")
+
     def test_token_save_never_echoes_token(self):
         token = _jwt(int(time.time()) + 30 * 86400)
         response = self.client.post("/api/grsai/token", headers=ORIGIN, json={"token": token})

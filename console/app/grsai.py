@@ -206,6 +206,10 @@ class GrsaiService:
     async def loop(self) -> None:
         if not self.configured:
             return
+        try:
+            await asyncio.to_thread(gc.ensure_local_video_bindings, self.db_path())
+        except OSError:
+            log.warning("本地视频 key 关联写入失败", exc_info=True)
         await asyncio.sleep(BOOT_DELAY_SECONDS)
         while True:
             try:
