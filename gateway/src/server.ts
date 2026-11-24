@@ -166,6 +166,14 @@ export class Gateway {
     }) } catch (error) { this.close(); throw error }
   }
 
+  /**
+   * Tell every open browser a restart is coming, without stopping anything.
+   * @returns how many WebSockets were told.
+   */
+  announceRestart(): number {
+    return this.supervisor.announceRestartAll()
+  }
+
   /** Close the listener and stop every backend. */
   close(): void {
     this.supervisor.shutdown()

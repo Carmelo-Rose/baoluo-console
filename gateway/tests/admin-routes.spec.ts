@@ -182,8 +182,16 @@ class Recorder extends ServerResponse {
  * restart only records the tenant it was asked to stop.
  */
 class FakeSupervisor extends Supervisor {
+  /** How many times the whole gateway was announced as restarting. */
+  announced = 0
+
   constructor(config: GatewayConfig, private readonly pool: readonly TenantBackend[], private readonly restarts: string[]) {
     super(config)
+  }
+
+  override announceRestartAll(): number {
+    this.announced += 1
+    return 2
   }
 
   override get running(): readonly TenantBackend[] {
@@ -859,6 +867,29 @@ describe('restarting a tenant', () => {
       body: { names: [] },
     }))
     expect(res.status).toBe(400)
+  })
+})
+
+describe('announcing a gateway restart', () => {
+  it('tells every open browser and reports how many were told', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const pool = new FakeSupervisor(config, [], [])
+    const res = await call(config, 'ann', request('POST', '/__gw/admin/api/announce-restart', {
+      origin: `http://${HOST}`,
+    }), pool)
+    expect(res.status).toBe(200)
+    expect(res.json()).toEqual({ ok: true, announced: 2 })
+    expect(pool.announced).toBe(1)
+  })
+
+  it('stays hidden from a non-administrator', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const pool = new FakeSupervisor(config, [], [])
+    const res = await call(config, 'bob', request('POST', '/__gw/admin/api/announce-restart', {
+      origin: `http://${HOST}`,
+    }), pool)
+    expect(res.status).toBe(404)
+    expect(pool.announced).toBe(0)
   })
 })
 

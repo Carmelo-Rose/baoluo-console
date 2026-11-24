@@ -1,16 +1,22 @@
 """REST 接口：项目清单/状态查询、启停/重启、日志拉取、计划任务只读展示、控制面自身运维接口。"""
 from __future__ import annotations
 
+import asyncio
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, proxy_health
+from ..config import get_config
 from ..db import record_operation, recent_operations
 from ..hub import hub
 from ..registry import get_registry, registry_status, reload_registry
+from .baoluo_routes import announce_gateway_restart
 
 router = APIRouter(prefix="/api")
+
+# How long the Gateway's 1012 close frames get to reach browsers before the process is stopped.
+ANNOUNCE_GRACE_SECONDS = 0.8
 
 
 @router.get("/hosts")
@@ -73,6 +79,11 @@ async def _do_action(project_id: str, action: str, username: str) -> dict:
         raise HTTPException(status_code=409, detail=f"{project_id} 是 observe 模式，Console 不能启停")
     if not hub.is_online(proj.host):
         raise HTTPException(status_code=409, detail=f"host {proj.host} 不在线")
+
+    if action in ("stop", "restart") and project_id == get_config().baoluo.gateway_project_id:
+        # Open browsers get a 1012 close first, so users see "system updating" instead of a broken page.
+        if await announce_gateway_restart(username):
+            await asyncio.sleep(ANNOUNCE_GRACE_SECONDS)
 
     timeout = 25.0 if action in ("start", "restart") else 15.0
     result = await hub.send_command(proj.host, action, project_id, timeout=timeout)
