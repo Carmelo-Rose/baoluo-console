@@ -15,6 +15,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, type WriteStrea
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
+import type { Duplex } from 'node:stream'
 import { consoleRoleBases, loadConsoleState } from './admin-entitlements.ts'
 import { isAdminIn } from './admin-authorization.ts'
 import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
@@ -28,6 +29,7 @@ import { ensureTenantProfile } from './tenant-profile.ts'
 import { loadUsers } from './users.ts'
 import { assignNewTenantDefault, tenantDeploymentsFile } from './admin-model-deployments.ts'
 import { resolveTenantLaunch } from './tenant-deployments.ts'
+import { closeFrame, SERVICE_RESTART_CLOSE_CODE } from './ws-close.ts'
 
 /** Readiness line printed by packages/bundle/web-app/src/index.ts. */
 const READY_LINE = /^dsh web: (\S+)/m
@@ -118,6 +120,12 @@ export function resolveRolePatches(
   return walk(role ?? defaultRole, new Set())
 }
 
+/** The two ends of one proxied WebSocket: the browser's socket and the backend's. */
+export interface ProxiedSocket {
+  readonly client: Duplex
+  readonly upstream: Duplex
+}
+
 /** One tenant's backend process and the state the proxy needs. */
 export interface TenantBackend {
   /** Login name owning this backend. */
@@ -130,6 +138,8 @@ export interface TenantBackend {
   readonly cookies: Map<string, string>
   /** Open proxied WebSockets; a backend with any is never reaped. */
   activeSockets: number
+  /** The open proxied WebSockets themselves, so a planned restart can tell their browsers first. */
+  sockets?: Set<ProxiedSocket>
   /** Epoch milliseconds of the last proxied request or socket close. */
   lastActivity: number
   /** Whether the handshake completed and the backend may be proxied to. */
@@ -464,13 +474,46 @@ export class Supervisor {
    * assembled once at spawn, so nothing short of a restart re-reads it.
    * @param user - login name.
    * @param reason - recorded in that tenant's own backend log.
+   * @param announce - tell the tenant's open browsers this is a planned restart (close code 1012) before stopping.
    * @returns whether a running backend was actually stopped.
    */
-  stopTenant(user: string, reason: string): boolean {
+  stopTenant(user: string, reason: string, announce = false): boolean {
     const backend = this.backends.get(user)
     if (backend?.child === undefined) return false
-    this.stop(backend, reason)
+    this.stop(backend, reason, announce)
     return true
+  }
+
+  /**
+   * Tell every open browser that a restart is coming, without stopping anything.
+   * The operator restarts the whole gateway right after; each browser then
+   * shows "updating" and reconnects instead of reading the drop as a fault.
+   * @returns how many WebSockets were told.
+   */
+  announceRestartAll(): number {
+    let told = 0
+    for (const backend of this.backends.values()) told += this.announceRestart(backend)
+    return told
+  }
+
+  /**
+   * Close one backend's proxied WebSockets with 1012 "Service Restart".
+   * Backend bytes stop being relayed first, so the close frame cannot land
+   * inside a frame the backend was still writing.
+   */
+  private announceRestart(backend: TenantBackend): number {
+    const sockets = backend.sockets
+    if (sockets === undefined) return 0
+    let told = 0
+    const frame = closeFrame(SERVICE_RESTART_CLOSE_CODE, 'restarting')
+    for (const { client, upstream } of sockets) {
+      upstream.unpipe(client)
+      if (client.destroyed || !client.writable) continue
+      client.end(frame)
+      told += 1
+    }
+    sockets.clear()
+    return told
   }
 
   /**
@@ -501,7 +544,7 @@ export class Supervisor {
     if (this.stopped) return
     this.stopped = true
     clearInterval(this.reaper)
-    for (const backend of this.backends.values()) this.stop(backend, 'gateway shutdown')
+    for (const backend of this.backends.values()) this.stop(backend, 'gateway shutdown', true)
     for (const user of [...this.deferredStops.keys()]) this.flushStop(user)
   }
 
@@ -805,7 +848,8 @@ export class Supervisor {
     }
   }
 
-  private stop(backend: TenantBackend, reason: string): void {
+  private stop(backend: TenantBackend, reason: string, announce = false): void {
+    if (announce) this.announceRestart(backend)
     const child = backend.child
     delete backend.child
     backend.ready = false

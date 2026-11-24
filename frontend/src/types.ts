@@ -122,11 +122,11 @@ export interface GrsaiStatus {
 }
 export interface GrsaiDayRow { date: string; credits: number; consumedCredits: number; tasks: number; yuan: number }
 export interface GrsaiModelRow { model: string; name: string; category: string; credits: number; consumedCredits: number; tasks: number; yuan: number; sharePct: number }
-export interface GrsaiKeyRow { apikey: string; tenant: string | null; label: string; consumedCredits: number; yuan: number }
-export interface GrsaiTenantRow { group: string; tenant: string | null; label: string; consumedCredits: number; yuan: number; keys: string[] }
+export interface GrsaiKeyRow { apikey: string; tenant: string | null; label: string; consumedCredits: number; yuan: number; videoTasks?: number }
+export interface GrsaiTenantRow { group: string; tenant: string | null; label: string; consumedCredits: number; yuan: number; keys: string[]; videoTasks?: number }
 export interface GrsaiStats {
   since: number; until: number; source: 'aggregate' | 'logs'; creditsPerYuan: number;
-  totals: { consumedCredits: number; yuan: number; credits: number; tasks: number; keys: number; days: number };
+  totals: { consumedCredits: number; yuan: number; credits: number; tasks: number; keys: number; days: number; videoTasks?: number };
   byDay: GrsaiDayRow[]; byModel: GrsaiModelRow[]; byKey: GrsaiKeyRow[]; byTenant: GrsaiTenantRow[];
   aggregateRows: number;
 }

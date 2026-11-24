@@ -698,7 +698,8 @@ async function deleteUser(context: AdminContext, name: string): Promise<DeleteRe
  */
 function restartTenant(context: AdminContext, target: string): boolean {
   assertAdmin(context.config, context.user)
-  const stopped = context.supervisor.stopTenant(target, `restarted from the admin console by ${context.user}`)
+  // announce: the tenant's open browsers get a 1012 close, so they show "updating" instead of a fault.
+  const stopped = context.supervisor.stopTenant(target, `restarted from the admin console by ${context.user}`, true)
   appendAudit(context.config, {
     actor: context.user,
     action: 'tenant.restart',
@@ -1100,6 +1101,13 @@ async function dispatchAdminRequest(
       if (names.length > MAX_BATCH) throw new Error(`gateway admin: at most ${String(MAX_BATCH)} restarts per batch`)
       const stopped = [...new Set(names as string[])].filter(target => restartTenant(context, target))
       sendJson(res, 200, { ok: true, stopped })
+      return
+    }
+
+    // The operator is about to restart the whole gateway (Console stop/restart): tell every open browser first.
+    if (path === `${ADMIN_PATH}/api/announce-restart` && method === 'POST') {
+      assertAdmin(context.config, context.user)
+      sendJson(res, 200, { ok: true, announced: context.supervisor.announceRestartAll() })
       return
     }
 

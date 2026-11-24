@@ -137,6 +137,7 @@ const keyColumns: TableColumnData[] = [
   { title: 'API Key', dataIndex: 'apikey', slotName: 'key', width: 200 },
   { title: '归属', slotName: 'binding', width: 150 },
   { title: '积分', dataIndex: 'consumedCredits', slotName: 'credits', align: 'right', width: 120, sortable: { ...sortable, defaultSortOrder: 'descend' } },
+  { title: '本地视频', dataIndex: 'videoTasks', slotName: 'video', align: 'right', width: 100, sortable },
   { title: '¥', dataIndex: 'yuan', slotName: 'yuan', align: 'right', width: 100, sortable },
   { title: '', slotName: 'op', width: 70, fixed: 'right' },
 ];
@@ -246,17 +247,19 @@ const keyLabel = (row: { tenant: string | null; label: string }) => bindingLabel
         <template #key="{ record }"><span class="mono">{{ record.apikey }}</span><div v-if="bindings?.providerHints[record.apikey]" class="secondary small">{{ bindings.providerHints[record.apikey] }}</div></template>
         <template #binding="{ record }"><a-tag v-if="record.tenant || record.label" size="small" :color="record.tenant ? 'arcoblue' : 'gray'">{{ keyLabel(record) }}</a-tag><span v-else class="secondary">未绑定</span></template>
         <template #credits="{ record }">{{ fmt(record.consumedCredits) }}</template>
+        <template #video="{ record }">{{ fmt(record.videoTasks ?? 0) }}</template>
         <template #yuan="{ record }">{{ yuanText(record.yuan) }}</template>
         <template #op="{ record }"><a-button type="text" size="small" @click="openBind(record.apikey)"><template #icon><IconLink /></template></a-button></template>
       </a-table>
       <a-empty v-if="!stats.byKey.length" description="无 Key 消费记录" />
+      <div class="secondary small usage-note">本地视频是该租户的 generate_video 调用次数，记在绑定的 key 上，不是 grsai 扣的积分。同一人绑了多把 key 时不要把次数相加。</div>
     </a-card>
 
     <div class="secondary small usage-note">更新于 {{ status?.lastSuccessAt ? formatMs(status.lastSuccessAt * 1000) : '—' }} · 下次 {{ status ? formatMs(status.nextRunAt * 1000) : '—' }}（北京时间）</div>
   </template>
 
   <a-drawer v-model:visible="bindDrawer" title="绑定管理" :width="680" :footer="false" unmount-on-close>
-    <p class="secondary small">把脱敏 key 指到租户或标签（公共 / 图片 / 视频），改绑即重映射历史。</p>
+    <p class="secondary small">把脱敏 key 指到租户。视频角色这批人已按人绑好，本地视频次数跟这个租户走；grsai 积分仍要等那个账号的账单。</p>
     <div v-if="unboundKeys.length" class="grsai-unbound">
       <span class="secondary small">未绑定：</span>
       <a-space wrap :size="6">

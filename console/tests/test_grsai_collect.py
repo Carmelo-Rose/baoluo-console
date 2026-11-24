@@ -286,6 +286,26 @@ class TestBindingsAndStats(unittest.TestCase):
         self.assertEqual(by_model["wan-3.0"]["category"], "video")
         self.assertAlmostEqual(sum(row["sharePct"] for row in stats["byModel"]), 100.0, places=1)
 
+    def test_local_video_binding_keeps_mask_and_counts_calls(self):
+        full = "sk-deadbeefdeadbeefdeadbeefdeadbeef"
+        saved = gc.save_binding(self.db_path, full, "yangyuqin", "A组", "本地关联", "op")
+        self.assertEqual(saved["apikey"], "sk-d********beef")
+        self.assertNotIn("deadbeefdeadbeefdeadbeefdead", json.dumps(saved))
+        report = {"tenants": [{"user": "yangyuqin", "days": [
+            {"date": "2026-11-10", "features": [["tool", "generate_video", 2, 0], ["tool", "other", 9, 0]]},
+            {"date": "2026-12-01", "features": [["tool", "generate_video", 5, 0]]},
+        ]}]}
+        counts = gc.video_tasks_by_tenant(report, "2026-11-01", "2026-11-12")
+        stats = gc.query_stats(self.db_path, self.since, self.until, credits_per_yuan=20000, video_tasks=counts)
+        row = next(item for item in stats["byKey"] if item["apikey"] == "sk-d********beef")
+        self.assertEqual(row["consumedCredits"], 0)
+        self.assertEqual(row["videoTasks"], 2)
+        self.assertEqual(row["tenant"], "yangyuqin")
+        self.assertEqual(stats["totals"]["videoTasks"], 2)
+        self.assertEqual(stats["totals"]["consumedCredits"], 0)
+        self.assertEqual(gc.ensure_local_video_bindings(self.db_path), len(gc.LOCAL_VIDEO_BINDINGS))
+        self.assertEqual(gc.ensure_local_video_bindings(self.db_path), 0)
+
     def test_rebinding_remaps_history(self):
         self._seed()
         gc.save_binding(self.db_path, "sk-c********3267", "alice", "图片", "", "op")

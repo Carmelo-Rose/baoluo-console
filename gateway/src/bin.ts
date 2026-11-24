@@ -194,8 +194,13 @@ async function serve(): Promise<number> {
   process.stdout.write('gateway: convenience isolation only — one Windows account backs every tenant\n')
   const stop = (signal: string): void => {
     process.stdout.write(`\ngateway: ${signal} received, stopping backends\n`)
-    gateway.close()
-    process.exit(0)
+    // Close code 1012 goes to every browser first. Give the frames a moment to
+    // leave before the sockets are destroyed and the process exits.
+    gateway.announceRestart()
+    setTimeout(() => {
+      gateway.close()
+      process.exit(0)
+    }, 250)
   }
   process.on('SIGINT', () => { stop('SIGINT') })
   process.on('SIGTERM', () => { stop('SIGTERM') })

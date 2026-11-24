@@ -383,7 +383,70 @@ def list_bindings(db_path: Path) -> list[dict]:
             for r in rows]
 
 
+def mask_apikey(apikey: str) -> str:
+    """完整 sk- 只留站点同款掩码（前 4 + 8 个星 + 后 4）。已经是掩码的原样返回。"""
+    key = (apikey or "").strip()
+    if key.startswith("sk-") and "*" not in key and len(key) >= 12:
+        return f"{key[:4]}********{key[-4:]}"
+    return key
+
+
+# 另一 grsai 账号的 key，只存掩码。视频次数按租户记到这把 key，不是站点账单。
+LOCAL_VIDEO_BINDINGS = (
+    ("sk-3********2b24", "yangyuqin", "A组"),
+    ("sk-9********6a3e", "linzixing", "A组"),
+    ("sk-4********1d5e", "wangjunni", "A组"),
+    ("sk-4********c868", "xuwenwu", "A组"),
+    ("sk-2********4b17", "yechengqiao", "Q组"),
+    ("sk-6********d095", "liaotianxiang", "Q组"),
+    ("sk-6********1e55", "wusicheng", "Q组"),
+    ("sk-1********fd99", "zhangzhenkai", "Q组"),
+    ("sk-0********96d4", "zhuxuanhui", "Q组"),
+    ("sk-e********6bb3", "lijian", ""),
+)
+_LOCAL_VIDEO_NOTE = "本地关联：该租户的视频生成次数记在这把 key 上，不是 grsai 账单"
+
+
+def ensure_local_video_bindings(db_path: Path, actor: str = "local-video") -> int:
+    """缺的才补。已有绑定（含人工改过的）不覆盖。"""
+    existing = {row["apikey"] for row in list_bindings(db_path)}
+    added = 0
+    for apikey, tenant, label in LOCAL_VIDEO_BINDINGS:
+        if apikey in existing:
+            continue
+        save_binding(db_path, apikey, tenant, label, _LOCAL_VIDEO_NOTE, actor)
+        added += 1
+    return added
+
+
+def video_tasks_by_tenant(report: dict | None, since_date: str, until_date: str) -> dict[str, int]:
+    """使用统计里 generate_video 的调用次数，按北京时间日期过滤。"""
+    counts: dict[str, int] = {}
+    if not isinstance(report, dict):
+        return counts
+    for tenant in report.get("tenants") or []:
+        if not isinstance(tenant, dict):
+            continue
+        user = str(tenant.get("user") or "")
+        if not user:
+            continue
+        total = 0
+        for day in tenant.get("days") or []:
+            if not isinstance(day, dict):
+                continue
+            date = str(day.get("date") or "")
+            if not date or date < since_date or date > until_date:
+                continue
+            for row in day.get("features") or []:
+                if (isinstance(row, (list, tuple)) and len(row) >= 3
+                        and row[0] == "tool" and row[1] == "generate_video"):
+                    total += int(row[2] or 0)
+        counts[user] = total
+    return counts
+
+
 def save_binding(db_path: Path, apikey: str, tenant: str | None, label: str, note: str, actor: str) -> dict:
+    apikey = mask_apikey(apikey)
     tenant = (tenant or "").strip() or None
     label = (label or "").strip()
     note = (note or "").strip()
@@ -421,7 +484,8 @@ def known_keys(db_path: Path) -> list[str]:
     return [r[0] for r in rows if r[0]]
 
 
-def query_stats(db_path: Path, since: int, until: int, credits_per_yuan: float | None = None) -> dict:
+def query_stats(db_path: Path, since: int, until: int, credits_per_yuan: float | None = None,
+                video_tasks: dict[str, int] | None = None) -> dict:
     """管理台统计：在 query_summary（退款口径）之上叠加人民币换算、模型分类、按 key/租户归属。
 
     归属在查询时关联绑定表，改绑即重映射历史；事实数据不变。
@@ -444,26 +508,44 @@ def query_stats(db_path: Path, since: int, until: int, credits_per_yuan: float |
     finally:
         conn.close()
     bindings = {row["apikey"]: row for row in list_bindings(db_path)}
+    video_tasks = video_tasks or {}
 
     total_consumed = float(base["totalConsumedCredits"])
     by_key: dict[str, dict] = {}
     by_tenant: dict[str, dict] = {}
-    for _date, _model, apikey, consumed in agg:
-        amount = float(consumed or 0)
-        key_row = by_key.setdefault(apikey, {"apikey": apikey, "tenant": None, "label": "", "consumedCredits": 0.0})
-        key_row["consumedCredits"] += amount
+
+    def attach(apikey: str, amount: float) -> None:
         binding = bindings.get(apikey)
+        key_row = by_key.setdefault(apikey, {
+            "apikey": apikey, "tenant": None, "label": "", "consumedCredits": 0.0})
+        key_row["consumedCredits"] += amount
         if binding:
             key_row["tenant"] = binding["tenant"]
             key_row["label"] = binding["label"]
+        tenant_name = key_row["tenant"] or ""
+        key_row["videoTasks"] = int(video_tasks.get(tenant_name) or 0) if tenant_name else 0
         group = (binding["tenant"] if binding and binding["tenant"] else
                  binding["label"] if binding and binding["label"] else "未绑定")
         tenant_row = by_tenant.setdefault(group, {
             "group": group, "tenant": key_row["tenant"], "label": key_row["label"],
-            "consumedCredits": 0.0, "keys": []})
+            "consumedCredits": 0.0, "keys": [], "videoTasks": key_row["videoTasks"]})
         tenant_row["consumedCredits"] += amount
+        tenant_row["videoTasks"] = key_row["videoTasks"]
         if apikey not in tenant_row["keys"]:
             tenant_row["keys"].append(apikey)
+
+    for _date, _model, apikey, consumed in agg:
+        attach(apikey, float(consumed or 0))
+    for apikey in bindings:
+        if apikey not in by_key:
+            attach(apikey, 0.0)
+    counted: set[str] = set()
+    total_video = 0
+    for row in by_key.values():
+        tenant_name = row.get("tenant") or ""
+        if tenant_name and tenant_name not in counted:
+            counted.add(tenant_name)
+            total_video += int(row["videoTasks"])
 
     by_day = [{**row, "yuan": yuan(row["consumedCredits"])} for row in base["byDay"]]
     by_model = []
@@ -482,7 +564,7 @@ def query_stats(db_path: Path, since: int, until: int, credits_per_yuan: float |
         "totals": {
             "consumedCredits": total_consumed, "yuan": yuan(total_consumed),
             "credits": float(base["totalCredits"]), "tasks": base["totalTasks"],
-            "keys": len(key_rows), "days": len(by_day),
+            "keys": len(key_rows), "days": len(by_day), "videoTasks": total_video,
         },
         "byDay": by_day, "byModel": by_model, "byKey": key_rows, "byTenant": tenant_rows,
         "aggregateRows": base["aggregateRows"],

@@ -12,6 +12,7 @@ from .. import auth
 from .. import grsai_collect as gc
 from ..db import record_operation
 from ..grsai import service
+from ..usage import scanner as usage_scanner
 
 log = logging.getLogger("console.grsai.routes")
 router = APIRouter(prefix="/api/grsai")
@@ -63,7 +64,10 @@ def get_stats(since: str | None = None, until: str | None = None,
         raise HTTPException(status_code=400, detail="起始日期不能晚于结束日期")
     if until_ts - since_ts > _MAX_SPAN_DAYS * 86_400:
         raise HTTPException(status_code=400, detail=f"时间跨度不能超过 {_MAX_SPAN_DAYS} 天")
-    return gc.query_stats(service.db_path(), since_ts, until_ts)
+    since_date = datetime.fromtimestamp(since_ts, gc.BEIJING).strftime("%Y-%m-%d")
+    until_date = datetime.fromtimestamp(until_ts, gc.BEIJING).strftime("%Y-%m-%d")
+    counts = gc.video_tasks_by_tenant(usage_scanner.report, since_date, until_date)
+    return gc.query_stats(service.db_path(), since_ts, until_ts, video_tasks=counts)
 
 
 @router.get("/logs")
@@ -104,7 +108,7 @@ def get_bindings(_: str = Depends(auth.require_session)) -> dict:
 
 @router.post("/bindings")
 async def put_binding(body: BindingIn, actor: str = Depends(auth.require_session)) -> dict:
-    apikey = (body.apikey or "").strip()
+    apikey = gc.mask_apikey((body.apikey or "").strip())
     tenant = (body.tenant or "").strip() or None
     label = (body.label or "").strip()
     note = (body.note or "").strip()
