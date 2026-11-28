@@ -1,20 +1,22 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Message, type TableColumnData, type TableData } from '@arco-design/web-vue';
 import { IconRefresh, IconDownload, IconExclamationCircle } from '@arco-design/web-vue/es/icon';
 import { api, send } from '../../api';
 import { useConsole } from '../../store';
 import type { UsageResponse } from '../../types';
-import { attention, dayOf, formatMs, formatYuan, imageModelUsage, lastActiveText, modelShare, rangeDays, rankFeatures, rowsCsv, tenantRows, trend, type RankTab, type TenantRow, type TrendMetric } from '../../usage';
+import { attention, compareText, dayOf, formatMs, formatYuan, imageModelUsage, modelShare, periodTotals, presetDays, presetLabel, previousAvailable, previousDays, rangeLastActiveText, rankFeatures, rowsCsv, tenantRows, trend, type AttentionKind, type RankTab, type TenantRow } from '../../usage';
 
 const store = useConsole();
 const data = ref<UsageResponse | null>(null);
 const loading = ref(false);
 const error = ref('');
 const range = ref(30);
-const trendMetric = ref<TrendMetric>('userMessages');
-const rankTab = ref<RankTab>('all');
+const rankTab = ref<RankTab>('biz');
+const rankOpen = ref(false);
 const keyword = ref('');
+const showUnopened = ref(false);
+const focus = ref<AttentionKind | null>(null);
 const detailUser = ref<string | null>(null);
 let poll: ReturnType<typeof setTimeout> | undefined;
 let disposed = false;
@@ -43,39 +45,67 @@ async function refresh() {
 }
 onMounted(load);
 onBeforeUnmount(() => { disposed = true; clearTimeout(poll); });
+watch(rankTab, () => { rankOpen.value = false; });
 
 const status = computed(() => data.value?.status);
 const report = computed(() => data.value?.report ?? null);
 const now = computed(() => report.value?.generatedAt ?? Date.now());
-const spans = computed(() => [1, 7, 14, 30, 90].filter(span => span <= (status.value?.days ?? 90)));
-const days = computed(() => rangeDays(now.value, range.value));
+const windowDays = computed(() => status.value?.days ?? 90);
+const mainSpans = computed(() => [1, -1, 7, 30].filter(span => (span === -1 ? 2 : span) <= windowDays.value));
+const extraSpans = computed(() => [14, 90].filter(span => span <= windowDays.value));
+const presetValue = computed(() => mainSpans.value.includes(range.value) ? range.value : 0);
+const moreLabel = computed(() => mainSpans.value.includes(range.value) ? '更多' : `${range.value} 天`);
+const days = computed(() => presetDays(now.value, range.value));
 const dateSet = computed(() => new Set(days.value.map(day => day.date)));
-const rows = computed(() => report.value ? tenantRows(report.value, dateSet.value, store.roles?.users ?? []) : []);
+const members = computed(() => store.roles?.users ?? []);
+const rows = computed(() => report.value ? tenantRows(report.value, dateSet.value, members.value) : []);
+const prevRows = computed(() => {
+  const span = range.value === -1 ? 1 : range.value;
+  if (!report.value || !previousAvailable(span, windowDays.value)) return null;
+  const prev = previousDays(days.value);
+  if (report.value.since && prev[0] && prev[0].date < dayOf(report.value.since)) return null;
+  return tenantRows(report.value, new Set(prev.map(day => day.date)), members.value);
+});
+const attentionItems = computed(() => attention(rows.value, now.value));
+const focusUsers = computed(() => focus.value ? attentionItems.value.find(item => item.kind === focus.value)?.users ?? null : null);
 const filtered = computed(() => {
   const search = keyword.value.trim().toLocaleLowerCase();
-  return rows.value.filter(row => !search || [row.name, row.user, row.role].some(value => value.toLocaleLowerCase().includes(search)));
+  const users = focusUsers.value;
+  return rows.value.filter(row => {
+    if (!showUnopened.value && !row.hasData) return false;
+    if (users && !users.includes(row.user)) return false;
+    return !search || [row.name, row.user, row.role].some(value => value.toLocaleLowerCase().includes(search));
+  });
 });
-type StatKey = 'userMessages' | 'toolCalls' | 'toolErrors' | 'image2Images' | 'productOk';
-const sum = (key: StatKey) => rows.value.reduce((total, row) => total + row[key], 0);
+function pickSpan(span: number) {
+  focus.value = null;
+  range.value = span;
+}
+function toggleFocus(kind: AttentionKind) {
+  if (focus.value === kind) { focus.value = null; return; }
+  focus.value = kind;
+  if (kind === 'idle') range.value = windowDays.value;
+}
 const fmt = (value: number) => value.toLocaleString('zh-CN');
-const stats = computed(() => {
-  const calls = sum('toolCalls');
-  const errors = sum('toolErrors');
+const hint = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join(' · ');
+const totals = computed(() => periodTotals(rows.value));
+const prior = computed(() => prevRows.value ? periodTotals(prevRows.value) : null);
+const statsCards = computed(() => {
+  const cur = totals.value;
+  const prevTotals = prior.value;
+  const product = cur.productOk || cur.productFailed ? `套图成功 ${fmt(cur.productOk)} / 失败 ${fmt(cur.productFailed)}` : null;
   return [
-    { label: '活跃租户', value: rows.value.filter(row => row.activeDays > 0).length + ' / ' + rows.value.length, hint: '有消息或任务' },
-    { label: '用户消息', value: fmt(sum('userMessages')), hint: '日均 ' + fmt(Math.round(sum('userMessages') / range.value)) },
-    { label: '功能调用', value: fmt(calls), hint: '出错 ' + fmt(errors) + (calls ? ' · ' + (errors / calls * 100).toFixed(1) + '%' : '') },
-    { label: '产出', value: fmt(sum('image2Images') + sum('productOk')), hint: '图 ' + fmt(sum('image2Images')) + ' · 套图 ' + fmt(sum('productOk')) },
+    { label: '活跃成员', value: fmt(cur.active), hint: hint(`已开通 ${fmt(cur.opened)} 人`, compareText(cur.active, prevTotals ? prevTotals.active : null)) },
+    { label: '用户消息', value: fmt(cur.messages), hint: compareText(cur.messages, prevTotals ? prevTotals.messages : null) ?? '' },
+    { label: '出图张数', value: fmt(cur.images), hint: hint(compareText(cur.images, prevTotals ? prevTotals.images : null), product) },
   ];
 });
-const trendData = computed(() => report.value ? trend(report.value, days.value, trendMetric.value) : []);
+const trendData = computed(() => report.value ? trend(report.value, days.value, 'userMessages') : []);
 const trendMax = computed(() => Math.max(1, ...trendData.value.map(day => day.value)));
-const trendUnit = computed(() => ({ userMessages: '条消息', tenants: '个活跃租户', toolCalls: '次调用' })[trendMetric.value]);
-const axisEvery = computed(() => range.value > 30 ? 15 : range.value > 14 ? 5 : range.value > 7 ? 2 : 1);
-const rank = computed(() => rankFeatures(rows.value, rankTab.value));
-const share = computed(() => modelShare(rows.value));
-const attentionItems = computed(() => attention(rows.value, now.value));
-const SHARE_COLORS = ['rgb(var(--arcoblue-6))', 'rgb(var(--cyan-5))', 'rgb(var(--orange-5))', 'rgb(var(--purple-5))', 'rgb(var(--green-5))', 'rgb(var(--gray-5))'];
+const axisEvery = computed(() => { const n = days.value.length; return n > 30 ? 15 : n > 14 ? 5 : n > 7 ? 2 : 1; });
+const rankAll = computed(() => rankFeatures(rows.value, rankTab.value, 1000));
+const rank = computed(() => rankOpen.value ? rankAll.value : rankAll.value.slice(0, 5));
+const refreshTip = computed(() => `只读扫描，不含消息内容 · 每 ${status.value?.intervalMinutes ?? 60} 分钟`);
 
 const detail = computed(() => rows.value.find(row => row.user === detailUser.value) || null);
 const detailTrend = computed(() => report.value && detail.value ? trend(report.value, days.value, 'userMessages', detail.value.user) : []);
@@ -95,41 +125,58 @@ const imageModelColumns: TableColumnData[] = [
   { title: '出图', slotName: 'images', align: 'right', width: 80 },
   { title: '金额', slotName: 'amount', align: 'right', width: 90 },
 ];
+const SHARE_COLORS = ['rgb(var(--arcoblue-6))', 'rgb(var(--cyan-5))', 'rgb(var(--orange-5))', 'rgb(var(--purple-5))', 'rgb(var(--green-5))', 'rgb(var(--gray-5))'];
 
-function lastStatus(lastActive: number | null) {
-  if (lastActive === null) return 'normal';
-  const age = now.value - lastActive;
+function lastStatus(row: TenantRow) {
+  if (row.rangeLastActive === null) return 'normal';
+  const age = now.value - row.rangeLastActive;
   return age >= 7 * 86_400_000 ? 'normal' : age <= 2 * 86_400_000 ? 'success' : 'warning';
 }
 function exportCsv() {
-  const blob = new Blob([rowsCsv(filtered.value, now.value)], { type: 'text/csv;charset=utf-8' });
+  const search = keyword.value.trim().toLocaleLowerCase();
+  const exported = rows.value.filter(row => !search || [row.name, row.user, row.role].some(value => value.toLocaleLowerCase().includes(search)));
+  const blob = new Blob([rowsCsv(exported, now.value)], { type: 'text/csv;charset=utf-8' });
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
-  link.download = `使用统计-近${range.value}天-${formatMs(now.value).slice(0, 5).replace('-', '')}.csv`;
+  const spanName = range.value === -1 ? '昨天' : `近${range.value}天`;
+  link.download = `使用统计-${spanName}-${formatMs(now.value).slice(0, 5).replace('-', '')}.csv`;
   link.click();
   URL.revokeObjectURL(link.href);
 }
 const roleFilters = computed(() => [...new Set(rows.value.map(row => row.role))].map(role => ({ text: role, value: role })));
 const sortable: TableColumnData['sortable'] = { sortDirections: ['descend', 'ascend'] };
 const columns = computed((): TableColumnData[] => [
-  { title: '成员', slotName: 'member', width: 210, fixed: 'left', filterable: { filters: roleFilters.value, filter: (value: string[], row: TableData) => value.includes(String(row.role)) } },
+  { title: '成员', slotName: 'member', width: 220, fixed: 'left', filterable: { filters: roleFilters.value, filter: (value: string[], row: TableData) => value.includes(String(row.role)) } },
   { title: '消息', dataIndex: 'userMessages', width: 90, align: 'right', sortable: { ...sortable, defaultSortOrder: 'descend' } },
-  { title: '调用', slotName: 'calls', width: 100, align: 'right', sortable },
-  { title: '活跃天数', dataIndex: 'activeDays', width: 95, align: 'right', sortable },
-  { title: '最后活跃', dataIndex: 'lastActive', slotName: 'last', width: 120, sortable },
-  { title: '产出', slotName: 'output', width: 130, align: 'right' },
+  { title: '出图', dataIndex: 'image2Images', width: 90, align: 'right', sortable },
+  { title: '最后活跃', dataIndex: 'rangeLastActive', slotName: 'last', width: 150, sortable },
   { title: '', slotName: 'op', width: 70, fixed: 'right' },
 ]);
 </script>
 
 <template>
   <div class="toolbar">
-    <a-radio-group v-model="range" type="button" size="small">
-      <a-radio v-for="span in spans" :key="span" :value="span">{{ span === 1 ? '今日' : span + '天' }}</a-radio>
+    <a-radio-group :model-value="presetValue" type="button" size="small" @change="(value: string | number | boolean) => pickSpan(Number(value))">
+      <a-radio v-for="span in mainSpans" :key="span" :value="span">{{ presetLabel(span) }}</a-radio>
     </a-radio-group>
-    <span class="toolbar-count secondary small">只读扫描租户目录，不含消息内容 · 每 {{ status?.intervalMinutes ?? 60 }} 分钟刷新</span>
-    <a-button size="small" :loading="status?.running" :disabled="!status?.configured" @click="refresh"><template #icon><IconRefresh /></template>{{ status?.running ? '扫描中' : '刷新' }}</a-button>
-    <a-button size="small" :disabled="!report" @click="exportCsv"><template #icon><IconDownload /></template>导出</a-button>
+    <a-popover v-if="extraSpans.length" trigger="click" position="bl">
+      <a-button size="small" :type="moreLabel === '更多' ? 'secondary' : 'outline'">{{ moreLabel }}</a-button>
+      <template #content>
+        <div class="usage-more">
+          <a-space>
+            <a-button v-for="span in extraSpans" :key="span" size="small" :type="range === span ? 'primary' : 'outline'" @click="pickSpan(span)">{{ span }}天</a-button>
+          </a-space>
+        </div>
+      </template>
+    </a-popover>
+    <span class="toolbar-count">
+      <a-space>
+        <a-tooltip :content="refreshTip">
+          <a-button size="small" :loading="status?.running" :disabled="!status?.configured" @click="refresh"><template #icon><IconRefresh /></template>{{ status?.running ? '扫描中' : '刷新' }}</a-button>
+        </a-tooltip>
+        <a-button size="small" :disabled="!report" @click="exportCsv"><template #icon><IconDownload /></template>导出</a-button>
+      </a-space>
+    </span>
   </div>
 
   <a-alert v-if="error" type="error" class="section-alert" :title="error" />
@@ -140,70 +187,61 @@ const columns = computed((): TableColumnData[] => [
   </a-spin>
 
   <template v-if="report">
-    <div class="stats-grid">
-      <a-card v-for="stat in stats" :key="stat.label" :bordered="false">
+    <a-alert v-if="report.warnings.length" type="warning" class="section-alert" :title="report.warnings.length + ' 条扫描警告'">
+      <div v-for="(line, index) in report.warnings" :key="index">{{ line }}</div>
+    </a-alert>
+    <div class="stats-grid cols-3">
+      <a-card v-for="stat in statsCards" :key="stat.label" :bordered="false">
         <div class="stat-top"><span>{{ stat.label }}</span></div>
         <div class="stat-value">{{ stat.value }}</div><div class="stat-hint">{{ stat.hint }}</div>
       </a-card>
     </div>
 
-    <a-card title="每日趋势" :bordered="false" class="usage-card">
-      <template #extra>
-        <a-radio-group v-model="trendMetric" type="button" size="small">
-          <a-radio value="userMessages">消息</a-radio><a-radio value="tenants">租户</a-radio><a-radio value="toolCalls">调用</a-radio>
-        </a-radio-group>
-      </template>
+    <a-card title="每日消息" :bordered="false" class="usage-card">
       <div class="usage-trend">
-        <div v-for="day in trendData" :key="day.date" class="usage-trend-col" :class="{ weekend: day.weekend }" :data-tip="day.label + '：' + fmt(day.value) + ' ' + trendUnit">
+        <div v-for="day in trendData" :key="day.date" class="usage-trend-col" :class="{ weekend: day.weekend }" :data-tip="day.label + '：' + fmt(day.value) + ' 条消息'">
           <div class="usage-trend-bar" :style="{ height: day.value / trendMax * 100 + '%' }" />
         </div>
       </div>
       <div class="usage-trend-axis"><span v-for="(day, i) in trendData" :key="day.date">{{ (trendData.length - 1 - i) % axisEvery === 0 ? day.label : '' }}</span></div>
     </a-card>
 
-    <div class="overview-grid section-card">
-      <a-card title="功能排行" :bordered="false" class="usage-card">
-        <template #extra>
-          <a-radio-group v-model="rankTab" type="button" size="small">
-            <a-radio value="all">全部</a-radio><a-radio value="biz">业务</a-radio><a-radio value="tool">工具</a-radio><a-radio value="skill">技能</a-radio>
-          </a-radio-group>
-        </template>
-        <div class="usage-rank head"><span /><span>功能</span><span class="usage-rank-track-head" /><span class="num">次数</span><span class="num">出错率</span><span class="num usage-rank-tenants">租户</span></div>
-        <div v-for="(item, i) in rank" :key="item.id" class="usage-rank">
-          <span class="usage-rank-no">{{ i + 1 }}</span>
-          <span class="usage-rank-name">{{ item.label }}<small class="mono">{{ item.id }}</small></span>
-          <div class="usage-rank-track"><div :style="{ width: item.pct + '%' }" /></div>
-          <span class="num">{{ fmt(item.count) }}</span>
-          <span class="num" :class="{ 'danger-text': item.rate >= 0.08 }">{{ (item.rate * 100).toFixed(1) }}%</span>
-          <span class="num secondary usage-rank-tenants">{{ item.tenants }} / {{ rows.length }}</span>
-        </div>
-        <a-empty v-if="!rank.length" description="无调用记录" />
-      </a-card>
-      <a-card title="模型占比" :bordered="false" class="usage-card">
-        <div class="usage-share"><span v-for="(item, i) in share" :key="item.id" :style="{ width: item.pct + '%', background: SHARE_COLORS[i % SHARE_COLORS.length] }" /></div>
-        <div class="usage-legend"><div v-for="(item, i) in share" :key="item.id"><i :style="{ background: SHARE_COLORS[i % SHARE_COLORS.length] }" /><b class="mono">{{ item.id }}</b><em>{{ item.pct.toFixed(0) }}%</em></div></div>
-        <a-empty v-if="!share.length" description="无对话" />
-      </a-card>
-    </div>
-
-    <div v-if="attentionItems.length" class="attention-chips section-card">
-      <a-tooltip v-for="item in attentionItems" :key="item.title" :content="item.text">
-        <a-tag color="orangered" size="medium"><IconExclamationCircle /> {{ item.title }}</a-tag>
-      </a-tooltip>
-    </div>
+    <a-card v-if="attentionItems.length" title="待关注" :bordered="false" class="section-card">
+      <button v-for="item in attentionItems" :key="item.kind" type="button" class="attention" :class="{ 'is-on': focus === item.kind }" @click="toggleFocus(item.kind)">
+        <IconExclamationCircle /><div><strong>{{ item.title }}</strong><p>{{ item.text }}</p></div>
+      </button>
+    </a-card>
 
     <a-card title="租户明细" :bordered="false" class="section-card">
       <div class="toolbar">
         <a-input-search v-model="keyword" class="search-input" placeholder="搜索成员 / 登录名 / 角色" allow-clear />
-        <span class="toolbar-count">{{ filtered.length }} 位成员<template v-if="report.warningCount"> · 警告 {{ report.warningCount }}</template></span>
+        <a-space size="small" class="secondary small"><a-switch v-model="showUnopened" size="small" />显示未开通</a-space>
+        <span class="toolbar-count">{{ filtered.length }} 位成员</span>
       </div>
-      <a-table :data="filtered" :columns="columns" row-key="user" :bordered="false" :pagination="{ pageSize: 20 }" :scroll="{ x: 820 }" size="small">
+      <a-table :data="filtered" :columns="columns" row-key="user" :bordered="false" :pagination="{ pageSize: 20 }" :scroll="{ x: 640 }" size="small">
         <template #member="{ record }"><div class="member-cell"><a-avatar :size="30">{{ record.name.slice(-1) }}</a-avatar><div class="usage-member"><div class="table-name">{{ record.name }} <a-tag size="small">{{ record.role }}</a-tag></div><div class="secondary small mono">{{ record.user }}</div></div></div></template>
-        <template #calls="{ record }">{{ fmt(record.toolCalls) }}<div v-if="record.toolErrors" class="danger-text small">错 {{ record.toolErrors }}</div></template>
-        <template #last="{ record }"><a-badge :status="lastStatus(record.lastActive)" :text="record.hasData ? lastActiveText(record.lastActive, now) : '无数据'" /></template>
-        <template #output="{ record }">{{ record.image2Images }} 图<div class="secondary small">套图 {{ record.productOk }}<span :class="{ 'danger-text': record.productFailed }"> / {{ record.productFailed }}</span></div></template>
+        <template #last="{ record }"><a-badge :status="lastStatus(record)" :text="rangeLastActiveText(record.rangeLastActive, record.hasData, now)" /></template>
         <template #op="{ record }"><a-button type="text" size="small" @click="detailUser = record.user">详情</a-button></template>
       </a-table>
+    </a-card>
+
+    <a-card title="功能排行" :bordered="false" class="section-card usage-card">
+      <template #extra>
+        <a-radio-group v-model="rankTab" type="button" size="small">
+          <a-radio value="biz">业务</a-radio><a-radio value="all">全部</a-radio><a-radio value="tool">工具</a-radio><a-radio value="skill">技能</a-radio>
+        </a-radio-group>
+      </template>
+      <div class="usage-rank head"><span /><span>功能</span><span class="usage-rank-track-head" /><span class="num">次数</span><span class="num">出错率</span><span class="num usage-rank-tenants">租户</span></div>
+      <div v-for="(item, i) in rank" :key="item.id" class="usage-rank">
+        <span class="usage-rank-no">{{ i + 1 }}</span>
+        <a-tooltip :content="item.id"><span class="usage-rank-name">{{ item.label }}</span></a-tooltip>
+        <div class="usage-rank-track"><div :style="{ width: item.pct + '%' }" /></div>
+        <span class="num">{{ fmt(item.count) }}<small class="secondary"> {{ Math.round(item.pct) }}%</small></span>
+        <span class="num" :class="{ 'danger-text': item.rate >= 0.08 }">{{ (item.rate * 100).toFixed(1) }}%</span>
+        <span class="num secondary usage-rank-tenants">{{ item.tenants }} / {{ totals.opened }}</span>
+      </div>
+      <a-button v-if="rankAll.length > 5" type="text" size="small" @click="rankOpen = !rankOpen">{{ rankOpen ? '收起' : `其余 ${rankAll.length - 5} 条` }}</a-button>
+      <a-empty v-if="!rankAll.length" description="无调用记录" />
     </a-card>
   </template>
 
@@ -212,8 +250,9 @@ const columns = computed((): TableColumnData[] => [
     <template v-if="detail">
       <div class="usage-drawer-stats">
         <div><span class="secondary small">消息</span><strong>{{ fmt(detail.userMessages) }}</strong></div>
+        <div><span class="secondary small">调用</span><strong>{{ fmt(detail.toolCalls) }}</strong></div>
         <div><span class="secondary small">活跃天数</span><strong>{{ detail.activeDays }}</strong></div>
-        <div><span class="secondary small">最后活跃</span><strong class="usage-drawer-text">{{ lastActiveText(detail.lastActive, now) }}</strong></div>
+        <div><span class="secondary small">最后活跃</span><strong class="usage-drawer-text">{{ rangeLastActiveText(detail.rangeLastActive, detail.hasData, now) }}</strong></div>
         <div><span class="secondary small">Image2 出图</span><strong>{{ detail.image2Images }}</strong></div>
         <div><span class="secondary small">套图 成功/失败</span><strong>{{ detail.productOk }} / <span :class="{ 'danger-text': detail.productFailed }">{{ detail.productFailed }}</span></strong></div>
         <div><span class="secondary small">剪辑任务</span><strong>{{ detail.scriptCutTasks }}</strong></div>
@@ -248,7 +287,5 @@ const columns = computed((): TableColumnData[] => [
 
 <style scoped>
 .usage-empty { display: block; padding: 60px 0; }
-.attention-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.attention-chips .arco-tag { cursor: help; display: inline-flex; align-items: center; gap: 4px; }
 .toolbar-count { margin-left: auto; }
 </style>

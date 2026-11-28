@@ -1,7 +1,10 @@
 // grsai 消费统计页的纯函数：换算、趋势补零、token 横幅、绑定显示与 CSV。
 // 日期工具复用 usage.ts 的北京时间口径，避免重复实现。
 import type { GrsaiDayRow, GrsaiStats, GrsaiTokenStatus, Member } from './types';
-import { rangeDays } from './usage';
+import { dayOf, rangeDays } from './usage';
+
+/** Same ceiling as console `grsai_routes._MAX_SPAN_DAYS`. A longer query is rejected. */
+export const GRSAI_MAX_SPAN_DAYS = 366;
 
 export const CATEGORY_LABELS: Record<string, string> = { image: '图片', video: '视频', text: '文本', other: '其他' };
 export const categoryLabel = (id: string) => CATEGORY_LABELS[id] ?? CATEGORY_LABELS.other;
@@ -31,7 +34,7 @@ export function tokenBanner(token: GrsaiTokenStatus): TokenBanner {
     case 'expired': return { type: 'error', title: 'token 已过期或登录态失效，请粘贴新 token 恢复采集', showInput: true };
     case 'missing': return { type: 'error', title: '还没有 token，请粘贴 grsai token（浏览器 localStorage 的 Token）', showInput: true };
     case 'unconfigured': return { type: 'info', title: '未配置 grsai.token_file，无法保存 token', showInput: false };
-    default: return { type: 'warning', title: '无法读取 token 有效期，请确认 token 是否正确', showInput: true };
+    default: return { type: 'warning', title: '无法读取 token 有效期，请确认 token 是否正确', showInput: false };
   }
 }
 
@@ -61,6 +64,34 @@ export function statsCsv(stats: GrsaiStats, view: CsvView, members: Member[]) {
     lines = stats.byTenant.map(row => [row.group, row.consumedCredits, formatYuanRef(row.consumedCredits, rate), row.keys.length]);
   }
   return '\uFEFF' + [header, ...lines].map(line => line.map(cell).join(',')).join('\r\n') + '\r\n';
+}
+
+export interface DayTotals { consumedCredits: number; yuan: number; tasks: number }
+
+export function sumDays(byDay: GrsaiDayRow[], days: { date: string }[]): DayTotals {
+  const want = new Set(days.map(day => day.date));
+  const totals: DayTotals = { consumedCredits: 0, yuan: 0, tasks: 0 };
+  for (const row of byDay) {
+    if (!want.has(row.date)) continue;
+    totals.consumedCredits += row.consumedCredits;
+    totals.yuan += row.yuan;
+    totals.tasks += row.tasks;
+  }
+  return totals;
+}
+
+/** True when the stats query window already contains every date in `days`. */
+export function rangeCovered(sinceTs: number, untilTs: number, days: { date: string }[]) {
+  if (!days.length || !Number.isFinite(sinceTs) || !Number.isFinite(untilTs)) return false;
+  const start = Date.parse(days[0].date + 'T00:00:00+08:00') / 1000;
+  const end = Date.parse(days[days.length - 1].date + 'T23:59:59+08:00') / 1000;
+  return sinceTs <= start + 2 && untilTs + 2 >= end;
+}
+
+/** Previous window starts before the oldest stored log, so a comparison would count missing days as zero. */
+export function beforeDataFloor(date: string, oldestCreateTs: number | null | undefined) {
+  if (oldestCreateTs == null || oldestCreateTs <= 0) return false;
+  return date < dayOf(oldestCreateTs * 1000);
 }
 
 export { rangeDays };

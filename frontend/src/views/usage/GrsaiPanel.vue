@@ -1,22 +1,22 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { Message, type TableColumnData, type TableData } from '@arco-design/web-vue';
+import { Message, type TableColumnData } from '@arco-design/web-vue';
 import { IconRefresh, IconDownload, IconLink, IconDelete, IconEdit, IconSettings } from '@arco-design/web-vue/es/icon';
 import { api, send } from '../../api';
 import { useConsole } from '../../store';
 import type { GrsaiBindingsResponse, GrsaiStats, GrsaiStatus } from '../../types';
-import { formatMs, rangeDays } from '../../usage';
-import { bindingLabel, categoryLabel, fillTrend, formatCredits, formatYuanRef, statsCsv, tokenBanner, type CsvView } from '../../grsai-usage';
+import { compareText, formatMs, presetDays, previousDays, rangeDays } from '../../usage';
+import { GRSAI_MAX_SPAN_DAYS, beforeDataFloor, bindingLabel, categoryLabel, fillTrend, formatCredits, rangeCovered, statsCsv, sumDays, tokenBanner, type CsvView, type DayTotals } from '../../grsai-usage';
 
 const store = useConsole();
 const status = ref<GrsaiStatus | null>(null);
 const stats = ref<GrsaiStats | null>(null);
+const prior = ref<DayTotals | null>(null);
 const bindings = ref<GrsaiBindingsResponse | null>(null);
 const loading = ref(false);
 const error = ref('');
 const range = ref(30);
 const customRange = ref<[string, string] | undefined>(undefined);
-const trendMetric = ref<'consumedCredits' | 'yuan'>('consumedCredits');
 const tokenInput = ref('');
 const tokenSaving = ref(false);
 const bindModal = ref(false);
@@ -24,36 +24,69 @@ const bindDrawer = ref(false);
 const bindForm = ref({ apikey: '', tenant: undefined as string | undefined, label: '', note: '' });
 let poll: ReturnType<typeof setTimeout> | undefined;
 let disposed = false;
+let loadTicket = 0;
 
 const members = computed(() => store.roles?.users ?? []);
 const rate = computed(() => stats.value?.creditsPerYuan ?? status.value?.creditsPerYuan ?? 20000);
 const rangeInfo = computed(() => {
-  if (customRange.value) {
-    const [since, until] = customRange.value;
+  const custom = customRange.value;
+  if (custom?.length === 2) {
+    const [since, until] = custom;
     const span = Math.round((Date.parse(until + 'T00:00:00+08:00') - Date.parse(since + 'T00:00:00+08:00')) / 86_400_000) + 1;
     return { since, until, days: rangeDays(Date.parse(until + 'T12:00:00+08:00'), Math.max(1, span)) };
   }
-  const days = rangeDays(Date.now(), range.value);
+  const days = presetDays(Date.now(), range.value);
   return { since: days[0].date, until: days[days.length - 1].date, days };
 });
+const mainSpans = [1, -1, 7, 30];
+const presetValue = computed(() => customRange.value?.length === 2 || !mainSpans.includes(range.value) ? 0 : range.value);
+const moreLabel = computed(() => {
+  if (customRange.value?.length === 2) return `${customRange.value[0]} ~ ${customRange.value[1]}`;
+  return mainSpans.includes(range.value) ? '更多' : `${range.value} 天`;
+});
+function pickSpan(span: number) {
+  customRange.value = undefined;
+  range.value = span;
+}
+function statsUrl(since: string, until: string) {
+  return `/api/grsai/stats?since=${since}&until=${until}`;
+}
 
-async function load() {
-  loading.value = true;
+// Breakdowns follow the queried window, so the visible window is one request.
+// Slice byDay when that payload already includes the previous window; otherwise request that window once.
+async function previousTotals(current: GrsaiStats, currentStatus: GrsaiStatus, prevDays: { date: string }[]): Promise<DayTotals | null> {
+  if (!prevDays.length || prevDays.length > GRSAI_MAX_SPAN_DAYS) return null;
+  if (beforeDataFloor(prevDays[0].date, currentStatus.oldestCreateTs)) return null;
+  if (rangeCovered(current.since, current.until, prevDays)) return sumDays(current.byDay, prevDays);
   try {
-    const { since, until } = rangeInfo.value;
+    const prev = await api<GrsaiStats>(statsUrl(prevDays[0].date, prevDays[prevDays.length - 1].date));
+    return { consumedCredits: prev.totals.consumedCredits, yuan: prev.totals.yuan, tasks: prev.totals.tasks };
+  } catch {
+    return null;
+  }
+}
+async function load() {
+  const ticket = ++loadTicket;
+  loading.value = true;
+  const cur = rangeInfo.value;
+  const prevDays = previousDays(cur.days);
+  try {
     const [s, st, b] = await Promise.all([
       api<GrsaiStatus>('/api/grsai/status'),
-      api<GrsaiStats>(`/api/grsai/stats?since=${since}&until=${until}`),
+      api<GrsaiStats>(statsUrl(cur.since, cur.until)),
       api<GrsaiBindingsResponse>('/api/grsai/bindings'),
     ]);
+    if (ticket !== loadTicket) return;
     status.value = s; stats.value = st; bindings.value = b; error.value = '';
+    prior.value = st ? await previousTotals(st, s, prevDays) : null;
   } catch (cause) {
+    if (ticket !== loadTicket) return;
     error.value = cause instanceof Error ? cause.message : 'grsai 统计读取失败';
   } finally {
-    loading.value = false;
+    if (ticket === loadTicket) loading.value = false;
   }
   clearTimeout(poll);
-  if (!disposed && status.value?.running) poll = setTimeout(load, 2000);
+  if (!disposed && ticket === loadTicket && status.value?.running) poll = setTimeout(load, 2000);
 }
 async function refresh() {
   try {
@@ -110,41 +143,51 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); });
 watch([range, customRange], () => { void load(); });
 
 const banner = computed(() => status.value ? tokenBanner(status.value.token) : null);
-const trendData = computed(() => fillTrend(stats.value?.byDay ?? [], rangeInfo.value.days, trendMetric.value));
+const metrics = computed(() => {
+  const current = stats.value;
+  if (!current) return { consumedCredits: 0, yuan: 0, tasks: 0 };
+  const prevDays = previousDays(rangeInfo.value.days);
+  return rangeCovered(current.since, current.until, prevDays) ? sumDays(current.byDay, rangeInfo.value.days) : {
+    consumedCredits: current.totals.consumedCredits, yuan: current.totals.yuan, tasks: current.totals.tasks,
+  };
+});
+const trendData = computed(() => fillTrend(stats.value?.byDay ?? [], rangeInfo.value.days, 'yuan'));
 const trendMax = computed(() => Math.max(1, ...trendData.value.map(day => day.value)));
 const axisEvery = computed(() => { const n = rangeInfo.value.days.length; return n > 30 ? 15 : n > 14 ? 5 : n > 7 ? 2 : 1; });
 const fmt = (value: number) => formatCredits(value);
 const yuanText = (value: number) => '¥' + value.toFixed(2);
+const hint = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join(' · ');
 const cards = computed(() => {
-  const total = stats.value?.totals;
-  const days = total?.days || rangeInfo.value.days.length;
+  const cur = metrics.value;
+  const prev = prior.value;
   return [
-    { label: '消耗积分', value: fmt(total?.consumedCredits ?? 0), hint: '≈ ' + formatYuanRef(total?.consumedCredits ?? 0, rate.value) },
-    { label: '任务数', value: fmt(total?.tasks ?? 0), hint: '含失败' },
-    { label: '日均积分', value: fmt(Math.round((total?.consumedCredits ?? 0) / Math.max(1, days))), hint: days + ' 天' },
-    { label: 'Key 数', value: String(total?.keys ?? 0), hint: '覆盖 ' + (total?.days ?? 0) + ' 天' },
+    { label: '参考金额', value: yuanText(cur.yuan), hint: hint(stats.value?.source === 'logs' ? '金额为估算' : null, compareText(cur.yuan, prev ? prev.yuan : null), `¥1 = ${fmt(rate.value)} 积分`) },
+    { label: '消耗积分', value: fmt(cur.consumedCredits), hint: compareText(cur.consumedCredits, prev ? prev.consumedCredits : null) ?? '' },
+    { label: '任务数', value: fmt(cur.tasks), hint: hint('日志条数，含失败', compareText(cur.tasks, prev ? prev.tasks : null)) },
   ];
 });
+const refreshTip = computed(() => {
+  const daily = `每日 ${status.value?.dailyRunTime || '00:00'} 采集`;
+  const updated = status.value?.lastSuccessAt ? `更新于 ${formatMs(status.value.lastSuccessAt * 1000)}（北京时间）` : '';
+  return [daily, updated].filter(Boolean).join(' · ');
+});
 const sortable: TableColumnData['sortable'] = { sortDirections: ['descend', 'ascend'] };
-const categoryFilters = ['image', 'video', 'text', 'other'].map(value => ({ text: categoryLabel(value), value }));
-const modelColumns: TableColumnData[] = [
-  { title: '模型', slotName: 'model' },
-  { title: '积分', dataIndex: 'consumedCredits', slotName: 'credits', align: 'right', width: 110, sortable: { ...sortable, defaultSortOrder: 'descend' } },
-  { title: '¥', dataIndex: 'yuan', slotName: 'yuan', align: 'right', width: 90, sortable },
-  { title: '占比', slotName: 'share', width: 120 },
-];
-const keyColumns: TableColumnData[] = [
-  { title: 'API Key', dataIndex: 'apikey', slotName: 'key', width: 200 },
-  { title: '归属', slotName: 'binding', width: 150 },
-  { title: '积分', dataIndex: 'consumedCredits', slotName: 'credits', align: 'right', width: 120, sortable: { ...sortable, defaultSortOrder: 'descend' } },
-  { title: '本地视频', dataIndex: 'videoTasks', slotName: 'video', align: 'right', width: 100, sortable },
-  { title: '¥', dataIndex: 'yuan', slotName: 'yuan', align: 'right', width: 100, sortable },
-  { title: '', slotName: 'op', width: 70, fixed: 'right' },
-];
+const tenantTable = computed(() => (stats.value?.byTenant ?? []).map(row => ({ ...row, keyCount: row.keys.length })));
 const tenantColumns: TableColumnData[] = [
   { title: '归属', dataIndex: 'group' },
-  { title: '积分', dataIndex: 'consumedCredits', slotName: 'credits', align: 'right', width: 110, sortable: { ...sortable, defaultSortOrder: 'descend' } },
-  { title: '¥', dataIndex: 'yuan', slotName: 'yuan', align: 'right', width: 90, sortable },
+  { title: '金额', dataIndex: 'yuan', slotName: 'yuan', align: 'right', width: 120, sortable: { ...sortable, defaultSortOrder: 'descend' } },
+  { title: 'Key 数', dataIndex: 'keyCount', align: 'right', width: 90, sortable },
+];
+const modelColumns: TableColumnData[] = [
+  { title: '模型', slotName: 'model' },
+  { title: '金额', dataIndex: 'yuan', slotName: 'yuan', align: 'right', width: 110, sortable: { ...sortable, defaultSortOrder: 'descend' } },
+  { title: '占比', slotName: 'share', width: 150 },
+];
+const keyColumns: TableColumnData[] = [
+  { title: 'API Key', dataIndex: 'apikey', slotName: 'key', width: 220 },
+  { title: '归属', slotName: 'binding', width: 160 },
+  { title: '积分', dataIndex: 'consumedCredits', slotName: 'credits', align: 'right', width: 120, sortable: { ...sortable, defaultSortOrder: 'descend' } },
+  { title: '绑定', slotName: 'op', width: 70 },
 ];
 const bindingColumns: TableColumnData[] = [
   { title: 'API Key', dataIndex: 'apikey', slotName: 'key', width: 180 },
@@ -161,26 +204,40 @@ const keyLabel = (row: { tenant: string | null; label: string }) => bindingLabel
 
 <template>
   <div class="toolbar">
-    <a-radio-group :model-value="range" type="button" size="small" @change="(value: any) => { range = Number(value); customRange = undefined; }">
-      <a-radio v-for="span in [1, 7, 14, 30, 90]" :key="span" :value="span">{{ span === 1 ? '今日' : span + '天' }}</a-radio>
+    <a-radio-group :model-value="presetValue" type="button" size="small" @change="(value: string | number | boolean) => pickSpan(Number(value))">
+      <a-radio :value="1">今日</a-radio>
+      <a-radio :value="-1">昨天</a-radio>
+      <a-radio :value="7">7天</a-radio>
+      <a-radio :value="30">30天</a-radio>
     </a-radio-group>
-    <a-range-picker v-model="customRange" size="small" style="width: 220px" />
-    <span class="toolbar-count">
-      <a-tooltip content="grsai key 后台共用，无法自动区分租户；手动绑定后按归属汇总，改绑即重映射历史">
-        <span class="secondary small">¥1 = {{ fmt(rate) }} 积分 · 每日 {{ status?.dailyRunTime ?? '00:00' }} 采集</span>
-      </a-tooltip>
-    </span>
-    <a-button size="small" :loading="status?.running" :disabled="!status?.configured" @click="refresh"><template #icon><IconRefresh /></template>{{ status?.running ? '采集中' : '刷新' }}</a-button>
-    <a-dropdown trigger="click" @select="(value: any) => exportCsv(value as CsvView)">
-      <a-button size="small" :disabled="!stats"><template #icon><IconDownload /></template>导出</a-button>
+    <a-popover trigger="click" position="bl">
+      <a-button size="small" :type="moreLabel === '更多' ? 'secondary' : 'outline'">{{ moreLabel }}</a-button>
       <template #content>
-        <a-doption value="day">按日</a-doption><a-doption value="model">按模型</a-doption>
-        <a-doption value="key">按 Key</a-doption><a-doption value="tenant">按租户</a-doption>
+        <div class="usage-more">
+          <a-space>
+            <a-button v-for="span in [14, 90]" :key="span" size="small" :type="!customRange?.length && range === span ? 'primary' : 'outline'" @click="pickSpan(span)">{{ span }}天</a-button>
+          </a-space>
+          <a-range-picker v-model="customRange" size="small" />
+        </div>
       </template>
-    </a-dropdown>
-    <a-badge :count="unboundKeys.length" :offset="[-2, 2]">
-      <a-button size="small" @click="bindDrawer = true"><template #icon><IconSettings /></template>绑定</a-button>
-    </a-badge>
+    </a-popover>
+    <span class="toolbar-count">
+      <a-space>
+        <a-tooltip :content="refreshTip">
+          <a-button size="small" :loading="status?.running" :disabled="!status?.configured" @click="refresh"><template #icon><IconRefresh /></template>{{ status?.running ? '采集中' : '刷新' }}</a-button>
+        </a-tooltip>
+        <a-dropdown trigger="click" @select="(value: string | number | Record<string, unknown> | undefined) => exportCsv(String(value) as CsvView)">
+          <a-button size="small" :disabled="!stats"><template #icon><IconDownload /></template>导出</a-button>
+          <template #content>
+            <a-doption value="day">按日</a-doption><a-doption value="model">按模型</a-doption>
+            <a-doption value="key">按 Key</a-doption><a-doption value="tenant">按租户</a-doption>
+          </template>
+        </a-dropdown>
+        <a-badge :count="unboundKeys.length" :offset="[-2, 2]">
+          <a-button type="text" size="small" @click="bindDrawer = true"><template #icon><IconSettings /></template>绑定</a-button>
+        </a-badge>
+      </a-space>
+    </span>
   </div>
 
   <a-alert v-if="error" type="error" class="section-alert" :title="error" />
@@ -198,64 +255,56 @@ const keyLabel = (row: { tenant: string | null; label: string }) => bindingLabel
   </a-spin>
 
   <template v-if="stats">
-    <div class="stats-grid">
+    <div class="stats-grid cols-3">
       <a-card v-for="card in cards" :key="card.label" :bordered="false">
         <div class="stat-top"><span>{{ card.label }}</span></div>
         <div class="stat-value">{{ card.value }}</div><div class="stat-hint">{{ card.hint }}</div>
       </a-card>
     </div>
 
-    <a-card title="每日消费" :bordered="false" class="usage-card">
-      <template #extra>
-        <a-radio-group v-model="trendMetric" type="button" size="small">
-          <a-radio value="consumedCredits">积分</a-radio><a-radio value="yuan">¥</a-radio>
-        </a-radio-group>
-      </template>
+    <a-card title="每日金额" :bordered="false" class="usage-card">
       <div class="usage-trend">
-        <div v-for="day in trendData" :key="day.date" class="usage-trend-col" :class="{ weekend: day.weekend }" :data-tip="day.label + '：' + (trendMetric === 'yuan' ? yuanText(day.value) : fmt(day.value) + ' 积分')">
+        <div v-for="day in trendData" :key="day.date" class="usage-trend-col" :class="{ weekend: day.weekend }" :data-tip="day.label + '：' + yuanText(day.value)">
           <div class="usage-trend-bar" :style="{ height: day.value / trendMax * 100 + '%' }" />
         </div>
       </div>
       <div class="usage-trend-axis"><span v-for="(day, i) in trendData" :key="day.date">{{ (trendData.length - 1 - i) % axisEvery === 0 ? day.label : '' }}</span></div>
-      <div v-if="stats.source === 'logs'" class="secondary small usage-note">仅有明细日志，消费额为估算。</div>
     </a-card>
 
-    <div class="overview-grid section-card">
-      <a-card title="模型消耗" :bordered="false" class="usage-card">
-        <a-table :data="stats.byModel" :columns="modelColumns" row-key="model" :bordered="false" :pagination="{ pageSize: 10 }" size="small">
+    <a-card title="租户 / 标签" :bordered="false" class="section-card usage-card">
+      <a-table :data="tenantTable" :columns="tenantColumns" row-key="group" :bordered="false" :pagination="false" size="small">
+        <template #yuan="{ record }">{{ yuanText(record.yuan) }}</template>
+      </a-table>
+      <a-empty v-if="!tenantTable.length" description="无消费记录" />
+    </a-card>
+
+    <details class="usage-fold section-card">
+      <summary>按模型查看</summary>
+      <div class="usage-fold-body">
+        <a-table v-if="stats.byModel.length" :data="stats.byModel" :columns="modelColumns" row-key="model" :bordered="false" :pagination="{ pageSize: 10 }" size="small">
           <template #model="{ record }">
             <div class="table-name">{{ record.name }} <a-tag size="small">{{ categoryLabel(record.category) }}</a-tag></div>
             <div class="secondary small mono">{{ record.model }} · {{ record.tasks }} 任务</div>
           </template>
-          <template #credits="{ record }">{{ fmt(record.consumedCredits) }}</template>
           <template #yuan="{ record }">{{ yuanText(record.yuan) }}</template>
-          <template #share="{ record }"><div class="usage-rank-track"><div :style="{ width: record.sharePct + '%' }" /></div></template>
+          <template #share="{ record }"><span class="secondary small">{{ Math.round(record.sharePct) }}%</span><div class="usage-rank-track"><div :style="{ width: record.sharePct + '%' }" /></div></template>
         </a-table>
-        <a-empty v-if="!stats.byModel.length" description="无消费记录" />
-      </a-card>
-      <a-card title="租户 / 标签" :bordered="false" class="usage-card">
-        <a-table :data="stats.byTenant" :columns="tenantColumns" row-key="group" :bordered="false" :pagination="false" size="small">
+        <a-empty v-else description="无消费记录" />
+      </div>
+    </details>
+
+    <details class="usage-fold section-card">
+      <summary>按 Key 查看 · {{ stats.byKey.length }} 把 Key，{{ unboundKeys.length }} 把未绑定</summary>
+      <div class="usage-fold-body">
+        <a-table v-if="stats.byKey.length" :data="stats.byKey" :columns="keyColumns" row-key="apikey" :bordered="false" :pagination="false" size="small">
+          <template #key="{ record }"><span class="mono">{{ record.apikey }}</span><div v-if="bindings?.providerHints[record.apikey]" class="secondary small">{{ bindings.providerHints[record.apikey] }}</div></template>
+          <template #binding="{ record }"><a-tag v-if="record.tenant || record.label" size="small" :color="record.tenant ? 'arcoblue' : 'gray'">{{ keyLabel(record) }}</a-tag><span v-else class="secondary">未绑定</span></template>
           <template #credits="{ record }">{{ fmt(record.consumedCredits) }}</template>
-          <template #yuan="{ record }">{{ yuanText(record.yuan) }}</template>
+          <template #op="{ record }"><a-button type="text" size="small" @click="openBind(record.apikey)"><template #icon><IconLink /></template></a-button></template>
         </a-table>
-        <a-empty v-if="!stats.byTenant.length" description="无消费记录" />
-      </a-card>
-    </div>
-
-    <a-card title="Key 明细" :bordered="false" class="section-card usage-card">
-      <a-table :data="stats.byKey" :columns="keyColumns" row-key="apikey" :bordered="false" :pagination="false" size="small">
-        <template #key="{ record }"><span class="mono">{{ record.apikey }}</span><div v-if="bindings?.providerHints[record.apikey]" class="secondary small">{{ bindings.providerHints[record.apikey] }}</div></template>
-        <template #binding="{ record }"><a-tag v-if="record.tenant || record.label" size="small" :color="record.tenant ? 'arcoblue' : 'gray'">{{ keyLabel(record) }}</a-tag><span v-else class="secondary">未绑定</span></template>
-        <template #credits="{ record }">{{ fmt(record.consumedCredits) }}</template>
-        <template #video="{ record }">{{ fmt(record.videoTasks ?? 0) }}</template>
-        <template #yuan="{ record }">{{ yuanText(record.yuan) }}</template>
-        <template #op="{ record }"><a-button type="text" size="small" @click="openBind(record.apikey)"><template #icon><IconLink /></template></a-button></template>
-      </a-table>
-      <a-empty v-if="!stats.byKey.length" description="无 Key 消费记录" />
-      <div class="secondary small usage-note">本地视频是该租户的 generate_video 调用次数，记在绑定的 key 上，不是 grsai 扣的积分。同一人绑了多把 key 时不要把次数相加。</div>
-    </a-card>
-
-    <div class="secondary small usage-note">更新于 {{ status?.lastSuccessAt ? formatMs(status.lastSuccessAt * 1000) : '—' }} · 下次 {{ status ? formatMs(status.nextRunAt * 1000) : '—' }}（北京时间）</div>
+        <a-empty v-else description="无 Key 消费记录" />
+      </div>
+    </details>
   </template>
 
   <a-drawer v-model:visible="bindDrawer" title="绑定管理" :width="680" :footer="false" unmount-on-close>

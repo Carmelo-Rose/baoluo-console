@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import ArcoVue from '@arco-design/web-vue';
 import GrsaiPanel from '../src/views/usage/GrsaiPanel.vue';
 import { useConsole } from '../src/store';
-import { bindingLabel, categoryLabel, fillTrend, formatCredits, formatYuanRef, statsCsv, tokenBanner } from '../src/grsai-usage';
+import { GRSAI_MAX_SPAN_DAYS, beforeDataFloor, bindingLabel, categoryLabel, fillTrend, formatCredits, formatYuanRef, rangeCovered, statsCsv, sumDays, tokenBanner } from '../src/grsai-usage';
 import type { GrsaiBindingsResponse, GrsaiStats, GrsaiStatus, GrsaiTokenStatus } from '../src/types';
 import { clearRevision, onUnauthorized } from '../src/api';
 
@@ -32,6 +32,21 @@ it('shows the paste input only when the token is unusable', () => {
   expect(tokenBanner(token('expired')).showInput).toBe(true);
   expect(tokenBanner(token('missing')).showInput).toBe(true);
   expect(tokenBanner(token('unconfigured')).showInput).toBe(false);
+  expect(tokenBanner(token('unknown')).showInput).toBe(false);
+});
+
+it('sums a day slice and refuses a window that starts before the oldest log', () => {
+  const covered = sumDays(stats.byDay, [{ date: '2026-11-11' }]);
+  expect(covered).toEqual({ consumedCredits: 20000, yuan: 1, tasks: 5 });
+  expect(sumDays(stats.byDay, [{ date: '2026-11-10' }])).toEqual({ consumedCredits: 0, yuan: 0, tasks: 0 });
+  const start = Date.parse('2026-11-11T00:00:00+08:00') / 1000;
+  const end = Date.parse('2026-11-11T23:59:59+08:00') / 1000;
+  expect(rangeCovered(start, end, [{ date: '2026-11-11' }])).toBe(true);
+  expect(rangeCovered(start, end - 10, [{ date: '2026-11-11' }])).toBe(false);
+  expect(beforeDataFloor('2026-11-01', start)).toBe(true);
+  expect(beforeDataFloor('2026-11-11', start)).toBe(false);
+  expect(beforeDataFloor('2026-11-01', null)).toBe(false);
+  expect(GRSAI_MAX_SPAN_DAYS).toBe(366);
 });
 
 it('prefers tenant displayName over label over unbound', () => {
@@ -93,7 +108,10 @@ async function render(opts: { status?: GrsaiStatus; stats?: GrsaiStats | null; b
 
 it('renders credits and reference yuan, model category and the unbound bucket', async () => {
   const { wrapper } = await render();
-  expect(wrapper.text()).toContain('模型消耗');
+  expect(wrapper.text()).toContain('按模型查看');
+  expect(wrapper.text()).toContain('参考金额');
+  expect(wrapper.text()).toContain('日志条数，含失败');
+  expect(wrapper.text()).not.toContain('日均积分');
   expect(wrapper.text()).toContain('40,000');
   expect(wrapper.text()).toContain('¥2.00');
   expect(wrapper.text()).toContain('图片');
@@ -110,7 +128,24 @@ it('shows the paste-token input when the token is expired', async () => {
 it('explains an unconfigured collector instead of showing tables', async () => {
   const { wrapper } = await render({ status: status({ configured: false, enabled: false, token: token('unconfigured') }), stats: null });
   expect(wrapper.text()).toContain('grsai 采集未启用');
-  expect(wrapper.text()).not.toContain('模型消耗');
+  expect(wrapper.text()).not.toContain('按模型查看');
+});
+
+it('requests the previous window once when the current stats do not cover it', async () => {
+  const { calls } = await render();
+  expect(calls.filter(call => call.url.includes('/api/grsai/stats'))).toHaveLength(2);
+});
+
+it('slices byDay instead of requesting again when the payload already covers both windows', async () => {
+  const { calls } = await render({ stats: { ...stats, since: 0, until: 4_000_000_000 } });
+  expect(calls.filter(call => call.url.includes('/api/grsai/stats'))).toHaveLength(1);
+});
+
+it('skips the comparison when the previous window starts before the oldest log', async () => {
+  const { wrapper, calls } = await render({ status: status({ oldestCreateTs: Math.floor(Date.now() / 1000) }) });
+  expect(calls.filter(call => call.url.includes('/api/grsai/stats'))).toHaveLength(1);
+  expect(wrapper.text()).not.toContain('较前一段');
+  expect(wrapper.text()).not.toContain('前一段为 0');
 });
 
 it('saves a binding via POST and reloads', async () => {

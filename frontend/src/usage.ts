@@ -49,13 +49,72 @@ export function rangeDays(generatedAt: number, span: number) {
   });
 }
 
+/** `1` is today, `-1` is yesterday only. Other values are the last N days ending today. */
+export function presetDays(generatedAt: number, span: number) {
+  if (span === -1) return rangeDays(generatedAt - DAY_MS, 1);
+  return rangeDays(generatedAt, Math.max(1, span));
+}
+
+export function presetLabel(span: number) {
+  if (span === 1) return '今日';
+  if (span === -1) return '昨天';
+  return span + '天';
+}
+
+/** Equal-length Shanghai window immediately before `days`. Today's previous window is yesterday. */
+export function previousDays<D extends { date: string }>(days: D[]) {
+  if (!days.length) return [];
+  return rangeDays(Date.parse(days[0].date + 'T12:00:00+08:00') - DAY_MS, days.length);
+}
+
+/** Previous window fits in a scan of `windowDays` that ends on the same day. */
+export function previousAvailable(span: number, windowDays: number) {
+  return span >= 1 && windowDays >= span * 2;
+}
+
+/**
+ * Card hint for the previous window.
+ * Absolute change under 0.5% is flat. A zero previous window never becomes infinity.
+ * `previous === null` means that window is outside the data we have.
+ */
+export function compareText(current: number, previous: number | null) {
+  if (previous === null || !Number.isFinite(previous) || !Number.isFinite(current)) return null;
+  if (previous === 0) return current === 0 ? '较前一段持平' : '前一段为 0';
+  const pct = (current - previous) / Math.abs(previous) * 100;
+  if (Math.abs(pct) < 0.5) return '较前一段持平';
+  const rounded = pct < 0 ? -Math.round(-pct) : Math.round(pct);
+  return `较前一段 ${rounded > 0 ? '+' : ''}${rounded}%`;
+}
+
 export interface FeatureTotal { count: number; errors: number }
 export interface TenantRow extends UsageCounters {
   user: string; name: string; role: string; hasData: boolean;
   activeDays: number; lastActive: number | null;
+  /** Last activity inside the selected dates; null when that window has none. */
+  rangeLastActive: number | null;
   /** `category\u0000feature` → totals in range. */
   features: Map<string, FeatureTotal>;
   top: string[];
+}
+
+/** Latest active day inside `dates`. Uses the scan-wide timestamp when it falls on that day. */
+export function rangeLastActive(tenant: { totals: { lastActive: number | null }; days: { date: string; active: boolean }[] } | undefined, dates: Set<string>) {
+  if (!tenant) return null;
+  let latest: string | null = null;
+  for (const day of tenant.days) {
+    if (!dates.has(day.date) || !day.active) continue;
+    if (latest === null || day.date > latest) latest = day.date;
+  }
+  if (!latest) return null;
+  const exact = tenant.totals.lastActive;
+  if (exact !== null && dayOf(exact) === latest) return exact;
+  return Date.parse(latest + 'T12:00:00+08:00');
+}
+
+export function rangeLastActiveText(active: number | null, hasData: boolean, now: number) {
+  if (!hasData) return '无数据';
+  if (active === null) return '所选时间内无';
+  return lastActiveText(active, now);
 }
 
 function emptyCounters(): UsageCounters {
@@ -70,7 +129,8 @@ export function tenantRows(report: UsageReportData, dates: Set<string>, members:
   return [...tenants].map(([user, tenant]) => {
     const row: TenantRow = {
       ...emptyCounters(), user, name: people.get(user)?.displayName || user, role: people.get(user)?.role || '—',
-      hasData: tenant !== undefined, activeDays: 0, lastActive: tenant?.totals.lastActive ?? null, features: new Map(), top: [],
+      hasData: tenant !== undefined, activeDays: 0, lastActive: tenant?.totals.lastActive ?? null,
+      rangeLastActive: rangeLastActive(tenant, dates), features: new Map(), top: [],
     };
     for (const day of tenant?.days ?? []) {
       if (!dates.has(day.date)) continue;
@@ -113,9 +173,20 @@ export function rankFeatures(rows: TenantRow[], tab: RankTab, limit = 10): RankI
       items.set(id, item);
     }
   }
-  const list = [...items.values()].filter(item => item.count > 0).sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)).slice(0, limit);
-  const max = Math.max(1, ...list.map(item => item.count));
-  return list.map(item => ({ ...item, rate: item.errors / item.count, pct: item.count / max * 100 }));
+  const list = [...items.values()].filter(item => item.count > 0).sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
+  const sum = list.reduce((total, item) => total + item.count, 0) || 1;
+  return list.slice(0, limit).map(item => ({ ...item, rate: item.errors / item.count, pct: item.count / sum * 100 }));
+}
+
+export interface PeriodTotals { active: number; opened: number; messages: number; images: number; productOk: number; productFailed: number }
+/** Active and opened counts ignore members with no data directory. Images are Image2 output only. */
+export function periodTotals(rows: TenantRow[]): PeriodTotals {
+  const opened = rows.filter(row => row.hasData);
+  const add = (key: 'userMessages' | 'image2Images' | 'productOk' | 'productFailed') => rows.reduce((total, row) => total + row[key], 0);
+  return {
+    active: opened.filter(row => row.activeDays > 0).length, opened: opened.length,
+    messages: add('userMessages'), images: add('image2Images'), productOk: add('productOk'), productFailed: add('productFailed'),
+  };
 }
 
 export interface ShareItem { id: string; count: number; pct: number }
@@ -193,27 +264,33 @@ export function trend<D extends { date: string }>(report: UsageReportData, days:
   return days.map(day => ({ ...day, value: byDate.get(day.date) ?? 0 }));
 }
 
-export interface AttentionItem { title: string; text: string }
+export type AttentionKind = 'errors' | 'productFailed' | 'idle';
+export interface AttentionItem { kind: AttentionKind; title: string; text: string; users: string[] }
+
+function nameLine(rows: TenantRow[], label: (row: TenantRow) => string) {
+  const shown = rows.slice(0, 6).map(label);
+  return shown.join('、') + (rows.length > shown.length ? ` 等 ${rows.length} 个` : '');
+}
+
+/** Idle uses the scan-wide lastActive, not the selected preset, so "today" does not mark everyone idle. */
 export function attention(rows: TenantRow[], generatedAt: number): AttentionItem[] {
   const items: AttentionItem[] = [];
-  const risky = rankFeatures(rows, 'all', 1000).filter(item => item.category !== 'skill' && item.count >= 20 && item.rate >= 0.08).sort((a, b) => b.rate - a.rate);
-  for (const item of risky.slice(0, 3)) {
-    items.push({ title: `${item.label} 出错率 ${(item.rate * 100).toFixed(0)}%`, text: `${item.count} 次调用里有 ${item.errors} 次返回错误，涉及 ${item.tenants} 个租户。` });
-  }
-  // Members without a data directory never used the product; listing them as idle tenants floods the card.
+  const erred = rows.filter(row => row.hasData && row.toolErrors > 0)
+    .sort((a, b) => b.toolErrors - a.toolErrors || a.user.localeCompare(b.user));
+  if (erred.length) items.push({ kind: 'errors', title: `${erred.length} 人出错`, text: nameLine(erred, row => row.name), users: erred.map(row => row.user) });
+  const failedRows = rows.filter(row => row.productFailed > 0).sort((a, b) => b.productFailed - a.productFailed || a.user.localeCompare(b.user));
+  const failed = failedRows.reduce((sum, row) => sum + row.productFailed, 0);
+  if (failed) items.push({
+    kind: 'productFailed', title: `商品套图失败 ${failed} 次`,
+    text: nameLine(failedRows, row => `${row.name} ${row.productFailed} 次`), users: failedRows.map(row => row.user),
+  });
   const idle = rows
     .filter(row => row.hasData && (row.lastActive === null || generatedAt - row.lastActive >= 7 * DAY_MS))
     .sort((a, b) => (a.lastActive ?? 0) - (b.lastActive ?? 0));
-  if (idle.length) {
-    const names = idle.slice(0, 6).map(row => `${row.name}（${lastActiveText(row.lastActive, generatedAt)}）`);
-    const rest = idle.length > names.length ? ` 等 ${idle.length} 个` : '';
-    items.push({ title: `${idle.length} 个租户 7 天以上未使用`, text: names.join('、') + rest });
-  }
-  const failed = rows.reduce((sum, row) => sum + row.productFailed, 0);
-  if (failed) {
-    const who = rows.filter(row => row.productFailed).sort((a, b) => b.productFailed - a.productFailed).slice(0, 3).map(row => `${row.name} ${row.productFailed} 次`);
-    items.push({ title: `商品套图失败 ${failed} 次`, text: `${who.join('、')}。原因在各租户的 product_jobs 记录里。` });
-  }
+  if (idle.length) items.push({
+    kind: 'idle', title: `${idle.length} 个租户 7 天以上未使用`,
+    text: nameLine(idle, row => `${row.name}（${lastActiveText(row.lastActive, generatedAt)}）`), users: idle.map(row => row.user),
+  });
   return items;
 }
 

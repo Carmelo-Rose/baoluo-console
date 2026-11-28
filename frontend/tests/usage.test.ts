@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import ArcoVue from '@arco-design/web-vue';
 import TenantPanel from '../src/views/usage/TenantPanel.vue';
 import { useConsole } from '../src/store';
-import { attention, formatYuan, imageModelUsage, lastActiveText, rangeDays, rankFeatures, tenantRows } from '../src/usage';
+import { attention, compareText, formatYuan, imageModelUsage, lastActiveText, periodTotals, presetDays, previousAvailable, previousDays, rangeDays, rangeLastActive, rangeLastActiveText, rankFeatures, tenantRows } from '../src/usage';
 import type { UsageDay, UsageReportData, UsageResponse } from '../src/types';
 import { clearRevision, onUnauthorized } from '../src/api';
 
@@ -42,18 +42,21 @@ it('aggregates only the selected Shanghai days and adds configured members with 
   expect(rows.find(row => row.user === 'carol')).toMatchObject({ name: '小李', hasData: false, lastActive: null });
   expect(tenantRows(report, dates(30), members).find(row => row.user === 'alice')!.userMessages).toBe(45);
   expect(rangeDays(NOW, 7).at(-1)!.date).toBe('2026-10-21');
+  expect(presetDays(NOW, -1).map(item => item.date)).toEqual(['2026-10-20']);
 });
 
 it('ranks business features, folds Image2 jobs in, and flags error rates and idle tenants', () => {
   const rows = tenantRows(report, dates(30), members);
   const biz = rankFeatures(rows, 'biz');
   expect(biz.map(item => item.id)).toEqual(['product_set', 'image2']);
+  expect(biz[0].pct).toBeCloseTo(25 / 27 * 100);
+  expect(biz[1].pct).toBeCloseTo(2 / 27 * 100);
   expect(biz[1]).toMatchObject({ label: 'Image2 生图', count: 2, errors: 1, tenants: 1 });
   expect(rankFeatures(rows, 'tool').map(item => item.id)).toEqual(['read', 'pwsh']);
-  const notes = attention(rows, NOW).map(item => item.title);
-  expect(notes).toContain('商品套图 出错率 12%');
-  expect(notes).toContain('1 个租户 7 天以上未使用');
-  expect(notes).toContain('商品套图失败 1 次');
+  const notes = attention(rows, NOW);
+  expect(notes.map(item => item.title)).toEqual(['1 人出错', '商品套图失败 1 次', '1 个租户 7 天以上未使用']);
+  expect(notes[0]).toMatchObject({ kind: 'errors', text: '小张', users: ['alice'] });
+  expect(notes[1].users).toEqual(['alice']);
   expect(lastActiveText(NOW - 3_600_000, NOW)).toBe('今天 09:00');
   expect(lastActiveText(NOW - 86_400_000 * 9, NOW)).toBe('9 天前');
 });
@@ -116,6 +119,34 @@ it('caps the idle list and ignores members without a data directory', () => {
   expect(item.text).not.toContain('小李');
 });
 
+it('compares the previous window, keeps images separate from product jobs, and recomputes last active', () => {
+  const days = rangeDays(NOW, 7);
+  expect(days[0].date).toBe('2026-10-15');
+  expect(previousDays(days).map(day => day.date)).toEqual(['2026-10-08', '2026-10-09', '2026-10-10', '2026-10-11', '2026-10-12', '2026-10-13', '2026-10-14']);
+  expect(previousAvailable(30, 90)).toBe(true);
+  expect(previousAvailable(45, 90)).toBe(true);
+  expect(previousAvailable(46, 90)).toBe(false);
+  expect(previousAvailable(90, 90)).toBe(false);
+  expect(compareText(112, 100)).toBe('较前一段 +12%');
+  expect(compareText(92, 100)).toBe('较前一段 -8%');
+  expect(compareText(100.4, 100)).toBe('较前一段持平');
+  expect(compareText(100.5, 100)).toBe('较前一段 +1%');
+  expect(compareText(0, 0)).toBe('较前一段持平');
+  expect(compareText(5, 0)).toBe('前一段为 0');
+  expect(compareText(1, null)).toBeNull();
+  const month = tenantRows(report, dates(30), members);
+  expect(periodTotals(month)).toMatchObject({ active: 2, opened: 2, messages: 45, images: 3, productOk: 2, productFailed: 1 });
+  const week = tenantRows(report, dates(7), members);
+  expect(week.find(row => row.user === 'alice')!.rangeLastActive).toBe(NOW - 3_600_000);
+  expect(week.find(row => row.user === 'bob')!.rangeLastActive).toBeNull();
+  expect(week.find(row => row.user === 'bob')!.lastActive).toBe(NOW - 86_400_000 * 9);
+  expect(rangeLastActiveText(null, true, NOW)).toBe('所选时间内无');
+  expect(rangeLastActive({
+    totals: { lastActive: Date.parse('2026-10-01T08:00:00+08:00') },
+    days: [{ date: '2026-10-20', active: true }, { date: '2026-10-18', active: false }],
+  }, new Set(['2026-10-18', '2026-10-20']))).toBe(Date.parse('2026-10-20T12:00:00+08:00'));
+});
+
 const wrappers: ReturnType<typeof mount>[] = [];
 afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); vi.restoreAllMocks(); clearRevision(); });
 async function render(body: UsageResponse) {
@@ -131,9 +162,15 @@ const status = { configured: true, running: false, generatedAt: NOW, lastAttempt
 it('renders counters, the ranking and member names, and opens the tenant drawer', async () => {
   const wrapper = await render({ status, report });
   expect(wrapper.text()).toContain('租户明细');
-  expect(wrapper.text()).toContain('2 / 3');
+  expect(wrapper.text()).toContain('活跃成员');
+  expect(wrapper.text()).toContain('已开通 2 人');
+  expect(wrapper.text()).toContain('出图张数');
+  expect(wrapper.text()).not.toContain('功能调用');
+  expect(wrapper.text()).not.toContain('日均');
+  expect(wrapper.text()).not.toContain('模型占比');
   expect(wrapper.text()).toContain('商品套图');
   expect(wrapper.text()).toContain('小张');
+  expect(wrapper.text()).not.toContain('小李');
   await wrapper.findAll('button').find(button => button.text() === '详情')!.trigger('click');
   await flushPromises();
   expect(document.body.textContent).toContain('功能使用');
@@ -173,11 +210,38 @@ it('shows a zero output count after a fresh scan', async () => {
 
 it('offers compact range presets including today', async () => {
   const wrapper = await render({ status, report });
-  const ranges = wrapper.findAll('.arco-radio-button').slice(0, 5);
-  expect(ranges.map(node => node.text())).toEqual(['今日', '7天', '14天', '30天', '90天']);
+  const ranges = wrapper.find('.toolbar').findAll('.arco-radio-button');
+  expect(ranges.map(node => node.text())).toEqual(['今日', '昨天', '7天', '30天']);
+  expect(wrapper.text()).toContain('更多');
   await ranges[0].find('input').setValue(true);
   await flushPromises();
-  expect(wrapper.text()).toContain('活跃租户');
+  expect(wrapper.text()).toContain('活跃成员');
+});
+
+it('filters the member table from an attention row and clears it on the second click', async () => {
+  const wrapper = await render({ status, report });
+  const button = wrapper.findAll('button.attention').find(node => node.text().includes('套图失败'))!;
+  await button.trigger('click');
+  const names = () => wrapper.findAll('tr').map(row => row.text());
+  expect(names().some(text => text.includes('小张'))).toBe(true);
+  expect(names().some(text => text.includes('bob'))).toBe(false);
+  await button.trigger('click');
+  expect(names().some(text => text.includes('bob'))).toBe(true);
+});
+
+it('opens the full scan window when idle tenants are selected', async () => {
+  const wrapper = await render({ status, report });
+  const button = wrapper.findAll('button.attention').find(node => node.text().includes('未使用'))!;
+  await button.trigger('click');
+  expect(wrapper.find('.toolbar').text()).toContain('90 天');
+  const rows = wrapper.findAll('tr').map(row => row.text());
+  expect(rows.some(text => text.includes('bob'))).toBe(true);
+  expect(rows.some(text => text.includes('小张'))).toBe(false);
+});
+
+it('shows warning text from the report', async () => {
+  const wrapper = await render({ status, report: { ...report, warningCount: 1, warnings: ['alice/session: torn final frame skipped'] } });
+  expect(wrapper.text()).toContain('torn final frame skipped');
 });
 
 it('explains a missing tenant root instead of showing empty statistics', async () => {

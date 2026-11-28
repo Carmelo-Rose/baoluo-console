@@ -16,10 +16,10 @@ function switchTab(value: string | number | boolean) {
 </script>
 
 <template>
-  <PageHead title="使用统计">
+  <PageHead title="使用统计" :description="tab === 'tenant' ? '这段时间谁在用、发了多少消息、出了多少图。' : '这段时间 grsai 花了多少钱，以及归到谁。'">
     <a-radio-group :model-value="tab" type="button" @change="switchTab">
-      <a-radio value="grsai">平台消费</a-radio>
       <a-radio value="tenant">租户用量</a-radio>
+      <a-radio value="grsai">平台消费</a-radio>
     </a-radio-group>
   </PageHead>
   <GrsaiPanel v-if="tab === 'grsai'" />
