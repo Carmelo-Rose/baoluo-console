@@ -28,6 +28,7 @@ async function render() {
   onUnauthorized(() => {});
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: ProductTemplates }, { path: '/projects', component: { template: '<div />' } },
+    { path: '/content/template-names', component: { template: '<div />' } },
   ] });
   await router.push('/'); await router.isReady();
   const wrapper = mount(ProductTemplates, { global: { plugins: [router, ArcoVue] } });
@@ -53,16 +54,43 @@ it('renders ranked counters, zero-use templates, collection status and tenant de
   expect(document.body.textContent).toContain('小李');
 });
 
-it('changes counters and the zero-use list when filtering to a tenant with no collection data', async () => {
+it('defaults a selected tenant to templates they used, and keeps catalog comparison on the other tab', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(data)));
   const wrapper = await render();
+  expect(wrapper.findComponent({ name: 'Tabs' }).exists()).toBe(false);
+  const values = () => wrapper.findAllComponents({ name: 'Statistic' }).map(item => item.props('value'));
+  expect(values()).toEqual([9, 1, 1, 2]);
   const selects = wrapper.findAllComponents({ name: 'Select' });
+  await selects[0]!.vm.$emit('update:modelValue', 'alice');
+  await flushPromises();
+  expect(wrapper.text()).toContain('该租户用过');
+  expect(wrapper.text()).toContain('棒球帽模板');
+  expect(wrapper.text()).not.toContain('未来模板');
+  expect(values()).toEqual([5, 1, 0, 1]);
+  await selects[1]!.vm.$emit('update:modelValue', 'unused');
+  await flushPromises();
+  expect(wrapper.text()).toContain('棒球帽模板');
+  expect(values()).toEqual([5, 1, 0, 1]);
+  await wrapper.findComponent({ name: 'Tabs' }).vm.$emit('update:activeKey', 'all');
+  await flushPromises();
+  expect(wrapper.text()).toContain('未来模板');
+  expect(values()).toEqual([5, 1, 1, 1]);
+  await selects[1]!.vm.$emit('update:modelValue', 'unused');
+  await flushPromises();
+  expect(wrapper.text()).toContain('未来模板');
+  expect(wrapper.text()).not.toContain('棒球帽模板');
+  expect(values()).toEqual([5, 1, 1, 1]);
   await selects[0]!.vm.$emit('update:modelValue', 'carol');
+  await flushPromises();
+  expect(wrapper.text()).toContain('没有符合条件的模板');
+  expect(wrapper.text()).toContain('1 个租户暂无采集记录');
+  expect(values()).toEqual([0, 0, 0, 0]);
+  await wrapper.findComponent({ name: 'Tabs' }).vm.$emit('update:activeKey', 'all');
   await selects[1]!.vm.$emit('update:modelValue', 'unused');
   await flushPromises();
   expect(wrapper.text()).toContain('棒球帽模板');
   expect(wrapper.text()).toContain('未来模板');
-  expect(wrapper.text()).toContain('1 个租户暂无采集记录');
+  expect(values()).toEqual([0, 0, 2, 0]);
 });
 
 it('shows incomplete data and permits retry after a gateway failure', async () => {
@@ -79,8 +107,8 @@ it('shows incomplete data and permits retry after a gateway failure', async () =
   expect(wrapper.text()).toContain('当前合计未包含这些租户');
 });
 
-it('filters by template release and saves a trimmed creator with the current revision', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(data), { headers: { etag: '"r1"' } }));
+it('filters by template release and links creator edits to the template name page', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(data), { headers: { etag: '"r1"' } }));
   const wrapper = await render();
   expect(wrapper.text()).toContain('小王');
   expect(wrapper.text()).toContain('Beta 实验');
@@ -89,18 +117,30 @@ it('filters by template release and saves a trimmed creator with the current rev
   await flushPromises();
   expect(wrapper.text()).toContain('棒球帽模板');
   expect(wrapper.text()).not.toContain('未来模板');
-  await wrapper.findAll('button').find(button => button.text() === '修改创建者')!.trigger('click');
-  await flushPromises();
-  const input = document.querySelector<HTMLInputElement>('input[aria-label="模板创建者姓名"]')!;
-  input.value = '  小李 ';
-  input.dispatchEvent(new Event('input'));
-  await flushPromises();
-  [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === '保存')!.click();
-  await flushPromises();
-  const put = fetcher.mock.calls.find(([, init]) => init?.method === 'PUT')!;
-  expect(put[0]).toBe('/api/baoluo/product-template-usage/cap-v2/creator');
-  expect(JSON.parse(String(put[1]!.body))).toEqual({ creator: '小李' });
-  expect(new Headers(put[1]!.headers).get('if-match')).toBe('"r1"');
+  expect(wrapper.find('input[aria-label="模板创建者姓名"]').exists()).toBe(false);
+  const creator = wrapper.findAll('a').find(anchor => anchor.text() === '修改创建者');
+  expect(creator?.attributes('href')).toContain('/content/template-names?workflow=cap-v2');
+});
+
+it('prefers a template-name override and links that row to the rename page', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input);
+    if (url.includes('product-template-names')) {
+      return new Response(JSON.stringify({
+        shelves: [{ key: 'brand/cap', brandId: 'brand', categoryId: 'cap', original: '品牌甲-棒球帽', name: null,
+          templates: [{ workflowId: 'cap-v2', original: '棒球帽模板', name: '改名后的帽子' }] }],
+      }));
+    }
+    return new Response(JSON.stringify(data));
+  });
+  const wrapper = await render();
+  expect(wrapper.text()).toContain('改名后的帽子');
+  expect(wrapper.text()).toContain('目录名：棒球帽模板');
+  const link = wrapper.findAll('a').find(anchor => anchor.text() === '改名' && anchor.attributes('href')?.includes('workflow=cap-v2'));
+  expect(link).toBeTruthy();
+  await wrapper.find('input[placeholder="搜索模板名称、ID、品牌或品类"]').setValue('改名后的帽子');
+  expect(wrapper.text()).toContain('改名后的帽子');
+  expect(wrapper.text()).not.toContain('未来模板');
 });
 
 it('shows builtin and saved inspiration counts, and an empty state for tenants with no file', async () => {
@@ -118,7 +158,8 @@ it('shows builtin and saved inspiration counts, and an empty state for tenants w
   const wrapper = await render();
   expect(wrapper.text()).toContain('商品模板统计');
   expect(wrapper.text()).toContain('棒球帽模板');
-  expect(wrapper.text()).toContain('图片灵感模板');
+  expect(wrapper.text()).toContain('图片灵感模板（按租户 × 模板）');
+  expect(wrapper.text()).toContain('不是上方那种按模板跨租户排行');
   expect(wrapper.text()).toContain('柔光棚拍');
   expect(wrapper.text()).toContain('内置');
   expect(wrapper.text()).toContain('saved-night');
