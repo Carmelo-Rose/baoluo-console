@@ -22,6 +22,7 @@ import { authenticateShareToken, issueShareToken } from '../src/share-token.ts'
 import { captureUserSubject } from '../src/users.ts'
 import * as tenantTemplate from '../src/tenant-template.ts'
 import { loadUsers } from '../src/users.ts'
+import { loadConsoleState, saveConsoleState } from '../src/admin-entitlements.ts'
 import type { GatewayConfig } from '../src/config.ts'
 import { Supervisor, tenantLaunch, launchSignature, type TenantBackend } from '../src/supervisor.ts'
 import { assertTenantHomeClaim, provisionTenantHome } from '../src/tenant-template.ts'
@@ -932,6 +933,78 @@ describe('switching role features through the API', () => {
       body: { features: { image2: true } },
     }))
     expect(res.status).toBe(404)
+  })
+})
+
+describe('reviewing a role capability release', () => {
+  function reviewedDeployment(): GatewayConfig {
+    const config = deployment(ADMIN_AND_MEMBER)
+    writeFileSync(config.featureCatalogFile, [
+      'features:',
+      '  - id: search',
+      '    kind: tool',
+      '    name: Search',
+      '    rows: [row-search]',
+      '  - id: image2',
+      '    kind: chip',
+      '    name: Image',
+      '    rows: [row-image2]',
+      '',
+    ].join('\n'))
+    writeFileSync(config.entitlementCatalogFile, JSON.stringify({
+      keys: [{ ...CATALOG.keys[0], values: ['gpt-image-2.5', 'gpt-image-2.6'] }],
+    }))
+    const previous = {
+      features: { search: ['row-search'] },
+      entitlements: { 'image2.model': ['gpt-image-2.5'] },
+    }
+    saveConsoleState(config, {
+      roles: [
+        { name: 'admin', isProtected: true, reviewedCapabilities: previous },
+        { name: 'member', isProtected: true, reviewedCapabilities: previous },
+      ],
+    })
+    return config
+  }
+
+  it('lists unreviewed changes per role, then confirmation clears only that role', async () => {
+    const config = reviewedDeployment()
+    const listed = await call(config, 'ann', request('GET', '/__gw/admin/api/roles/capability-review'))
+    expect(listed.status).toBe(200)
+    const roles = listed.json().roles as { name: string; isAdmin: boolean; changes: { kind: string; key: string; value?: string; defaultOn?: boolean }[] }[]
+    expect(roles.map(role => role.name)).toEqual(['admin', 'member'])
+    expect(roles.find(role => role.name === 'member')?.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'feature-added', key: 'image2', defaultOn: false }),
+      expect.objectContaining({ kind: 'value-added', key: 'image2.model', value: 'gpt-image-2.6', defaultOn: false }),
+    ]))
+    expect(roles.find(role => role.name === 'admin')?.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'feature-added', key: 'image2', defaultOn: true }),
+      expect.objectContaining({ kind: 'value-added', key: 'image2.model', value: 'gpt-image-2.6', defaultOn: true }),
+    ]))
+
+    const saved = await call(config, 'ann', request('POST', '/__gw/admin/api/roles/member/capability-review', {
+      origin: `http://${HOST}`,
+    }))
+    expect(saved.status).toBe(200)
+    const state = loadConsoleState(config)
+    const reviewed = state.roles.find(role => role.name === 'member')?.reviewedCapabilities
+    expect(reviewed?.features.image2).toEqual(['row-image2'])
+    expect(reviewed?.features.search).toEqual(['row-search'])
+    expect(reviewed?.entitlements['image2.model']).toEqual(['gpt-image-2.5', 'gpt-image-2.6'])
+    expect(state.roles.find(role => role.name === 'admin')?.reviewedCapabilities?.features.image2).toBeUndefined()
+    expect(readFileSync(config.auditFile, 'utf8')).toMatch(/role\.capabilities-review/u)
+
+    const again = await call(config, 'ann', request('GET', '/__gw/admin/api/roles/capability-review'))
+    expect((again.json().roles as { name: string }[]).map(role => role.name)).toEqual(['admin'])
+  })
+
+  it('stays hidden from a member', async () => {
+    const config = reviewedDeployment()
+    expect((await call(config, 'bob', request('GET', '/__gw/admin/api/roles/capability-review'))).status).toBe(404)
+    const post = await call(config, 'bob', request('POST', '/__gw/admin/api/roles/member/capability-review', {
+      origin: `http://${HOST}`,
+    }))
+    expect(post.status).toBe(404)
   })
 })
 

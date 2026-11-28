@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { reconcileCapabilities } from '../src/admin-capabilities.ts'
+import { capabilityReviewChanges, reconcileCapabilities } from '../src/admin-capabilities.ts'
 import {
   consoleRoleBases, loadConsoleState, resolveEntitlementSources, writeRoleEntitlements,
   type EntitlementCatalog,
@@ -92,6 +92,35 @@ function effectiveOf(config: GatewayConfig, role: string): ReturnType<typeof res
 }
 
 const ALL_AVAILABLE = { allow: {}, dailyLimits: {}, resetTimezone: 'Asia/Shanghai' }
+
+describe('reviewing a release default', () => {
+  it('marks a new value on an unrestricted axis as available, and withholds it from a restricted non-admin role', () => {
+    const catalog = catalogOf(['gpt-image-2.5', 'gpt-image-2.6'])
+    const role = {
+      name: 'member',
+      isProtected: true,
+      reviewedCapabilities: {
+        features: {},
+        entitlements: {
+          'image2.model': ['gpt-image-2.5'],
+          'image2.hdSize': ['1K', '2K', '4K'],
+        },
+      },
+    }
+    const open = capabilityReviewChanges(role, { features: [] }, catalog, false, {})
+    expect(open).toEqual([
+      expect.objectContaining({ kind: 'value-added', key: 'image2.model', value: 'gpt-image-2.6', defaultOn: true, unrestricted: true }),
+    ])
+    const held = capabilityReviewChanges(role, { features: [] }, catalog, false, { 'image2.model': ['gpt-image-2.5'] })
+    expect(held).toEqual([
+      expect.objectContaining({ kind: 'value-added', value: 'gpt-image-2.6', defaultOn: false }),
+    ])
+    expect(held[0]).not.toHaveProperty('unrestricted')
+    const granted = capabilityReviewChanges(role, { features: [] }, catalog, true, { 'image2.model': ['gpt-image-2.5'] })
+    expect(granted[0]).toMatchObject({ defaultOn: true })
+    expect(granted[0]).not.toHaveProperty('unrestricted')
+  })
+})
 
 describe('saving 全部可用', () => {
   it('writes no allow key for the axis, which the console and the runtime both read as unrestricted', () => {

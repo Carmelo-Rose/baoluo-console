@@ -26,6 +26,7 @@ import {
   consoleRoleBases, createRole, deleteRole, listRoles, loadConsoleState, loadEntitlementCatalog,
   resolveEntitlementSources, resolveFeatureStates, toEntitlementDraft, writeRoleEntitlements, writeRoleFeatures,
 } from './admin-entitlements.ts'
+import { capabilityReviewChanges, reviewRoleCapabilities } from './admin-capabilities.ts'
 import { loadFeatureCatalog, toFeatureMap } from './admin-features.ts'
 import { renderAdminPage, renderNotFoundPage } from './admin-page.ts'
 import type { GatewayConfig, LuopanRecipientConfig } from './config.ts'
@@ -183,6 +184,26 @@ function rolesPayload(context: AdminContext): Record<string, unknown> {
         stale: backend !== undefined && context.supervisor.isStale(backend),
         port: backend?.port ?? 0,
       }
+    }),
+  }
+}
+
+/** Roles whose reviewed snapshot is behind the current feature and entitlement catalogs. */
+function capabilityReviewPayload(context: AdminContext): { roles: { name: string; isAdmin: boolean; changes: ReturnType<typeof capabilityReviewChanges> }[] } {
+  const { config } = context
+  const catalog = loadEntitlementCatalog(config)
+  if (catalog === undefined) return { roles: [] }
+  const state = loadConsoleState(config)
+  const features = loadFeatureCatalog(config)
+  const bases = consoleRoleBases(state)
+  return {
+    roles: listRoles(config, state).flatMap(role => {
+      const isAdmin = config.adminRoles.includes(role.name)
+      const changes = capabilityReviewChanges(
+        role, features, catalog, isAdmin,
+        resolveEntitlementSources(config, patchesOf(config, role.name, bases)).effective.allow,
+      )
+      return changes.length > 0 ? [{ name: role.name, isAdmin, changes }] : []
     }),
   }
 }
@@ -802,6 +823,11 @@ async function dispatchAdminRequest(
       return
     }
 
+    if (path === `${ADMIN_PATH}/api/roles/capability-review` && method === 'GET') {
+      sendJson(res, 200, capabilityReviewPayload(context))
+      return
+    }
+
     if (path === `${ADMIN_PATH}/api/roles` && method === 'POST') {
       const body = await readJson(req)
       const name = body?.name
@@ -811,6 +837,13 @@ async function dispatchAdminRequest(
         return
       }
       createRole(config, context.user, name, copyFrom)
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    const reviewMatch = /^\/__gw\/admin\/api\/roles\/([^/]+)\/capability-review$/u.exec(path)
+    if (reviewMatch?.[1] !== undefined && method === 'POST') {
+      reviewRoleCapabilities(config, context.user, decodeURIComponent(reviewMatch[1]))
       sendJson(res, 200, { ok: true })
       return
     }

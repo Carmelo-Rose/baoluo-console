@@ -1459,6 +1459,7 @@ export function renderAdminPage(user: string): string {
 </section>
 
 <section data-panel="roles" hidden>
+  <p class="banner info">此页已废弃，不再更新。角色与权限请使用 Vue 管理台的 /baoluo/roles。</p>
   <div class="page-head">
     <div><h1>角色与权限</h1><p>打开开关即授权。关掉的功能对该角色既不显示入口，agent 也调用不到。</p></div>
     <div class="actions"><button class="btn primary" id="new-role">新建角色</button></div>

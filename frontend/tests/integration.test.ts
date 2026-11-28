@@ -204,12 +204,13 @@ it('shows initial credentials after generating a member link and refreshes passw
   } finally { wrapper.unmount(); }
 });
 it('stages permission edits until explicit save, then sends the full role feature map with If-Match', async () => {
-  const {wrapper,store}=await render(Roles);
   const fetcher=vi.spyOn(globalThis,'fetch').mockImplementation(async (input,opts)=>{
     const path=String(input);
     if(opts?.method==='PUT')return new Response('{}',{headers:{etag:'"after"'}});
+    if(path.endsWith('/capability-review'))return new Response('{"roles":[]}',{headers:{etag:'"before"'}});
     return new Response(JSON.stringify(path.endsWith('/roles') ? data : path.endsWith('/settings') ? {template:{path:''},luopan:{enabled:false,lanes:[]},users:[],runtime:{}} : path.endsWith('/status') ? {tenants:[],gateway:{}} : []),{headers:{etag:'"before"'}});
   });
+  const {wrapper,store}=await render(Roles);
   await import('../src/api').then(({api})=>api('/api/baoluo/roles'));
   await wrapper.find('[role="switch"]').trigger('click');
   expect(wrapper.text()).toContain('未保存');
@@ -221,6 +222,84 @@ it('stages permission edits until explicit save, then sends the full role featur
   expect(JSON.parse(String(write[1]?.body))).toEqual({features:{search:false}});
   expect(new Headers(write[1]?.headers).get('if-match')).toBe('"before"');
   store.reset();wrapper.unmount();
+});
+it('shows one role, keeps the matrix behind 高级, and opens members with that role selected', async () => {
+  vi.spyOn(globalThis,'fetch').mockImplementation(async ()=>new Response('{"roles":[]}',{headers:{etag:'"r"'}}));
+  const pinia=createPinia();setActivePinia(pinia);
+  const store=useConsole();
+  store.roles=structuredClone(data);
+  store.roles.users=[{name:'member',displayName:'测试成员',role:'member',running:true,stale:true},{name:'ada',displayName:'艾达',role:'admin',running:false,stale:false}];
+  store.roles.roles=[{...data.roles[0]!,featureStates:{search:{enabled:true,partial:true}}},{name:'admin',holders:1,isProtected:true,isAdmin:true,featureStates:{search:{enabled:true}},entitlementSources:data.roles[0]!.entitlementSources}];
+  store.roles.defaultRole='member';store.roles.adminRoles=['admin'];
+  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/baoluo/roles',component:Roles},{path:'/baoluo/users',component:Members},{path:'/baoluo/status',component:{template:'<div />'}}]});
+  await router.push('/baoluo/roles');await router.isReady();
+  const wrapper=mount(Roles,{global:{plugins:[pinia,router,ArcoVue]}});
+  await flushPromises();
+  expect(wrapper.text()).toContain('业务管理员');
+  expect(wrapper.text()).toContain('harness.defaultRole');
+  expect(wrapper.text()).toContain('admin.roles');
+  expect(wrapper.text()).toContain('gateway.config.yaml');
+  expect(wrapper.text()).toContain('DSH_GATEWAY_DATA');
+  expect(wrapper.text()).toContain('1 位成员的配置待生效');
+  expect(wrapper.text()).toContain('测试成员');
+  expect(wrapper.text()).not.toContain('艾达');
+  expect(wrapper.text()).toContain('部分');
+  await wrapper.findAll('button.role-pick-item').find(button=>button.text().includes('admin'))!.trigger('click');
+  expect(wrapper.text()).toContain('艾达');
+  expect(wrapper.text()).not.toContain('测试成员');
+  await wrapper.findAll('a,button').find(node=>node.text()==='在成员页查看')!.trigger('click');
+  await flushPromises();
+  expect(router.currentRoute.value.path).toBe('/baoluo/users');
+  expect(router.currentRoute.value.query.role).toBe('admin');
+  await wrapper.findAll('button').find(button=>button.text()==='高级')!.trigger('click');
+  expect(wrapper.text()).toContain('保存时提交该角色的全部功能开关');
+  expect(wrapper.text()).toContain('member');
+  await wrapper.findAll('button').find(button=>button.text()==='查看租户状态')!.trigger('click');
+  await flushPromises();
+  expect(router.currentRoute.value.path).toBe('/baoluo/status');
+  wrapper.unmount();
+});
+it('preselects the member role filter from the page query', async () => {
+  const pinia=createPinia();setActivePinia(pinia);
+  const store=useConsole();
+  store.roles=structuredClone(data);
+  store.roles.users=[{name:'member',displayName:'测试成员',role:'member',running:false,stale:false},{name:'ada',displayName:'艾达',role:'admin',running:false,stale:false}];
+  store.roles.roles=[data.roles[0]!,{name:'admin',holders:1,isProtected:true,isAdmin:true,featureStates:{},entitlementSources:data.roles[0]!.entitlementSources}];
+  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/baoluo/users',component:Members}]});
+  await router.push({path:'/baoluo/users',query:{role:'member'}});await router.isReady();
+  const wrapper=mount(Members,{global:{plugins:[pinia,router,ArcoVue]}});
+  await flushPromises();
+  const text=wrapper.findAll('td').map(node=>node.text()).join(' ');
+  expect(text).toContain('测试成员');
+  expect(text).not.toContain('艾达');
+  wrapper.unmount();
+});
+it('posts a capability review and hides the entry once nothing is left', async () => {
+  let reviewsFetched=0;
+  const fetcher=vi.spyOn(globalThis,'fetch').mockImplementation(async (input,opts)=>{
+    const path=String(input);
+    if(opts?.method==='POST')return new Response('{"ok":true}',{headers:{etag:'"after"'}});
+    if(path.endsWith('/capability-review')){
+      reviewsFetched+=1;
+      const body=reviewsFetched>=3?{roles:[]}:{roles:[{name:'member',isAdmin:false,changes:[{kind:'feature-added',key:'search',label:'搜索工具',defaultOn:false}]}]};
+      return new Response(JSON.stringify(body),{headers:{etag:'"before"'}});
+    }
+    return new Response('[]',{headers:{etag:'"before"'}});
+  });
+  const {wrapper}=await render(Roles);
+  expect(wrapper.text()).toContain('未审阅的新版本变更');
+  await wrapper.findAll('button').find(button=>button.text()==='按角色确认')!.trigger('click');
+  await flushPromises();
+  expect(document.body.textContent).toContain('搜索工具：新功能，默认关闭');
+  const confirm=[...document.body.querySelectorAll('button')].find(button=>button.textContent==='确认已审阅');
+  expect(confirm).toBeTruthy();
+  confirm!.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+  await flushPromises();
+  const post=fetcher.mock.calls.find(([,opts])=>opts?.method==='POST')!;
+  expect(post[0]).toBe('/api/baoluo/roles/member/capability-review');
+  expect(new Headers(post[1]?.headers).get('if-match')).toBe('"before"');
+  expect(wrapper.text()).not.toContain('未审阅的新版本变更');
+  wrapper.unmount();
 });
 it('preserves the Gateway default-workspace semantics when saving a Luopan recipient', async () => {
   const {wrapper,store}=await render(Luopan);

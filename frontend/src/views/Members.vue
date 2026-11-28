@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, reactive } from 'vue';
+import { ref, computed, reactive, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { Message, Modal } from '@arco-design/web-vue';
 import { IconUpload, IconMore, IconUserGroup } from '@arco-design/web-vue/es/icon';
 import PageHead from '../components/PageHead.vue';
@@ -10,8 +11,11 @@ import { parseRoster, memberStatus, copyText, formatTime } from '../domain';
 import type { Member } from '../types';
 import { loginCredentialsMessage, type LoginCredentials } from '../login-credentials';
 const store = useConsole();
+const route = useRoute();
+function roleFromQuery(value: unknown) { return typeof value === 'string' ? value : ''; }
 const query = ref('');
-const role = ref('');
+const role = ref(roleFromQuery(route.query.role));
+watch(() => route.query.role, value => { role.value = roleFromQuery(value); });
 const status = ref('');
 const selected = ref<string[]>([]);
 const busy = ref<Record<string, boolean>>({});

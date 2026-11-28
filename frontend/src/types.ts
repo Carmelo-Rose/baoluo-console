@@ -13,6 +13,11 @@ export interface Role {
   entitlementSources: { effective: Entitlements; allowSources: Record<string, { layer: string }>; dailyLimitSources: Record<string, { layer: string }>; resetTimezoneSource?: { layer: string } };
 }
 export interface Feature { id: string; name: string; description: string; kind: string }
+export type CapabilityChangeKind = 'feature-added' | 'feature-removed' | 'feature-changed' | 'value-added' | 'value-removed'
+export interface CapabilityReviewChange {
+  kind: CapabilityChangeKind; key: string; label: string; value?: string | number; defaultOn?: boolean; unrestricted?: boolean;
+}
+export interface CapabilityReviewRole { name: string; isAdmin: boolean; changes: CapabilityReviewChange[] }
 export interface CatalogKey { key: string; module: string; moduleNameZh: string; axisNameZh: string; values: (string | number)[] }
 export interface RolesData { users: Member[]; roles: Role[]; features: Feature[]; defaultRole: string; adminRoles: string[]; writable: boolean; catalogReady: boolean; catalog: { keys: CatalogKey[] } }
 export interface Tenant { user: string; displayName?: string; role: string; ready: boolean; stale: boolean; activeSockets: number; idleFor: string; port: number; pid?: number }

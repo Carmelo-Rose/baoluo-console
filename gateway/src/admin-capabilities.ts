@@ -57,6 +57,40 @@ export function capabilitySnapshot(features: FeatureCatalog, catalog: Entitlemen
   }
 }
 
+/** One unreviewed catalog change plus the release default for a new grant. */
+export interface CapabilityReviewChange extends CapabilityChange {
+  /** Whether a new feature or value defaults on for this role. Absent for removals and definition edits. */
+  readonly defaultOn?: boolean
+  /** A new value on an axis this role leaves unrestricted (全部可用), so it stays available. */
+  readonly unrestricted?: boolean
+}
+
+/**
+ * Unreviewed catalog changes for one role, annotated with the release default.
+ *
+ * A new feature or value defaults on only for an exact `admin.roles` member.
+ * A new value on an axis the role leaves unrestricted stays available. Removals
+ * and definition edits are not switches. Confirmation still goes through
+ * {@link reviewRoleCapabilities}, which records the snapshot and does not
+ * change grants.
+ */
+export function capabilityReviewChanges(
+  role: ConsoleRole,
+  features: FeatureCatalog,
+  catalog: EntitlementCatalog,
+  isAdmin: boolean,
+  effectiveAllow: Readonly<Record<string, readonly EntitlementValue[]>>,
+): CapabilityReviewChange[] {
+  const reviewed = role.reviewedCapabilities
+  return capabilityChanges(role, features, catalog).map(change => {
+    if (change.kind === 'feature-added') return { ...change, defaultOn: isAdmin }
+    if (change.kind !== 'value-added') return change
+    const seen = reviewed?.entitlements[change.key]
+    if (seen !== undefined && !(change.key in effectiveAllow)) return { ...change, defaultOn: true, unrestricted: true }
+    return { ...change, defaultOn: isAdmin }
+  })
+}
+
 /** Compare an operator's reviewed definitions with this release, including deleted values. */
 export function capabilityChanges(role: ConsoleRole, features: FeatureCatalog, catalog: EntitlementCatalog): CapabilityChange[] {
   const previous = role.reviewedCapabilities
