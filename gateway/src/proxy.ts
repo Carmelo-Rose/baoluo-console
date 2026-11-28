@@ -29,7 +29,7 @@ import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage,
 import type { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { LUOPAN_TOKEN_HEADER } from './luopan-deliveries.ts'
-import type { Supervisor, TenantBackend } from './supervisor.ts'
+import type { ProxiedSocket, Supervisor, TenantBackend } from './supervisor.ts'
 
 /**
  * Headers that describe one hop and must not be relayed. `connection` and
@@ -137,9 +137,11 @@ export function proxyUpgrade(
   supervisor.touch(backend)
   backend.activeSockets += 1
   let released = false
+  let proxied: ProxiedSocket | undefined
   const release = (): void => {
     if (released) return
     released = true
+    if (proxied !== undefined) backend.sockets?.delete(proxied)
     backend.activeSockets = Math.max(0, backend.activeSockets - 1)
     supervisor.touch(backend)
   }
@@ -185,6 +187,9 @@ export function proxyUpgrade(
       lines.push(`${name}: ${value}`)
     }
     socket.write(`${lines.join('\r\n')}\r\n\r\n`)
+    // Registered once the upgrade is relayed, so a planned restart can close this browser's socket with 1012.
+    proxied = { client: socket, upstream: upstreamSocket }
+    ;(backend.sockets ??= new Set()).add(proxied)
     if (upstreamHead.length > 0) upstreamSocket.unshift(upstreamHead)
     upstreamSocket.pipe(socket)
     socket.pipe(upstreamSocket)

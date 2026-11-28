@@ -110,6 +110,10 @@
           - 型麦-得物-品牌/【详情页】-待审
           - 型麦-得物-品牌/【原图】-待制作
         detailRoot: !!js process.env.PRODUCT_DETAIL_ROOT
+        # 工作存储落本地盘；成品按批次导出到去logo目录，保留上传的相对文件夹。
+        logoStoreDir: !!js process.env.PRODUCT_LOGO_STORE_DIR || 'D:\\hyk_sort\\dev-data\\logo-removal'
+        logoOutputDir: !!js process.env.PRODUCT_LOGO_OUTPUT_DIR || 'P:\\团队空间\\包罗\\【Agent生成导出-待审】\\去logo'
+        logoRemovalConcurrency: 4
         outputFolderLayout: flat
         comfyUrl: !!js process.env.COMFYUI_URL
         gatewayUrl: !!js process.env.TOOLBOX_GATEWAY_URL

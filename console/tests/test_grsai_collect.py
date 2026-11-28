@@ -337,5 +337,65 @@ class TestBindingsAndStats(unittest.TestCase):
         self.assertFalse(gc.persist_session_token(path, GrsaiSession(token="x", is_auth=False)))
 
 
+class TestQueryLogs(unittest.TestCase):
+    def setUp(self):
+        self.sandbox = tempfile.TemporaryDirectory(prefix="grsai-logs-test-")
+        self.db_path = Path(self.sandbox.name) / "console.db"
+        self.since = gc.parse_day("2026-11-01")
+        self.until = gc.parse_day("2026-11-12", end_of_day=True)
+
+        def rec(task_id, create_time, credits, model, result_type, remark):
+            return {"taskId": task_id, "createTime": create_time, "modelName": model,
+                    "credits": credits, "resultType": result_type, "service": "chat", "remark": remark}
+
+        pages = [{"list": [
+            rec("t1", "2026-11-10 12:00:00", -10, "gpt-4o", 0, "消耗积分"),
+            rec("t2", "2026-11-10 09:00:00", -5, "gpt-4o", 1, "消耗积分"),
+            rec("t3", "2026-11-09 08:00:00", 5, "gpt-image-2", 2, "退款冲正"),
+            rec("t4", "2026-11-01 00:00:01", -3, "gpt-image-2", 0, "消耗积分"),
+        ], "totalPage": 1}]
+        gc.collect_once(FakeClient(pages), self.db_path, since_ts=self.since)
+
+    def tearDown(self):
+        self.sandbox.cleanup()
+
+    def _query(self, **kwargs):
+        return gc.query_logs(self.db_path, self.since, self.until, credits_per_yuan=20000, **kwargs)
+
+    def test_filter_by_model_and_summary(self):
+        result = self._query(model="gpt-4o")
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(len(result["rows"]), 2)
+        self.assertEqual(result["summary"]["totals"]["consumedCredits"], 15)
+        self.assertEqual(result["summary"]["totals"]["tasks"], 2)
+        self.assertEqual(result["summary"]["totals"]["models"], 1)
+        self.assertEqual(result["summary"]["byModel"][0]["model"], "gpt-4o")
+        self.assertEqual(result["models"], ["gpt-4o", "gpt-image-2"])
+
+    def test_filter_by_result_type_refund_negates(self):
+        result = self._query(result_type=2)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["rows"][0]["taskId"], "t3")
+        self.assertEqual(result["summary"]["totals"]["consumedCredits"], -5)
+
+    def test_keyword_matches_remark(self):
+        result = self._query(keyword="退款")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["rows"][0]["taskId"], "t3")
+
+    def test_pagination_and_sort(self):
+        first = self._query(page_size=2, sort="credits", order="asc")
+        self.assertEqual(first["total"], 4)
+        self.assertEqual([r["taskId"] for r in first["rows"]], ["t1", "t2"])
+        second = self._query(page=2, page_size=2, sort="credits", order="asc")
+        self.assertEqual([r["taskId"] for r in second["rows"]], ["t4", "t3"])
+
+    def test_time_range_excludes_older(self):
+        result = gc.query_logs(self.db_path, gc.parse_day("2026-11-09"),
+                               gc.parse_day("2026-11-10", end_of_day=True), credits_per_yuan=20000)
+        self.assertEqual(result["total"], 3)
+        self.assertNotIn("t4", [r["taskId"] for r in result["rows"]])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@ import { IconRefresh, IconDownload, IconExclamationCircle } from '@arco-design/w
 import { api, send } from '../../api';
 import { useConsole } from '../../store';
 import type { UsageResponse } from '../../types';
-import { attention, compareText, dayOf, formatMs, formatYuan, imageModelUsage, modelShare, periodTotals, presetDays, presetLabel, previousAvailable, previousDays, rangeLastActiveText, rankFeatures, rowsCsv, tenantRows, trend, type AttentionKind, type RankTab, type TenantRow } from '../../usage';
+import { attention, compareText, dayOf, formatMs, formatYuan, imageModelUsage, modelShare, periodTotals, presetDays, presetLabel, previousAvailable, previousDays, rangeLastActiveText, rankFeatures, rankUiActions, rowsCsv, tenantRows, trend, type AttentionKind, type RankTab, type TenantRow } from '../../usage';
 
 const store = useConsole();
 const data = ref<UsageResponse | null>(null);
@@ -105,12 +105,14 @@ const trendMax = computed(() => Math.max(1, ...trendData.value.map(day => day.va
 const axisEvery = computed(() => { const n = days.value.length; return n > 30 ? 15 : n > 14 ? 5 : n > 7 ? 2 : 1; });
 const rankAll = computed(() => rankFeatures(rows.value, rankTab.value, 1000));
 const rank = computed(() => rankOpen.value ? rankAll.value : rankAll.value.slice(0, 5));
+const uiRank = computed(() => rankUiActions(rows.value));
 const refreshTip = computed(() => `只读扫描，不含消息内容 · 每 ${status.value?.intervalMinutes ?? 60} 分钟`);
 
 const detail = computed(() => rows.value.find(row => row.user === detailUser.value) || null);
 const detailTrend = computed(() => report.value && detail.value ? trend(report.value, days.value, 'userMessages', detail.value.user) : []);
 const detailTrendMax = computed(() => Math.max(1, ...detailTrend.value.map(day => day.value)));
 const detailRank = computed(() => detail.value ? rankFeatures([detail.value], 'all', 50) : []);
+const detailUi = computed(() => detail.value ? rankUiActions([detail.value], 50) : []);
 const detailShare = computed(() => detail.value ? modelShare([detail.value]) : []);
 const detailImageModels = computed(() => detail.value ? imageModelUsage(detail.value) : []);
 const imageAmountMissing = computed(() => detailImageModels.value.filter(item => item.amount === null).length);
@@ -243,6 +245,19 @@ const columns = computed((): TableColumnData[] => [
       <a-button v-if="rankAll.length > 5" type="text" size="small" @click="rankOpen = !rankOpen">{{ rankOpen ? '收起' : `其余 ${rankAll.length - 5} 条` }}</a-button>
       <a-empty v-if="!rankAll.length" description="无调用记录" />
     </a-card>
+
+    <a-card title="界面操作" :bordered="false" class="usage-card section-card">
+      <template #extra><span class="secondary small">按钮点击，不含新建任务</span></template>
+      <div class="usage-rank usage-rank-ui head"><span /><span>操作</span><span class="usage-rank-track-head" /><span class="num">次数</span><span class="num usage-rank-tenants">租户</span></div>
+      <div v-for="(item, i) in uiRank" :key="item.id" class="usage-rank usage-rank-ui">
+        <span class="usage-rank-no">{{ i + 1 }}</span>
+        <a-tooltip :content="item.id"><span class="usage-rank-name">{{ item.label }}</span></a-tooltip>
+        <div class="usage-rank-track"><div :style="{ width: item.pct + '%' }" /></div>
+        <span class="num">{{ fmt(item.count) }}</span>
+        <span class="num secondary usage-rank-tenants">{{ item.tenants }} / {{ totals.opened }}</span>
+      </div>
+      <a-empty v-if="!uiRank.length" description="无界面操作记录" />
+    </a-card>
   </template>
 
   <a-drawer :visible="!!detail" :width="640" :footer="false" unmount-on-close @cancel="detailUser = null">
@@ -269,6 +284,13 @@ const columns = computed((): TableColumnData[] => [
         <span class="num" :class="item.errors ? 'danger-text' : 'secondary'">{{ item.errors ? '错 ' + item.errors : '—' }}</span>
       </div>
       <a-empty v-if="!detailRank.length" description="无使用记录" />
+      <div class="usage-drawer-section">界面操作</div>
+      <div v-for="item in detailUi" :key="item.id" class="usage-rank usage-rank-compact">
+        <span class="usage-rank-name">{{ item.label }}</span>
+        <div class="usage-rank-track"><div :style="{ width: item.pct + '%' }" /></div>
+        <span class="num">{{ item.count }}</span>
+      </div>
+      <a-empty v-if="!detailUi.length" description="无界面操作记录" />
       <div class="usage-drawer-section">图片生成模型</div>
       <a-table v-if="detailImageModels.length" :data="detailImageModels" :columns="imageModelColumns" row-key="model" :pagination="false" :bordered="false" size="small">
         <template #images="{ record }">{{ hasImageModelImages ? fmt(record.images) : '待刷新' }}</template>

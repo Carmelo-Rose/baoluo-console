@@ -571,6 +571,92 @@ def query_stats(db_path: Path, since: int, until: int, credits_per_yuan: float |
     }
 
 
+_LOG_SORTS = {"time": "create_ts", "credits": "credits", "model": "model"}
+
+
+def query_logs(db_path: Path, since: int, until: int, *, model: str = "",
+               result_type: int | None = None, keyword: str = "", service: str = "",
+               page: int = 1, page_size: int = 20, sort: str = "time",
+               order: str = "desc", credits_per_yuan: float | None = None) -> dict:
+    """明细日志筛选：只读本地镜像 grsai_task_logs，分页+排序+筛选范围聚合。
+
+    明细不含 apikey，无法按租户归属；租户/Key 汇总走 query_stats（日汇总表）。
+    """
+    rate = credits_per_yuan if credits_per_yuan is not None else get_config().grsai.credits_per_yuan
+    if not rate or rate <= 0:
+        rate = 20000.0
+    page = max(1, int(page))
+    page_size = min(200, max(1, int(page_size)))
+    sort_col = _LOG_SORTS.get(sort, "create_ts")
+    direction = "ASC" if str(order).lower() == "asc" else "DESC"
+
+    where = ["create_ts IS NOT NULL", "create_ts BETWEEN ? AND ?"]
+    params: list = [since, until]
+    if model:
+        where.append("model = ?")
+        params.append(model)
+    if service:
+        where.append("service = ?")
+        params.append(service)
+    if result_type is not None:
+        where.append("result_type = ?")
+        params.append(int(result_type))
+    if keyword:
+        where.append("(task_id LIKE ? OR remark LIKE ? OR model LIKE ?)")
+        like = f"%{keyword}%"
+        params += [like, like, like]
+    clause = " AND ".join(where)
+
+    conn = _connect(db_path)
+    try:
+        total = conn.execute(f"SELECT COUNT(*) FROM grsai_task_logs WHERE {clause}", params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT log_key,task_id,create_time,create_ts,service,model,credits,use_second,result_type,remark "
+            f"FROM grsai_task_logs WHERE {clause} ORDER BY {sort_col} {direction}, log_key LIMIT ? OFFSET ?",
+            params + [page_size, (page - 1) * page_size]).fetchall()
+        consumed, model_count = conn.execute(
+            f"SELECT COALESCE(-SUM(credits),0), COUNT(DISTINCT model) FROM grsai_task_logs WHERE {clause}",
+            params).fetchone()
+        day_rows = conn.execute(
+            f"SELECT date(create_ts + 28800,'unixepoch') d, COALESCE(-SUM(credits),0), COUNT(*) "
+            f"FROM grsai_task_logs WHERE {clause} GROUP BY d ORDER BY d", params).fetchall()
+        model_rows = conn.execute(
+            f"SELECT model, COALESCE(-SUM(credits),0), COUNT(*) FROM grsai_task_logs WHERE {clause} "
+            f"GROUP BY model ORDER BY 2 DESC", params).fetchall()
+        models = [r[0] for r in conn.execute(
+            "SELECT DISTINCT model FROM grsai_task_logs WHERE model IS NOT NULL AND model<>'' "
+            "ORDER BY model").fetchall()]
+    finally:
+        conn.close()
+
+    consumed = float(consumed or 0)
+
+    def yuan(value: float) -> float:
+        return round(float(value) / rate, 4)
+
+    by_day = [{"date": d, "consumedCredits": float(c), "credits": -float(c), "tasks": n, "yuan": yuan(c)}
+              for d, c, n in day_rows]
+    by_model = []
+    for name, c, n in model_rows:
+        info = model_info(name or "")
+        share = (float(c) / consumed * 100) if consumed else 0.0
+        by_model.append({"model": name or "", "name": info.name, "category": info.category,
+                         "consumedCredits": float(c), "credits": -float(c), "tasks": n,
+                         "yuan": yuan(c), "sharePct": round(share, 2)})
+    items = [{"logKey": r[0], "taskId": r[1], "createTime": r[2], "createTs": r[3],
+              "service": r[4], "model": r[5], "credits": r[6], "useSecond": r[7],
+              "resultType": r[8], "remark": r[9]} for r in rows]
+    return {
+        "since": since, "until": until, "page": page, "pageSize": page_size, "total": total,
+        "rows": items, "models": models, "creditsPerYuan": rate,
+        "summary": {
+            "totals": {"consumedCredits": consumed, "credits": -consumed, "yuan": yuan(consumed),
+                       "tasks": total, "models": int(model_count or 0)},
+            "byDay": by_day, "byModel": by_model,
+        },
+    }
+
+
 def _read_text(path: Path) -> str:
     raw = path.read_bytes()
     for encoding in ("utf-8-sig", "gb18030", "utf-16"):

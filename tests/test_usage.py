@@ -54,6 +54,20 @@ def write_tenant_fixture(root: Path, now_ms: int) -> None:
         (storages / "image2_history.json").write_text(
             json.dumps({"unit": {"name": "image2_history", "version": 2}, "tables": {"jobs": jobs}}), encoding="utf-8"
         )
+    clicked = root / "alice" / "storages"
+    clicked.mkdir(parents=True, exist_ok=True)
+    outside = now_ms - 200 * 86_400_000
+    lines = [
+        {"v": 1, "at": now_ms, "plugin": "image2", "action": "storyboard", "target": "job_abc"},
+        {"v": 1, "at": now_ms, "plugin": "image2", "action": "retry", "target": "job_abc"},
+        {"v": 1, "at": now_ms, "plugin": "image2", "action": "edit", "target": "job_abc"},
+        {"v": 1, "at": now_ms, "plugin": "image2", "action": "storyboard", "target": "job_abc"},
+        {"v": 1, "at": outside, "plugin": "image2", "action": "download"},
+        {"v": 1, "at": now_ms, "plugin": "image2", "action": "edit", "target": "bad target"},
+        {"v": 1, "at": now_ms, "plugin": "image2", "action": "edit", "prompt": "不会被统计的提示词"},
+    ]
+    text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines) + "not json\n"
+    (clicked / "ui_actions.jsonl").write_text(text, encoding="utf-8")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for the usage scanner")
@@ -87,6 +101,15 @@ def test_usage_scan_requires_login_runs_the_scanner_and_serves_the_cached_report
         assert tenants["alice"]["totals"]["userMessages"] == 1
         assert tenants["alice"]["totals"]["toolErrors"] == 1
         assert ["tool", "product_set", 1, 1] in tenants["alice"]["features"]
+        assert report["categories"]["ui"] == "界面操作"
+        assert ["ui", "image2/storyboard", 2, 0] in tenants["alice"]["features"]
+        assert ["ui", "image2/retry", 1, 0] in tenants["alice"]["features"]
+        assert ["ui", "image2/edit", 1, 0] in tenants["alice"]["features"]
+        assert all(feature[1] != "image2/download" for feature in tenants["alice"]["features"])
+        dumped = json.dumps(report, ensure_ascii=False)
+        assert "job_abc" not in dumped
+        assert "不会被统计的提示词" not in dumped
+        assert "bad target" not in dumped
         assert ["model", "deepseek/deepseek-flash", 1, 0] in tenants["alice"]["features"]
         assert report["categories"]["image2ModelImages"] == "Image2模型出图"
         assert tenants["bob"]["totals"]["image2Images"] == 6

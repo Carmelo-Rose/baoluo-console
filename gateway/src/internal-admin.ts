@@ -89,7 +89,8 @@ export class InternalAdmin {
     cacheBody(req, body)
     const dispatch = async (): Promise<void> => {
       const writes = req.method !== 'GET' && req.method !== 'HEAD'
-      if (writes && !path.startsWith(`${PREFIX}/restart`) && !path.startsWith(`${PREFIX}/shutdown`)) {
+      if (writes && !path.startsWith(`${PREFIX}/restart`) && !path.startsWith(`${PREFIX}/shutdown`)
+        && !path.startsWith(`${PREFIX}/announce-restart`)) {
         if (!header('if-match')) { this.reply(res, 428, '请先刷新管理数据'); return }
         if (header('if-match') !== adminRevision(this.config)) { this.reply(res, 409, '配置已被其他管理员修改，请刷新后重试'); return }
       }
