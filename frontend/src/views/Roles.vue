@@ -210,7 +210,7 @@ function openMembers(name: string) { return router.push({ path: '/baoluo/users',
           <div v-for="feature in store.roles.features" :key="feature.id" class="feature-row">
             <div><div class="table-name">{{ feature.name }}</div><div class="secondary small">{{ feature.description }}</div><a-tag size="small">{{ kindLabel(feature.kind) }}</a-tag></div>
             <div>
-              <a-tooltip :content="source(current.name, feature.id)"><a-switch :model-value="value(current.name, feature.id)" :disabled="!store.roles.writable || saving" :aria-label="current.name + ' · ' + feature.name" @change="enabled => change(current.name, feature.id, Boolean(enabled))" /></a-tooltip>
+              <a-tooltip :content="source(current.name, feature.id)"><a-switch :model-value="value(current.name, feature.id)" :disabled="!store.roles.writable || saving" :aria-label="current.name + ' · ' + feature.name" @change="enabled => current && change(current.name, feature.id, Boolean(enabled))" /></a-tooltip>
               <div v-if="value(current.name, feature.id) !== saved(current.name, feature.id)" class="small primary-text">未保存</div>
               <div v-else-if="current.featureStates[feature.id]?.partial" class="small secondary">部分</div>
             </div>
@@ -244,7 +244,7 @@ function openMembers(name: string) { return router.push({ path: '/baoluo/users',
   </template></GatewayGuard>
   <a-modal v-model:visible="newVisible" title="新建角色" :on-before-ok="createRole" ok-text="创建"><a-alert v-if="newError" type="error" :title="newError" class="section-alert" /><a-form :model="newRole" layout="vertical"><a-form-item label="角色名"><a-input v-model="newRole.name" placeholder="例如 designer" :input-attrs="{'aria-label': '新角色名'}" /></a-form-item><a-form-item label="复制自"><a-select v-model="newRole.copyFrom" aria-label="复制角色来源"><a-option v-for="role in store.roles?.roles || []" :key="role.name" :value="role.name">{{ role.name }}</a-option></a-select></a-form-item></a-form></a-modal>
   <a-modal v-model:visible="reviewOpen" title="确认新版本功能与权益" :width="modalWidth" :footer="false">
-    <p class="secondary">业务管理员角色的新功能和新取值默认开启，其他角色默认关闭。配额维度如果本来是全部可用，新取值会自动可用。确认表示这一批变更已经看过，只写入该角色的审阅记录。</p>
+    <p class="secondary">新功能的默认状态以各项说明为准。业务管理员角色的新取值默认开启，其他角色默认关闭；配额维度如果本来是全部可用，新取值会自动可用。确认表示这一批变更已经看过，只写入该角色的审阅记录。</p>
     <div v-for="row in reviews" :key="row.name" class="review-role">
       <a-space><strong>{{ row.name }}</strong><a-tag v-if="row.isAdmin" color="arcoblue" size="small">业务管理员</a-tag></a-space>
       <div v-for="(change, index) in row.changes" :key="row.name + '-' + index" class="secondary">{{ reviewText(change) }}</div>

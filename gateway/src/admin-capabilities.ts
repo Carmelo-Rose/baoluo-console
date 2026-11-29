@@ -68,7 +68,8 @@ export interface CapabilityReviewChange extends CapabilityChange {
 /**
  * Unreviewed catalog changes for one role, annotated with the release default.
  *
- * A new feature or value defaults on only for an exact `admin.roles` member.
+ * A feature can declare a deployment default; otherwise new features and values
+ * default on only for an exact `admin.roles` member.
  * A new value on an axis the role leaves unrestricted stays available. Removals
  * and definition edits are not switches. Confirmation still goes through
  * {@link reviewRoleCapabilities}, which records the snapshot and does not
@@ -83,7 +84,7 @@ export function capabilityReviewChanges(
 ): CapabilityReviewChange[] {
   const reviewed = role.reviewedCapabilities
   return capabilityChanges(role, features, catalog).map(change => {
-    if (change.kind === 'feature-added') return { ...change, defaultOn: isAdmin }
+    if (change.kind === 'feature-added') return { ...change, defaultOn: features.features.find(feature => feature.id === change.key)?.defaultOn ?? isAdmin }
     if (change.kind !== 'value-added') return change
     const seen = reviewed?.entitlements[change.key]
     if (seen !== undefined && !(change.key in effectiveAllow)) return { ...change, defaultOn: true, unrestricted: true }
@@ -168,7 +169,7 @@ export function reconcileCapabilities(config: GatewayConfig): void {
       ...role,
       entitlements: { ...effective, allow, dailyLimits },
       features: Object.fromEntries(features.features.map(feature => [feature.id,
-        previous.features[feature.id] === undefined ? admin : featureStates[feature.id].enabled])),
+        previous.features[feature.id] === undefined ? (feature.defaultOn ?? admin) : featureStates[feature.id].enabled])),
       reviewedCapabilities: role.reviewedCapabilities === undefined || admin ? snapshot : previous,
     }
   })

@@ -38,6 +38,8 @@ export interface FeatureEntry {
   readonly name: string
   /** One sentence on what it does, shown in the console. */
   readonly description: string
+  /** An explicit deployment default when it differs from role-based release defaults. */
+  readonly defaultOn?: boolean
   /** Loader row ids disabled together when the feature is off. */
   readonly rows: readonly string[]
 }
@@ -82,7 +84,7 @@ export function loadFeatureCatalog(config: GatewayConfig): FeatureCatalog {
   for (const [index, raw] of (parsed.features as unknown[]).entries()) {
     const at = `${file} features[${String(index)}]`
     if (!isRecord(raw)) throw new Error(`gateway features: ${at} must be a mapping`)
-    const { id, kind, name, description, rows } = raw
+    const { id, kind, name, description, rows, defaultOn } = raw
     if (typeof id !== 'string' || !FEATURE_ID.test(id)) throw new Error(`gateway features: ${at}.id must match ${FEATURE_ID.source}`)
     if (features.some(feature => feature.id === id)) throw new Error(`gateway features: ${at} repeats the id ${JSON.stringify(id)}`)
     if (kind !== 'chip' && kind !== 'tool' && kind !== 'service') {
@@ -90,6 +92,7 @@ export function loadFeatureCatalog(config: GatewayConfig): FeatureCatalog {
     }
     if (typeof name !== 'string' || name === '') throw new Error(`gateway features: ${at}.name must be a non-empty string`)
     if (description !== undefined && typeof description !== 'string') throw new Error(`gateway features: ${at}.description must be a string`)
+    if (defaultOn !== undefined && typeof defaultOn !== 'boolean') throw new Error(`gateway features: ${at}.defaultOn must be a boolean`)
     if (!Array.isArray(rows) || rows.length === 0 || rows.some(row => typeof row !== 'string' || row === '')) {
       throw new Error(`gateway features: ${at}.rows must be a non-empty list of Loader row ids`)
     }
@@ -98,7 +101,7 @@ export function loadFeatureCatalog(config: GatewayConfig): FeatureCatalog {
       if (owner !== undefined) throw new Error(`gateway features: row ${JSON.stringify(row)} belongs to both ${owner} and ${id}`)
       owners.set(row, id)
     }
-    features.push({ id, kind, name, description: description ?? '', rows: rows as string[] })
+    features.push({ id, kind, name, description: description ?? '', rows: rows as string[], ...(defaultOn === undefined ? {} : { defaultOn }) })
   }
   return { features }
 }

@@ -144,6 +144,11 @@ luopan:
       recipients:
         - user: admin
           workspace: D:\path\to\dsh-tenants\admin\workspaces\罗盘报告
+    # AI recommendations use picks.db, not compass.db. Choose recipients in
+    # the console and enable both AI picks and Luopan report for their roles.
+    picks:
+      scopePrefixes: []
+      recipients: []
 
 internalAdmin:
   host: 127.0.0.1

@@ -169,11 +169,41 @@ describe('checking the catalog against the tenant composition', () => {
       .toEqual(['script-cut', 'ui-script-cut'])
     expect(catalog.features.find(feature => feature.id === 'inventory-reconciliation')?.rows)
       .toEqual(['ui-inventory-reconciliation'])
+    expect(catalog.features.find(feature => feature.id === 'luopan-picks'))
+      .toMatchObject({ rows: ['luopan-picks-access'], defaultOn: false })
     expect(() => { assertFeaturesComposed(shipped, catalog) }).not.toThrow()
   })
 })
 
 describe('writing a role\'s feature switches', () => {
+  it('controls picks independently of report delivery and allows a copied role to grant it', () => {
+    const config = deployment()
+    config.featureCatalogFile = resolve(REPO_ROOT, 'features.yaml')
+    config.patches = [resolve(REPO_ROOT, 'tenant.cordis.patch.yml')]
+    const catalog = loadFeatureCatalog(config)
+    const before = resolveFeatureStates(config, stack(config, 'member'), catalog)
+    expect(before['luopan-picks']?.enabled).toBe(false)
+    expect(before['luopan-report']?.enabled).toBe(true)
+
+    writeRoleFeatures(config, 'ann', 'member', { 'luopan-report': true, 'luopan-picks': false })
+    createRole(config, 'ann', 'designer', 'member')
+    expect(resolveFeatureStates(config, stack(config, 'designer'), catalog)['luopan-picks']?.enabled).toBe(false)
+    writeRoleFeatures(config, 'ann', 'designer', { 'luopan-report': true, 'luopan-picks': true })
+    expect(generated(config, 'designer')).toEqual([
+      { id: 'luopan-report', disabled: false },
+      { id: 'ui-luopan-report', disabled: false },
+      { id: 'luopan-picks-access', disabled: false },
+    ])
+    const enabled = resolveFeatureStates(config, stack(config, 'designer'), catalog)
+    expect(enabled['luopan-picks']?.enabled).toBe(true)
+    expect(enabled['luopan-report']?.enabled).toBe(true)
+
+    writeRoleFeatures(config, 'ann', 'designer', { 'luopan-report': false, 'luopan-picks': true })
+    const reportsOff = resolveFeatureStates(config, stack(config, 'designer'), catalog)
+    expect(reportsOff['luopan-picks']?.enabled).toBe(true)
+    expect(reportsOff['luopan-report']?.enabled).toBe(false)
+  })
+
   it('disables every row of a switched-off feature and writes no entitlement row', () => {
     const config = deployment()
     writeRoleFeatures(config, 'ann', 'member', { 'image2': false, 'generate-video': true })

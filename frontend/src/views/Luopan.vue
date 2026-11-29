@@ -136,7 +136,7 @@ onUnmounted(()=>{mounted=false;for(const timer of pollTimers.values()) clearTime
       </div>
       <a-empty v-if="!drafts[lane.name]?.length" description="尚无收件人，这条线路的报告不会投递" />
       <div class="save-bar"><a-button @click="drafts[lane.name].push({user:'',workspaceName:'罗盘报告'})"><template #icon><IconPlus /></template>添加收件人</a-button><a-space><span v-if="dirtyLane(lane.name)" class="secondary small">有未保存的修改</span><a-button :disabled="!dirtyLane(lane.name) || busy[lane.name]" @click="reset(lane.name)">撤销</a-button><a-button type="primary" :disabled="!dirtyLane(lane.name)" :loading="busy[lane.name]" @click="save(lane.name)">保存收件人</a-button></a-space></div>
-      <section class="backfill" :aria-label="lane.name + ' 历史报告补发'">
+      <section v-if="lane.name !== 'picks'" class="backfill" :aria-label="lane.name + ' 历史报告补发'">
         <h3>补发历史报告</h3>
         <p class="secondary small">将今天和昨天（北京时间）已有的报告补发给本线路的收件人。已有报告不会重复添加。</p>
         <div class="backfill-controls">

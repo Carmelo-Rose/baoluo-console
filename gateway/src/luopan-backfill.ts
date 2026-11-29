@@ -53,6 +53,7 @@ function readBatches(path: string, lane: string, startDate: string, endDate: str
 }
 
 function recipientOf(config: GatewayConfig, laneName: string, user: string): { lane: LuopanLaneConfig; recipient: LuopanRecipientConfig } {
+  if (laneName === 'picks') throw new Error('AI 选品不支持罗盘历史报告补发')
   if (!loadUsers(config.usersFile).has(user)) throw new Error(`没有用户 ${JSON.stringify(user)}`)
   const luopan = effectiveLuopan(config)
   if (luopan === undefined || luopan.tokenFile === '') throw new Error('罗盘报告投递未启用')

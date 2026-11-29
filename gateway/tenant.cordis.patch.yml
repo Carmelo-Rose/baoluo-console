@@ -38,9 +38,14 @@
       config:
         tokenFile: !!js process.env.DSH_LUOPAN_TOKEN_FILE || 'gateway/.luopan-internal-token'
         dbPath: !!js process.env.LUOPAN_DB_PATH || 'D:/hyk_sort/apps/luopan/data/compass.db'
+        requirePicksAccess: true
 
     - id: ui-luopan-report
       name: '@deepseek-ai/dsh-experimental-ui-luopan-report'
+
+    - id: luopan-picks-access
+      name: '@deepseek-ai/dsh-experimental-luopan-report/picks-access'
+      disabled: true
 
     # 反馈台账：好评/差评与 /feedback 连同被评价那一轮问答写入
     # <租户 home>/storages/feedback_ledger.jsonl，Gateway 管理接口跨租户读取，
