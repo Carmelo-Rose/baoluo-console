@@ -6,20 +6,22 @@ const link: LoginCredentials = { name: 'linchenggou', displayName: '林成钩', 
 describe('shared login information', () => {
   it('includes both names, initial password, one-time link and reusable home address', () => {
     const message = loginCredentialsMessage(link);
-    expect(message).toContain('账户名：linchenggou');
-    expect(message).toContain('姓名：林成钩（不重名时也可作为用户名）');
-    expect(message).toContain('初始密码：11111111');
-    expect(message).toContain('登录首页：http://lan.example:9090/');
-    expect(message).toContain(link.url);
+    expect(message).toBe([
+      '【快捷登录链接：http://lan.example:9090/__gw/link?t=token',
+      '账户名：linchenggou',
+      '姓名：林成钩（可以用账户名登录）',
+      '密码：11111111',
+      '登录首页：http://lan.example:9090/】',
+    ].join('\n'));
   });
   it('does not tell an existing-password user to use the initial password', () => {
     const message = loginCredentialsMessage({ ...link, initialPassword: null });
-    expect(message).toContain('保留原密码');
+    expect(message).toContain('密码：保留原密码，请使用已有密码。');
     expect(message).not.toContain('11111111');
   });
   it('asks the user to contact an administrator when no password is provided', () => {
     const message = loginCredentialsMessage({ ...link, initialPassword: undefined });
-    expect(message).toContain('未提供');
+    expect(message).toContain('密码：未提供，请联系管理员设置。');
     expect(message).not.toContain('11111111');
   });
 });

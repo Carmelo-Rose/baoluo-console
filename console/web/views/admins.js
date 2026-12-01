@@ -6,7 +6,7 @@ export async function mount(root) {
   root.innerHTML = `<h2>管理员</h2><p class="muted">管理账号独立于 Baoluo 业务成员。停用或改密后，该账号的所有管理会话失效。</p>
     <form id="newAdmin" class="card admin-form"><h3>新增管理员</h3>
       <label>账号<input name="username" required pattern="[a-z0-9][a-z0-9._-]{0,63}" autocomplete="off"></label>
-      <label>密码<input name="password" required type="password" minlength="12" autocomplete="new-password"></label>
+      <label>密码<input name="password" required type="password" minlength="1" autocomplete="new-password"></label>
       <button class="primary">创建</button><span id="adminError"></span></form>
     <div class="card"><table class="admin-table"><thead><tr><th>账号</th><th>状态</th><th>操作</th></tr></thead><tbody id="admins"></tbody></table></div>`;
   async function load() {
@@ -31,7 +31,7 @@ export async function mount(root) {
     if (target.dataset.reset) {
       const dialog = document.createElement('dialog');
       dialog.innerHTML = `<form class="admin-form"><h3>重置 ${esc(target.dataset.reset)} 的密码</h3><p>保存后所有已有会话失效。</p>
-        <input name="password" type="password" minlength="12" required autocomplete="new-password"><p class="error"></p>
+        <input name="password" type="password" minlength="1" required autocomplete="new-password"><p class="error"></p>
         <button class="primary">保存</button><button type="button" data-cancel>取消</button></form>`;
       root.appendChild(dialog); dialog.showModal();
       dialog.querySelector('[data-cancel]').onclick = () => {dialog.close(); dialog.remove();};
