@@ -159,7 +159,7 @@ it('shows builtin and saved inspiration counts, and an empty state for tenants w
   expect(wrapper.text()).toContain('商品模板统计');
   expect(wrapper.text()).toContain('棒球帽模板');
   expect(wrapper.text()).toContain('图片灵感模板（按租户 × 模板）');
-  expect(wrapper.text()).toContain('不是上方那种按模板跨租户排行');
+  expect(wrapper.text()).toContain('不是左侧那种按模板跨租户排行');
   expect(wrapper.text()).toContain('柔光棚拍');
   expect(wrapper.text()).toContain('内置');
   expect(wrapper.text()).toContain('saved-night');

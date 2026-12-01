@@ -8,9 +8,9 @@ import TenantPanel from './usage/TenantPanel.vue';
 
 const route = useRoute();
 const router = useRouter();
-const tab = ref<'grsai' | 'tenant'>(route.query.tab === 'tenant' ? 'tenant' : 'grsai');
+const tab = ref<'grsai' | 'tenant'>(route.query.tab === 'grsai' ? 'grsai' : 'tenant');
 const grsaiView = ref<'stats' | 'logs'>(route.query.view === 'logs' ? 'logs' : 'stats');
-watch(() => route.query.tab, value => { tab.value = value === 'tenant' ? 'tenant' : 'grsai'; });
+watch(() => route.query.tab, value => { tab.value = value === 'grsai' ? 'grsai' : 'tenant'; });
 watch(() => route.query.view, value => { grsaiView.value = value === 'logs' ? 'logs' : 'stats'; });
 function switchTab(value: string | number | boolean) {
   tab.value = value === 'tenant' ? 'tenant' : 'grsai';

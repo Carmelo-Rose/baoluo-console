@@ -17,6 +17,13 @@ const rankOpen = ref(false);
 const keyword = ref('');
 const showUnopened = ref(false);
 const focus = ref<AttentionKind | null>(null);
+const showAttention = ref(localStorage.getItem('baoluo-usage-attention') !== '0');
+watch(showAttention, value => {
+  localStorage.setItem('baoluo-usage-attention', value ? '1' : '0');
+  if (!value) focus.value = null;
+});
+const sortKey = ref('userMessages');
+const sortDir = ref<'ascend' | 'descend'>('descend');
 const detailUser = ref<string | null>(null);
 let poll: ReturnType<typeof setTimeout> | undefined;
 let disposed = false;
@@ -145,15 +152,28 @@ function exportCsv() {
   link.click();
   URL.revokeObjectURL(link.href);
 }
-const roleFilters = computed(() => [...new Set(rows.value.map(row => row.role))].map(role => ({ text: role, value: role })));
-const sortable: TableColumnData['sortable'] = { sortDirections: ['descend', 'ascend'] };
-const columns = computed((): TableColumnData[] => [
-  { title: '成员', slotName: 'member', width: 220, fixed: 'left', filterable: { filters: roleFilters.value, filter: (value: string[], row: TableData) => value.includes(String(row.role)) } },
-  { title: '消息', dataIndex: 'userMessages', width: 90, align: 'right', sortable: { ...sortable, defaultSortOrder: 'descend' } },
-  { title: '出图', dataIndex: 'image2Images', width: 90, align: 'right', sortable },
-  { title: '最后活跃', dataIndex: 'rangeLastActive', slotName: 'last', width: 150, sortable },
+const roleKey = computed(() => [...new Set(rows.value.map(row => row.role))].sort().join('\0'));
+function columnSort(dataIndex: string): TableColumnData['sortable'] {
+  return { sortDirections: ['descend', 'ascend'], sortOrder: sortKey.value === dataIndex ? sortDir.value : '' };
+}
+function onSorter(dataIndex: string, direction: string) {
+  if (direction !== 'ascend' && direction !== 'descend') return;
+  sortKey.value = dataIndex;
+  sortDir.value = direction;
+}
+const columns = computed((): TableColumnData[] => {
+  const filters = roleKey.value ? roleKey.value.split('\0').map(role => ({ text: role, value: role })) : [];
+  return [
+  { title: '成员', slotName: 'member', width: 220, fixed: 'left', filterable: { filters, filter: (value: string[], row: TableData) => value.includes(String(row.role)) } },
+  { title: '消息', dataIndex: 'userMessages', width: 90, align: 'right', sortable: columnSort('userMessages') },
+  { title: '调用', dataIndex: 'toolCalls', slotName: 'calls', width: 100, align: 'right', sortable: columnSort('toolCalls') },
+  { title: '出图', dataIndex: 'image2Images', width: 90, align: 'right', sortable: columnSort('image2Images') },
+  { title: '活跃天数', dataIndex: 'activeDays', width: 100, align: 'right', sortable: columnSort('activeDays') },
+  { title: '最后活跃', dataIndex: 'rangeLastActive', slotName: 'last', width: 150, sortable: columnSort('rangeLastActive') },
+  { title: '产出', slotName: 'output', width: 140, align: 'right' },
   { title: '', slotName: 'op', width: 70, fixed: 'right' },
-]);
+];
+});
 </script>
 
 <template>
@@ -209,9 +229,12 @@ const columns = computed((): TableColumnData[] => [
     </a-card>
 
     <a-card v-if="attentionItems.length" title="待关注" :bordered="false" class="section-card">
-      <button v-for="item in attentionItems" :key="item.kind" type="button" class="attention" :class="{ 'is-on': focus === item.kind }" @click="toggleFocus(item.kind)">
-        <IconExclamationCircle /><div><strong>{{ item.title }}</strong><p>{{ item.text }}</p></div>
-      </button>
+      <template #extra><a-space size="small"><span class="secondary small">显示</span><a-switch v-model="showAttention" size="small" /></a-space></template>
+      <template v-if="showAttention">
+        <button v-for="item in attentionItems" :key="item.kind" type="button" class="attention" :class="{ 'is-on': focus === item.kind }" @click="toggleFocus(item.kind)">
+          <IconExclamationCircle /><div><strong>{{ item.title }}</strong><p>{{ item.text }}</p></div>
+        </button>
+      </template>
     </a-card>
 
     <a-card title="租户明细" :bordered="false" class="section-card">
@@ -220,9 +243,11 @@ const columns = computed((): TableColumnData[] => [
         <a-space size="small" class="secondary small"><a-switch v-model="showUnopened" size="small" />显示未开通</a-space>
         <span class="toolbar-count">{{ filtered.length }} 位成员</span>
       </div>
-      <a-table :data="filtered" :columns="columns" row-key="user" :bordered="false" :pagination="{ pageSize: 20 }" :scroll="{ x: 640 }" size="small">
+      <a-table :data="filtered" :columns="columns" row-key="user" :bordered="false" :pagination="{ pageSize: 20 }" :scroll="{ x: 980 }" size="small" @sorter-change="onSorter">
         <template #member="{ record }"><div class="member-cell"><a-avatar :size="30">{{ record.name.slice(-1) }}</a-avatar><div class="usage-member"><div class="table-name">{{ record.name }} <a-tag size="small">{{ record.role }}</a-tag></div><div class="secondary small mono">{{ record.user }}</div></div></div></template>
+        <template #calls="{ record }">{{ fmt(record.toolCalls) }}<div v-if="record.toolErrors" class="danger-text small">错 {{ record.toolErrors }}</div></template>
         <template #last="{ record }"><a-badge :status="lastStatus(record)" :text="rangeLastActiveText(record.rangeLastActive, record.hasData, now)" /></template>
+        <template #output="{ record }">{{ record.image2Images }} 图<div class="secondary small">套图 {{ record.productOk }}<span :class="{ 'danger-text': record.productFailed }"> / {{ record.productFailed }}</span> · 剪辑 {{ record.scriptCutTasks }}</div></template>
         <template #op="{ record }"><a-button type="text" size="small" @click="detailUser = record.user">详情</a-button></template>
       </a-table>
     </a-card>

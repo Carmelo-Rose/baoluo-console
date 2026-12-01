@@ -126,7 +126,8 @@ onUnmounted(()=>{mounted=false;for(const timer of pollTimers.values()) clearTime
   <PageHead title="罗盘报告" description="按线路设置收件人及工作区；保存后下一次投递生效。" />
   <GatewayGuard section="settings"><template v-if="store.settings">
     <a-empty v-if="!store.settings.luopan.enabled" description="网关未启用罗盘报告" />
-    <a-card v-for="lane in store.settings.luopan.enabled ? store.settings.luopan.lanes : []" :key="lane.name" :title="lane.name" :bordered="false" class="lane-card">
+    <div v-else class="split-panels">
+    <a-card v-for="lane in store.settings.luopan.lanes" :key="lane.name" :title="lane.name" :bordered="false" class="lane-card">
       <template #extra><a-tag>{{ lane.source==='console' ? '管理台设置' : '配置文件' }}</a-tag></template>
       <p class="secondary small">报告范围：{{ lane.scopePrefixes.join('、') || '全部' }}。未注册的成员会在投递时跳过；工作区留空时使用默认工作区。</p>
       <div class="recipient-head secondary small"><span>收件人</span><span>工作区名称</span><span /></div>
@@ -162,6 +163,7 @@ onUnmounted(()=>{mounted=false;for(const timer of pollTimers.values()) clearTime
         </div>
       </section>
     </a-card>
+    </div>
   </template></GatewayGuard>
 </template>
 <style scoped>

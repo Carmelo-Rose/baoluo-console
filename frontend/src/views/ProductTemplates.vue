@@ -164,6 +164,7 @@ const releaseLabel = (value: ProductTemplateUsage['release']) => value === 'stab
       <a-card :bordered="false"><a-statistic title="当前零次使用模板" :value="totals.unused" /></a-card>
       <a-card :bordered="false"><a-statistic title="使用租户数" :value="totals.tenants" /></a-card>
     </div>
+    <div class="split-panels">
     <a-card :bordered="false">
       <div class="toolbar">
         <a-input v-model="keyword" allow-clear class="search-input" placeholder="搜索模板名称、ID、品牌或品类" aria-label="搜索模板" />
@@ -211,14 +212,14 @@ const releaseLabel = (value: ProductTemplateUsage['release']) => value === 'stab
       </a-table>
       <div class="secondary small">更新于 {{ time(report.generatedAt) }}<template v-if="unrecorded"> · {{ unrecorded }} 个租户暂无采集记录</template></div>
     </a-card>
-    <a-card :bordered="false" class="section-card" title="图片灵感模板（按租户 × 模板）">
+    <a-card :bordered="false" title="图片灵感模板（按租户 × 模板）">
       <a-alert type="info" class="section-alert" title="统计口径">
         实际发出图片生成且带了该模板计 1 次，生成失败也计入；预览不计。次数来自各租户已有记录，本页只读汇总。
       </a-alert>
       <a-alert v-if="inspirationIssues.length" type="warning" class="section-alert" :title="inspirationIssues.length + ' 个租户的灵感模板统计读取失败'">
         {{ inspirationIssues.map(item => (item.displayName || item.user) + '：' + item.error).join('；') }}。当前列表未包含这些租户。
       </a-alert>
-      <div class="secondary small">这里按租户分开计数，每一行是一个租户的一个灵感模板，不是上方那种按模板跨租户排行。跟随上方的租户筛选。内置与租户自存模板都列在这里。</div>
+      <div class="secondary small">这里按租户分开计数，每一行是一个租户的一个灵感模板，不是左侧那种按模板跨租户排行。跟随左侧的租户筛选。内置与租户自存模板都列在这里。</div>
       <a-table :data="inspirationRows" row-key="key" :bordered="false" :pagination="{pageSize:20}" :scroll="{x:860}">
         <template #columns>
           <a-table-column title="租户" :width="180"><template #cell="{record}">
@@ -236,6 +237,7 @@ const releaseLabel = (value: ProductTemplateUsage['release']) => value === 'stab
         <template #empty><a-empty description="暂无图片灵感模板使用记录" /></template>
       </a-table>
     </a-card>
+    </div>
   </template>
   <a-drawer :visible="selected !== null" :width="640" title="模板使用明细" :footer="false" @cancel="selectedId = null">
     <template v-if="selected">
