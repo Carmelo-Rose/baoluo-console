@@ -66,6 +66,15 @@ function start(config: GatewayConfig, supervisor: Supervisor, actor: string, lan
 }
 
 describe('targeted Luopan backfill', () => {
+  it('rejects picks preview and start before opening the report ledger or starting a job', () => {
+    const { config } = setup()
+    config.luopan!.dbPath = join(tmpdir(), 'missing-picks-report-ledger.db')
+    const supervisor = new FakeSupervisor(config, { user: 'new', home: '', port: 1, cookies: new Map(), activeSockets: 0, lastActivity: 0, ready: true })
+    expect(() => previewLuopanBackfill(config, 'admin', 'picks', 'new')).toThrow('AI 选品不支持罗盘历史报告补发')
+    expect(() => startLuopanBackfill(config, supervisor, 'admin', 'picks', 'new', 'fingerprint')).toThrow('AI 选品不支持罗盘历史报告补发')
+    expect(supervisor.asked).toEqual([])
+  })
+
   it('selects Beijing today and yesterday in order, targets only the requested user, and audits partial results', async () => {
     const { config } = setup(), fake = await backend(), supervisor = new FakeSupervisor(config, fake.backend)
     const now = Date.parse('2026-11-01T05:00:00Z')

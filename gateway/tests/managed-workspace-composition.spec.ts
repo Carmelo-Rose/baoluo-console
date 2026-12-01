@@ -10,7 +10,7 @@ type LoaderRow = {
   readonly disabled?: boolean
   readonly insert?: readonly LoaderRow[]
   readonly name?: string
-  readonly config?: Readonly<Record<string, JsExpr>>
+  readonly config?: Readonly<Record<string, JsExpr | boolean>>
 }
 
 describe('LAN managed Workspace composition', () => {
@@ -35,12 +35,20 @@ describe('LAN managed Workspace composition', () => {
       '@deepseek-ai/dsh-client-ui-gateway-account',
       '@deepseek-ai/dsh-experimental-luopan-report',
       '@deepseek-ai/dsh-experimental-ui-luopan-report',
+      '@deepseek-ai/dsh-experimental-luopan-report/picks-access',
       '@deepseek-ai/dsh-experimental-feedback-ledger',
       '@deepseek-ai/dsh-entitlement-policy',
     ])
     // Feedback stays on this machine: the upstream session upload row is off.
     expect(rows).toContainEqual({ id: 'session-telemetry-otel', disabled: true })
     expect(inserted.some(row => row.name?.includes('directory-picker') === true)).toBe(false)
+
+    expect(inserted.find(row => row.id === 'luopan-report')?.config).toEqual({
+      tokenFile: { __jsExpr: "process.env.DSH_LUOPAN_TOKEN_FILE || 'gateway/.luopan-internal-token'" },
+      dbPath: { __jsExpr: "process.env.LUOPAN_DB_PATH || 'D:/hyk_sort/apps/luopan/data/compass.db'" },
+      requirePicksAccess: true,
+    })
+    expect(inserted.find(row => row.id === 'luopan-picks-access')).toMatchObject({ disabled: true })
 
     const managed = inserted[0]
     expect(managed?.config).toEqual({

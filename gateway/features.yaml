@@ -74,6 +74,13 @@ features:
     description: 将采集报告送入指定成员的工作区，并在会话中展示。
     rows: [luopan-report, ui-luopan-report]
 
+  - id: luopan-picks
+    kind: service
+    name: AI 选品
+    description: 接收和使用推荐选品及待测清单；同时需要罗盘报告推送权限。
+    defaultOn: false
+    rows: [luopan-picks-access]
+
   - id: script-cut
     kind: chip
     name: 口播去停顿

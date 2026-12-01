@@ -319,6 +319,15 @@ it('preserves the Gateway default-workspace semantics when saving a Luopan recip
   expect(JSON.parse(String(write[1]?.body))).toEqual({recipients:[{user:'member',workspaceName:''}]});
   wrapper.unmount();
 });
+it('allows picks recipients but does not offer report backfill for picks', async () => {
+  const {wrapper,store}=await render(Luopan);
+  store.settings={template:{path:'',source:'config',configPath:''},luopan:{enabled:true,lanes:[{name:'picks',scopePrefixes:[],recipients:[{user:'member',workspaceName:'Reports'}]},{name:'main',scopePrefixes:['reports'],recipients:[{user:'member',workspaceName:'Reports'}]}]},users:data.users,runtime:{}};
+  await flushPromises();
+  expect(wrapper.find('input[aria-label="picks 工作区 1"]').exists()).toBe(true);
+  expect(wrapper.find('[aria-label="picks 历史报告补发"]').exists()).toBe(false);
+  expect(wrapper.find('[aria-label="main 历史报告补发"]').exists()).toBe(true);
+  wrapper.unmount();
+});
 it('backfills only a saved, registered recipient and displays per-batch results', async () => {
   const {wrapper,store}=await render(Luopan);
   store.settings={template:{path:'',source:'config',configPath:''},luopan:{enabled:true,lanes:[{name:'main',scopePrefixes:['reports'],recipients:[{user:'member',workspaceName:'Reports'},{user:'ghost',workspaceName:'Reports'}]}]},users:data.users,runtime:{}};

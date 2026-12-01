@@ -25,8 +25,8 @@ def _decode_visible_menus(value: str | None) -> list[str] | None:
 
 
 def password_hash(password: str) -> str:
-    if not 12 <= len(password) <= 1024:
-        raise ValueError("密码须为 12–1024 个字符")
+    if not 1 <= len(password) <= 1024:
+        raise ValueError("密码须为 1–1024 个字符")
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode(), salt=salt, n=16384, r=8, p=1, dklen=32)
     return f"scrypt:{salt.hex()}:{digest.hex()}"

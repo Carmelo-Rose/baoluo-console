@@ -27,10 +27,12 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { GatewayConfig, LuopanLaneConfig, LuopanRecipientConfig } from './config.ts'
+import { consoleRoleBases, loadConsoleState } from './admin-entitlements.ts'
+import { loadCordisYaml } from './cordis-yaml.ts'
 import { effectiveLuopan } from './console-settings.ts'
 import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
-import type { Supervisor, TenantBackend } from './supervisor.ts'
-import { loadUsers } from './users.ts'
+import { resolveRolePatches, type Supervisor, type TenantBackend } from './supervisor.ts'
+import { loadUsers, type GatewayUser } from './users.ts'
 
 /** The one unauthenticated route this module serves. */
 export const LUOPAN_DELIVERIES_PATH = '/__gw/internal/luopan-deliveries'
@@ -101,6 +103,33 @@ function parseDelivery(raw: string): DeliveryRequest | undefined {
   if (typeof lane !== 'string' || typeof batchId !== 'string') return undefined
   if (!BATCH_ID.test(batchId)) return undefined
   return { lane, batchId }
+}
+
+/** Resolve picks and its report-service prerequisite from tenant startup overlays. */
+function picksEnabled(config: GatewayConfig, user: GatewayUser): boolean {
+  const rolePatches = resolveRolePatches(config, user.name, user.role, consoleRoleBases(loadConsoleState(config)))
+  const requiredRows = ['luopan-picks-access', 'luopan-report', 'ui-luopan-report']
+  const declared = new Set<string>()
+  const disabled = new Map<string, unknown>()
+  const visit = (entries: unknown): void => {
+    if (!Array.isArray(entries)) throw new Error('invalid loader patch entries')
+    for (const entry of entries) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) throw new Error('invalid loader patch entry')
+      const row = entry as Record<string, unknown>
+      if (row.insert !== undefined) visit(row.insert)
+      if (Array.isArray(row.config)) visit(row.config)
+      if (typeof row.id === 'string' && requiredRows.includes(row.id)) {
+        if (typeof row.name === 'string') declared.add(row.id)
+        if (Object.hasOwn(row, 'disabled')) disabled.set(row.id, row.disabled)
+      }
+    }
+  }
+  for (const file of [...config.patches, ...rolePatches]) visit(loadCordisYaml(readFileSync(file, 'utf8')))
+  for (const id of requiredRows) {
+    if (!declared.has(id)) throw new Error(`required picks row ${id} is missing`)
+    if (disabled.has(id) && typeof disabled.get(id) !== 'boolean') throw new Error(`required picks row ${id} has an indeterminate disabled value`)
+  }
+  return requiredRows.every(id => disabled.get(id) !== true)
 }
 
 /** The envelope one tenant backend receives: the delivery plus the lane's pinned mapping for that recipient. */
@@ -217,20 +246,39 @@ export async function handleLuopanDelivery(
   // replays its whole backlog first, so anything but an accepted answer would
   // pile up until somebody registers. `skipped` marks the placeholder ids.
   const registered = loadUsers(config.usersFile)
-  const recipients = lane.recipients.filter(recipient => registered.has(recipient.user))
-  const skipped = lane.recipients.filter(recipient => !registered.has(recipient.user)).map(recipient => recipient.user)
-  if (skipped.length > 0) {
-    console.log(`gateway: luopan lane ${delivery.lane} skipped unregistered recipient(s) ${skipped.join(', ')}`)
+  let recipients = lane.recipients.filter(recipient => registered.has(recipient.user))
+  const unregistered = lane.recipients.filter(recipient => !registered.has(recipient.user)).map(recipient => recipient.user)
+  const denied: string[] = []
+  if (unregistered.length > 0) {
+    console.log(`gateway: luopan lane ${delivery.lane} skipped unregistered recipient(s) ${unregistered.join(', ')}`)
+  }
+  if (delivery.lane === 'picks') {
+    try {
+      recipients = recipients.filter(recipient => {
+        const user = registered.get(recipient.user)!
+        if (picksEnabled(config, user)) return true
+        denied.push(recipient.user)
+        return false
+      })
+    } catch (error) {
+      sendJson(res, 503, { error: `cannot resolve picks access: ${error instanceof Error ? error.message : String(error)}` })
+      return
+    }
+    if (denied.length > 0) console.log(`gateway: luopan lane picks skipped recipients without picks access: ${denied.join(', ')}`)
   }
   if (recipients.length === 0) {
+    const reasons = [
+      ...unregistered.length > 0 ? [`unregistered: ${unregistered.join(', ')}`] : [],
+      ...denied.length > 0 ? [`without picks access: ${denied.join(', ')}`] : [],
+    ]
     sendJson(res, 200, {
       reportId: 'skipped',
       sessionId: 'skipped',
       url: '/',
       skipped: true,
-      reason: skipped.length === 0
+      reason: reasons.length === 0
         ? `lane ${JSON.stringify(delivery.lane)} has no recipients configured; batch dropped`
-        : `lane ${JSON.stringify(delivery.lane)} has no registered recipient yet (${skipped.join(', ')}); batch dropped`,
+        : `lane ${JSON.stringify(delivery.lane)} has no eligible recipient (${reasons.join('; ')}); batch dropped`,
     })
     return
   }

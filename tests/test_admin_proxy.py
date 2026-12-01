@@ -42,8 +42,7 @@ def test_menu_migration_and_legacy_short_password():
         conn.execute("INSERT INTO console_admin VALUES (?, ?, 1, 0, 0, 'epoch')", ("old", f"scrypt:{salt.hex()}:{digest.hex()}"))
     assert admin_accounts.authenticate("old", "old") == "epoch"
     assert admin_accounts.visible_menus("old") is None
-    with pytest.raises(ValueError):
-        admin_accounts.password_hash("old")
+    assert admin_accounts.password_hash("old").startswith("scrypt:")
 
 
 def test_admin_menu_update_preserves_session_and_null_means_all():

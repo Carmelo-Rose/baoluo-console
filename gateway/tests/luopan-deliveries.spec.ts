@@ -9,10 +9,10 @@
  */
 
 import { createServer, IncomingMessage, Server, ServerResponse, type OutgoingHttpHeader, type OutgoingHttpHeaders } from 'node:http'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { loadGatewayConfig, type GatewayConfig } from '../src/config.ts'
@@ -58,6 +58,24 @@ function deployment(options: { lanes?: GatewayConfig['luopan'] extends infer T ?
         },
       },
   } as GatewayConfig
+}
+
+function picksDeployment(): GatewayConfig {
+  const config = deployment({ lanes: { tokenFile: '', dbPath: '', lanes: {
+    picks: { recipients: [{ user: 'dashen', workspace: '' }, { user: 'fupei', workspace: '' }], scopePrefixes: [] },
+    main: { recipients: [{ user: 'fupei', workspace: '' }], scopePrefixes: ['video_order'] },
+  } } })
+  const root = dirname(config.usersFile)
+  const shared = join(root, 'shared.yaml')
+  const base = join(root, 'base.yaml')
+  const overlays = join(root, 'overlays')
+  mkdirSync(overlays)
+  writeFileSync(shared, '- insert:\n    - id: luopan-picks-access\n      name: access-plugin\n      disabled: true\n    - id: luopan-report\n      name: report-plugin\n    - id: ui-luopan-report\n      name: ui-plugin\n')
+  writeFileSync(base, '[]\n')
+  writeFileSync(config.usersFile, 'users:\n  - name: dashen\n    role: enabled-child\n  - name: fupei\n    role: member\n')
+  writeFileSync(join(root, 'console-state.yaml'), 'roles:\n  - name: enabled-child\n    base: member\n')
+  writeFileSync(join(overlays, 'enabled-child.cordis.patch.yml'), '- id: luopan-picks-access\n  disabled: false\n')
+  return { ...config, patches: [shared], rolePatches: { member: [base] }, defaultRole: 'member', consoleOverlayDir: overlays, consoleStateFile: join(root, 'console-state.yaml') }
 }
 
 /**
@@ -193,6 +211,80 @@ async function fakeBackend(replyStatus = 200, replyBody = '{"reportId":"r1","ses
 }
 
 describe('handleLuopanDelivery', () => {
+  it('delivers picks only to an enabled inherited role while leaving reports independent', async () => {
+    const config = picksDeployment()
+    const seen: string[] = []
+    const { backend } = await fakeBackend()
+    const supervisor = supervisorFor(config, backend, seen)
+    const picks = new Recorder()
+    await handleLuopanDelivery(request('POST', { version: 1, lane: 'picks', batchId: 'b1' }, { token: TOKEN }), picks, { config, supervisor })
+    expect(picks.status).toBe(200)
+    expect(seen).toEqual(['dashen'])
+    const report = new Recorder()
+    await handleLuopanDelivery(request('POST', { version: 1, lane: 'main', batchId: 'b2' }, { token: TOKEN }), report, { config, supervisor })
+    expect(report.status).toBe(200)
+    expect(seen).toEqual(['dashen', 'fupei'])
+  })
+
+  it('drops picks when all registered recipients are denied', async () => {
+    const config = picksDeployment()
+    writeFileSync(join(config.consoleOverlayDir, 'enabled-child.cordis.patch.yml'), '- id: luopan-picks-access\n  disabled: true\n')
+    const seen: string[] = []
+    const { backend } = await fakeBackend()
+    const res = new Recorder()
+    await handleLuopanDelivery(request('POST', { version: 1, lane: 'picks', batchId: 'b1' }, { token: TOKEN }), res, { config, supervisor: supervisorFor(config, backend, seen) })
+    expect(res.status).toBe(200)
+    expect(JSON.parse(res.body)).toMatchObject({ skipped: true, reason: expect.stringContaining('no eligible recipient') })
+    expect(JSON.parse(res.body).reason).toContain('without picks access: dashen, fupei')
+    expect(JSON.parse(res.body).reason).not.toContain('unregistered')
+    expect(seen).toEqual([])
+  })
+
+  it('distinguishes unregistered and unauthorized recipients when both are skipped', async () => {
+    const config = picksDeployment()
+    writeFileSync(config.usersFile, 'users:\n  - name: fupei\n    role: member\n')
+    const seen: string[] = []
+    const { backend } = await fakeBackend()
+    const res = new Recorder()
+    await handleLuopanDelivery(request('POST', { version: 1, lane: 'picks', batchId: 'b1' }, { token: TOKEN }), res, { config, supervisor: supervisorFor(config, backend, seen) })
+    expect(res.status).toBe(200)
+    expect(JSON.parse(res.body).reason).toContain('unregistered: dashen')
+    expect(JSON.parse(res.body).reason).toContain('without picks access: fupei')
+    expect(seen).toEqual([])
+  })
+
+  it('does not deliver picks when either report prerequisite is disabled', async () => {
+    for (const id of ['luopan-report', 'ui-luopan-report']) {
+      const config = picksDeployment()
+      writeFileSync(join(config.consoleOverlayDir, 'enabled-child.cordis.patch.yml'), `- id: luopan-picks-access\n  disabled: false\n- id: ${id}\n  disabled: true\n`)
+      const seen: string[] = []
+      const { backend } = await fakeBackend()
+      const res = new Recorder()
+      await handleLuopanDelivery(request('POST', { version: 1, lane: 'picks', batchId: 'b1' }, { token: TOKEN }), res, { config, supervisor: supervisorFor(config, backend, seen) })
+      expect(res.status).toBe(200)
+      expect(JSON.parse(res.body)).toMatchObject({ skipped: true })
+      expect(seen).toEqual([])
+    }
+  })
+
+  it('fails without delivering if a role is unknown or an access row is indeterminate', async () => {
+    const config = picksDeployment()
+    const seen: string[] = []
+    const { backend } = await fakeBackend()
+    const supervisor = supervisorFor(config, backend, seen)
+    writeFileSync(config.usersFile, 'users:\n  - name: dashen\n    role: unknown\n  - name: fupei\n    role: member\n')
+    const unknown = new Recorder()
+    await handleLuopanDelivery(request('POST', { version: 1, lane: 'picks', batchId: 'b1' }, { token: TOKEN }), unknown, { config, supervisor })
+    expect(unknown.status).toBe(503)
+    expect(unknown.body).toContain('unknown')
+    writeFileSync(config.usersFile, 'users:\n  - name: dashen\n    role: enabled-child\n  - name: fupei\n    role: member\n')
+    writeFileSync(join(config.consoleOverlayDir, 'enabled-child.cordis.patch.yml'), '- id: luopan-picks-access\n  disabled: !!js process.env.FLAG\n')
+    const indeterminate = new Recorder()
+    await handleLuopanDelivery(request('POST', { version: 1, lane: 'picks', batchId: 'b1' }, { token: TOKEN }), indeterminate, { config, supervisor })
+    expect(indeterminate.status).toBe(503)
+    expect(seen).toEqual([])
+  })
+
   it('rejects non-POST methods', async () => {
     const res = new Recorder()
     const seen: string[] = []

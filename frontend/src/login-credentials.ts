@@ -9,14 +9,12 @@ export interface LoginCredentials {
 
 /** Format the information an administrator shares with one member. */
 export function loginCredentialsMessage(link: LoginCredentials): string {
+  const password = link.initialPassword === undefined ? '未提供，请联系管理员设置。' : link.initialPassword === null ? '保留原密码，请使用已有密码。' : link.initialPassword;
   return [
-    `${link.displayName || link.name}，你的 Baoluo 登录信息：`,
-    `登录首页：${new URL('/', link.url).href}`,
+    `快捷登录链接：${link.url}`,
     `账户名：${link.name}`,
-    ...(link.displayName ? [`姓名：${link.displayName}（不重名时也可作为用户名）`] : []),
-    link.initialPassword === undefined ? '密码：未提供，请联系管理员设置。' : link.initialPassword === null ? '密码：保留原密码，请使用已有密码。' : `初始密码：${link.initialPassword}`,
-    `一次性登录链接：${link.url}`,
-    `链接有效至 ${new Date(link.expiresAt).toLocaleString('zh-CN')}，请在自己的电脑上打开并完成登录。`,
-    '下次在同一浏览器打开登录首页即可；需要重新登录时可使用账户名和密码。',
+    `姓名：${link.displayName || link.name}（可以用账户名登录）`,
+    `密码：${password}`,
+    `登录首页：${new URL('/', link.url).href}`,
   ].join('\n');
 }

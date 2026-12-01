@@ -7,7 +7,7 @@
  * response a caller actually receives, not on an internal call.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { IncomingMessage, ServerResponse, type OutgoingHttpHeader, type OutgoingHttpHeaders } from 'node:http'
 import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -827,6 +827,18 @@ describe('console-owned settings', () => {
     expect(readFileSync(config.auditFile, 'utf8')).toMatch(/settings\.luopan/u)
   })
 
+  it('rejects picks report-backfill preview and start through the admin API', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const preview = await call(config, 'ann', request('GET', '/__gw/admin/api/settings/luopan/picks/backfill-preview?user=bob'))
+    expect(preview.status).toBe(400)
+    expect(preview.json().error).toContain('AI 选品不支持罗盘历史报告补发')
+    const started = await call(config, 'ann', request('POST', '/__gw/admin/api/settings/luopan/picks/backfill', {
+      origin: `http://${HOST}`, body: { user: 'bob', fingerprint: 'test' },
+    }))
+    expect(started.status).toBe(400)
+    expect(started.json().error).toContain('AI 选品不支持罗盘历史报告补发')
+  })
+
   it('refuses an unknown lane, and hides everything from a non-admin', async () => {
     const config = deployment(ADMIN_AND_MEMBER)
     const unknown = await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/luopan/nope', {
@@ -1039,18 +1051,16 @@ describe('home deletion fails closed', () => {
     mkdirSync(join(home, 'received'), { recursive: true })
     writeFileSync(copy, 'old-copy')
     writeFileSync(join(home, '.gateway-home-owner'), `${ADA}\n`, { mode: 0o600 })
-    chmodSync(config.tenantRoot, 0o555)
-    try {
-      const deleted = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
-      expect(deleted.status).toBe(400)
-      expect(deleted.json().error).toBe('删除标记写失败，账号未删除')
-      expect(String(deleted.json().error)).not.toContain(ADA)
-      expect(loadUsers(config.usersFile).get('bob')?.sessionPrincipalId).toBe(ADA)
-      expect(readFileSync(copy, 'utf8')).toBe('old-copy')
-      expect(existsSync(join(config.tenantRoot, '.home-delete-failed-bob'))).toBe(false)
-    } finally {
-      chmodSync(config.tenantRoot, 0o755)
-    }
+    const marker = join(config.tenantRoot, '.home-delete-failed-bob')
+    mkdirSync(marker)
+    const deleted = await call(config, 'ann', request('DELETE', '/__gw/admin/api/users/bob', { origin: `http://${HOST}` }))
+    expect(deleted.status).toBe(400)
+    expect(deleted.json().error).toBe('删除标记写失败，账号未删除')
+    expect(String(deleted.json().error)).not.toContain(ADA)
+    expect(loadUsers(config.usersFile).get('bob')?.sessionPrincipalId).toBe(ADA)
+    expect(readFileSync(copy, 'utf8')).toBe('old-copy')
+    expect(statSync(marker).isDirectory()).toBe(true)
+    rmSync(marker, { recursive: true })
     writeFileSync(config.usersFile, principals(BOB))
     const pool = new Supervisor(config)
     try {
@@ -1106,15 +1116,15 @@ describe('home deletion fails closed', () => {
   it('stays blocked when a pending marker cannot be removed', async () => {
     const config = deployment(principals())
     mkdirSync(config.tenantRoot, { recursive: true })
-    writeFileSync(join(config.tenantRoot, '.home-delete-failed-bob'), '')
-    chmodSync(config.tenantRoot, 0o555)
+    const marker = join(config.tenantRoot, '.home-delete-failed-bob')
+    mkdirSync(marker)
     const pool = new Supervisor(config)
     try {
       await expect(pool.ensureReady('bob')).rejects.toThrow(/previous home could not be deleted/u)
     } finally {
       pool.shutdown()
-      chmodSync(config.tenantRoot, 0o755)
     }
+    expect(statSync(marker).isDirectory()).toBe(true)
   })
 
   it('claims a legacy home once and refuses a different generation', () => {

@@ -71,7 +71,11 @@
 `tsconfig.json`、`vitest.config.ts`、`.gitignore` 及大部分 `tests/` 来自实验室快照 993040d4（release 中缺失）。
 ## 罗盘历史报告补发
 
+「角色与权限」中的「AI 选品」默认关闭，需按角色开启；使用选品还需要该角色开启「罗盘报告推送」，并在 Gateway 配置 `picks` 线路、在管理台设置收件人。关闭权限后，在线成员重启后端才生效。该权限要求 DSH runtime 的 `@deepseek-ai/dsh-experimental-luopan-report` 同时支持 `requirePicksAccess` 和 `picks-access` 导出；旧版 runtime 无法加载此组合，发布前须将 Gateway 配置和匹配的 DSH runtime 一起构建并验证。
+
 管理台可针对线路中已保存的收件人补发北京时间今天和昨天的冻结批次。管理接口先用 `GET /internal/admin/v1/settings/luopan/<lane>/backfill-preview?user=<登录名>` 查询数量及 fingerprint，再用 `POST /internal/admin/v1/settings/luopan/<lane>/backfill` 和 `{ "user": "登录名", "fingerprint": "预览值" }` 启动任务；通过 `GET /internal/admin/v1/settings/luopan/backfill/<任务ID>` 查看逐批结果。启动时重新查询采集库，若日期、批次或授权配置发生变化则要求重新预览；同成员同线路已有任务运行时返回该任务。仅目标成员接收，操作及最终统计写入审计。
+
+`picks` 线路读取独立的选品库，不支持此历史报告补发；管理台不显示补发操作，预览和启动接口也拒绝该线路。可参考 `gateway.config.example.yaml` 的空收件人示例配置线路，再在管理台选择收件人。
 
 `luopan.dbPath` 应指向采集端的 `compass.db`；未指定时使用 `LUOPAN_DB_PATH`，再回退到 `D:/hyk_sort/apps/luopan/data/compass.db`。Gateway 会把解析后的路径传给租户的 `LUOPAN_DB_PATH`；自定义租户 overlay 必须使用同一个库。变更后重启 Gateway，并按管理台提示重启配置过期的租户后端。任务状态保存在 Gateway 内存，重启后可重新补发：租户按批次去重，已投递的批次不会重复生成报告。失败项不会自动回滚，重新提交可重试。
 

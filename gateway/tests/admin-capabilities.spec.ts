@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { capabilityReviewChanges, reconcileCapabilities } from '../src/admin-capabilities.ts'
 import {
-  consoleRoleBases, loadConsoleState, resolveEntitlementSources, writeRoleEntitlements,
+  consoleRoleBases, loadConsoleState, resolveEntitlementSources, saveConsoleState, writeRoleEntitlements,
   type EntitlementCatalog,
 } from '../src/admin-entitlements.ts'
 import type { GatewayConfig } from '../src/config.ts'
@@ -94,6 +94,26 @@ function effectiveOf(config: GatewayConfig, role: string): ReturnType<typeof res
 const ALL_AVAILABLE = { allow: {}, dailyLimits: {}, resetTimezone: 'Asia/Shanghai' }
 
 describe('reviewing a release default', () => {
+  it('reports and preserves the picks deployment default for both roles', () => {
+    const config = deployment(catalogOf(['gpt-image-2.5']))
+    writeFileSync(config.featureCatalogFile, 'features:\n  - id: luopan-picks\n    kind: service\n    name: AI 选品\n    defaultOn: false\n    rows: [luopan-picks-access]\n')
+    const reviewedCapabilities = { features: {}, entitlements: {} }
+    saveConsoleState(config, { roles: [
+      { name: 'admin', isProtected: true, reviewedCapabilities },
+      { name: 'member', isProtected: true, reviewedCapabilities },
+    ] })
+    reconcileCapabilities(config)
+    const roles = loadConsoleState(config).roles
+    expect(roles.find(role => role.name === 'admin')?.features?.['luopan-picks']).toBe(false)
+    const member = roles.find(role => role.name === 'member')!
+    expect(member.features?.['luopan-picks']).toBe(false)
+    const features = { features: [{ id: 'luopan-picks', name: 'AI 选品', kind: 'service' as const, description: '', defaultOn: false, rows: ['luopan-picks-access'] }] }
+    expect(capabilityReviewChanges(member, features, catalogOf(['gpt-image-2.5']), false, {}))
+      .toContainEqual(expect.objectContaining({ kind: 'feature-added', key: 'luopan-picks', defaultOn: false }))
+    expect(capabilityReviewChanges({ ...member, reviewedCapabilities }, features, catalogOf(['gpt-image-2.5']), true, {}))
+      .toContainEqual(expect.objectContaining({ kind: 'feature-added', key: 'luopan-picks', defaultOn: false }))
+  })
+
   it('marks a new value on an unrestricted axis as available, and withholds it from a restricted non-admin role', () => {
     const catalog = catalogOf(['gpt-image-2.5', 'gpt-image-2.6'])
     const role = {
