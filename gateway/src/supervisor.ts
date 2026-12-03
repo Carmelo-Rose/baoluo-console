@@ -17,6 +17,7 @@ import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { consoleRoleBases, loadConsoleState } from './admin-entitlements.ts'
+import { PROVIDER_INFO, type ModelPolicy } from './admin-models.ts'
 import { isAdminIn } from './admin-authorization.ts'
 import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
 import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, type ReasoningEffort } from './console-settings.ts'
@@ -28,11 +29,12 @@ import { assertTenantHomeClaim, provisionTenantHome } from './tenant-template.ts
 import { ensureTenantProfile } from './tenant-profile.ts'
 import { loadUsers } from './users.ts'
 import { assignNewTenantDefault, tenantDeploymentsFile } from './admin-model-deployments.ts'
-import { resolveTenantLaunch } from './tenant-deployments.ts'
+import { isConversationModel, resolveTenantLaunch } from './tenant-deployments.ts'
 import { closeFrame, SERVICE_RESTART_CLOSE_CODE } from './ws-close.ts'
 
 /** Readiness line printed by packages/bundle/web-app/src/index.ts. */
 const READY_LINE = /^dsh web: (\S+)/m
+const CONVERSATION_MODELS_LINE = /^dsh conversation models v1: (.+)$/m
 
 /** How often idle backends are considered for reaping. */
 const REAP_INTERVAL_MS = 60_000
@@ -152,6 +154,12 @@ export interface TenantBackend {
   starting?: Promise<TenantBackend>
   /** {@link launchSignature} of the running child's composition. */
   signature?: string
+  /** Startup fingerprint limited to changes that still need a restart. */
+  conversationSignature?: string
+  /** Models the current child confirmed from its loaded adapter catalog. */
+  conversationModels?: ReadonlySet<string>
+  /** Registry the current child reads for conversations when registry mode is active. */
+  conversationDeploymentsFile?: string
   /**
    * Spawn count for this record. Exit proof is stored against this number.
    * A resolved proof from an earlier count is not proof that this process exited.
@@ -254,7 +262,12 @@ export function tenantLaunch(
   // Unassigned tenants retain their legacy launch contract. These legacy files
   // are separate from the management plane's model-drafts directory. An
   // explicit assignment below replaces both paths with immutable snapshots.
-  return resolveTenantLaunch({ deploymentsFile: tenantDeploymentsFile(config), tenantRoot: config.tenantRoot,
+  const deploymentsFile = tenantDeploymentsFile(config)
+  delete env.DSH_CONVERSATION_DEPLOYMENTS_FILE
+  if (existsSync(deploymentsFile)) env.DSH_CONVERSATION_DEPLOYMENTS_FILE = deploymentsFile
+  env.DSH_CONVERSATION_MODELS = Object.entries(PROVIDER_INFO)
+    .flatMap(([provider, entry]) => entry.models.map(model => `${provider}/${model.id}`)).join(',')
+  return resolveTenantLaunch({ deploymentsFile, tenantRoot: config.tenantRoot,
     user: record.user, home: record.home, args, env, cwd: config.repoRoot })
 }
 
@@ -266,9 +279,10 @@ export function tenantLaunch(
  * spawn would use now is running on stale roles, features, or entitlements.
  * @param args - the child arguments from {@link tenantLaunch}.
  * @param env - the child environment from {@link tenantLaunch}.
+ * @param conversationLive - the backend can read conversation updates at turn start.
  * @returns a hex digest.
  */
-export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv): string {
+export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv, conversationLive = false): string {
   const hash = createHash('sha256')
   for (const [index, arg] of args.entries()) {
     hash.update(arg).update('\0')
@@ -285,13 +299,39 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv)
     .update('\0').update(env.LUOPAN_DB_PATH ?? '')
     .update('\0').update(env.DSH_GATEWAY_PUBLISHED_DIR ?? '')
     .update('\0').update(env.DEEPSEEK_REASONING_EFFORT ?? '')
-    .update('\0').update(env.DSH_TENANT_RELEASE_ID ?? '').update('\0').update(env.DSH_MODEL_POLICY_REVISION ?? '')
-    .update('\0').update(env.DSH_MODEL_ROUTING_FILE ?? '').update('\0').update(env.DSH_QIANWEN_KEY_FILE ?? '')
-    .update('\0').update(env.DSH_QIANWEN_PLAN_KEY_FILE ?? '')
+    .update('\0').update(env.DSH_TENANT_RELEASE_ID ?? '')
+    .update('\0').update(env.DSH_CONVERSATION_DEPLOYMENTS_FILE ?? '')
     .update('\0').update(env.DSH_BAOLUO_MODEL_REVISION ?? '')
+  if (conversationLive) {
+    for (const part of restartModelPolicy(env)) hash.update('\0').update(part)
+  } else {
+    hash.update('\0').update(env.DSH_MODEL_POLICY_REVISION ?? '')
+      .update('\0').update(env.DSH_MODEL_ROUTING_FILE ?? '').update('\0').update(env.DSH_QIANWEN_KEY_FILE ?? '')
+      .update('\0').update(env.DSH_QIANWEN_PLAN_KEY_FILE ?? '')
+  }
   // DSH_GATEWAY_SHARE_TOKEN is random per launch. Hashing it would mark every
   // running backend stale and restart it on the next admin status poll.
   return hash.digest('hex')
+}
+
+function restartModelPolicy(env: NodeJS.ProcessEnv): (string | Buffer)[] {
+  const file = env.DSH_MODEL_ROUTING_FILE
+  if (!file || !existsSync(file)) return []
+  const data: unknown = JSON.parse(readFileSync(file, 'utf8'))
+  if (typeof data !== 'object' || data === null || !('routes' in data) || typeof data.routes !== 'object' || data.routes === null) {
+    throw new Error('invalid model policy while checking tenant staleness')
+  }
+  const routes: [string, unknown][] = Object.entries(data.routes)
+  const restartRoutes = routes.filter(([slot, route]) => slot !== 'conversation' && route !== null)
+    .sort(([left], [right]) => left.localeCompare(right))
+  if (restartRoutes.length === 0) return []
+  const parts: (string | Buffer)[] = [JSON.stringify(restartRoutes)]
+  for (const [provider, keyFile] of [['qianwen', env.DSH_QIANWEN_KEY_FILE], ['qianwen-plan', env.DSH_QIANWEN_PLAN_KEY_FILE]]) {
+    if (restartRoutes.some(([, route]) => typeof route === 'object' && route !== null && 'provider' in route && route.provider === provider)) {
+      parts.push(keyFile && existsSync(keyFile) ? readFileSync(keyFile) : '<missing>')
+    }
+  }
+  return parts
 }
 
 /** Raised when the concurrency cap is reached and every backend is busy. */
@@ -531,11 +571,32 @@ export class Supervisor {
       // mints a new one in start(); that difference is not part of the signature.
       const shareToken = currentShareToken(backend.user, userPrincipal(this.config, backend.user)) ?? ''
       const { args, env } = this.launchOf(backend, shareToken)
+      if (backend.conversationModels !== undefined && backend.conversationSignature !== undefined) {
+        return launchSignature(args, env, true) !== backend.conversationSignature
+      }
       return launchSignature(args, env) !== backend.signature
     } catch {
       // A role that no longer resolves will refuse the next spawn; flagging
       // it is what gets an operator to look.
       return true
+    }
+  }
+
+  /**
+   * Reject publication when an affected live process cannot use it.
+   * @param tenants - tenant accounts selected by the publication.
+   * @param route - the proposed managed route, or null to inherit the default.
+   * @param registryFile - registry path in registry deployments.
+   */
+  assertConversationModels(tenants: ReadonlySet<string>, route: ModelPolicy['routes']['conversation'], registryFile?: string): void {
+    const model = route === null ? undefined : `${route.provider}/${route.model}`
+    for (const user of tenants) {
+      const backend = this.backends.get(user)
+      if (backend?.child === undefined) continue
+      if (backend.conversationDeploymentsFile !== registryFile || backend.conversationModels === undefined
+        || (model !== undefined && !backend.conversationModels.has(model))) {
+        throw new Error(`租户 ${user} 的运行进程尚未确认支持对话模型热切换${model === undefined ? '' : `（${model}）`}`)
+      }
     }
   }
 
@@ -687,6 +748,13 @@ export class Supervisor {
     }
     const { args, env } = launch
     record.signature = launchSignature(args, env)
+    delete record.conversationModels
+    record.conversationDeploymentsFile = env.DSH_CONVERSATION_DEPLOYMENTS_FILE
+    delete record.conversationSignature
+    if (env.DSH_CONVERSATION_DEPLOYMENTS_FILE !== undefined) {
+      try { record.conversationSignature = launchSignature(args, env, true) }
+      catch (error: unknown) { log.write(`=== cannot fingerprint startup model policy: ${String(error)} ===\n`) }
+    }
     const childEnv: NodeJS.ProcessEnv = { ...env }
     delete childEnv.DSH_RUNNER_PLATFORM
     delete childEnv.DSH_RUNNER_STOP_WAIT_MS
@@ -751,6 +819,17 @@ export class Supervisor {
         log.write(chunk)
         buffered += chunk.toString('utf8')
         const match = READY_LINE.exec(buffered)
+        if (match !== null) {
+          const catalog = CONVERSATION_MODELS_LINE.exec(buffered.slice(0, match.index))?.[1]
+          if (catalog !== undefined) {
+            try {
+              const models: unknown = JSON.parse(catalog)
+              if (Array.isArray(models) && models.every(isConversationModel)) record.conversationModels = new Set(models)
+            } catch (error: unknown) {
+              log.write(`=== invalid conversation model capability: ${String(error)} ===\n`)
+            }
+          }
+        }
         const raw = match?.[1]
         if (raw === undefined) {
           // Retain only what a readiness line split across chunks could need.

@@ -906,13 +906,16 @@ async function dispatchAdminRequest(
       return
     }
     if (path === `${ADMIN_PATH}/api/models/publish-all` && method === 'POST') {
-      await readJson(req)
-      sendJson(res, 200, { ok: true, assignment: publishAllModelPolicy(config, context.user, process.env.DSH_MODEL_DEFAULT_RELEASE) })
+      const body = await readJson(req)
+      const defaultReleaseId = typeof body?.defaultReleaseId === 'string' ? body.defaultReleaseId : process.env.DSH_MODEL_DEFAULT_RELEASE
+      sendJson(res, 200, { ok: true, assignment: publishAllModelPolicy(config, context.user, defaultReleaseId,
+        (tenants, route, file) => context.supervisor.assertConversationModels(tenants, route, file)) })
       return
     }
     if (path === `${ADMIN_PATH}/api/models/publish` && method === 'POST') {
       const body = await readJson(req)
-      sendJson(res, 200, { ok: true, assignment: publishModelPolicy(config, context.user, body?.tenant, body?.releaseId) })
+      sendJson(res, 200, { ok: true, assignment: publishModelPolicy(config, context.user, body?.tenant, body?.releaseId,
+        (tenants, route, file) => context.supervisor.assertConversationModels(tenants, route, file)) })
       return
     }
     if (path === `${ADMIN_PATH}/api/models/credential` && method === 'PUT') {

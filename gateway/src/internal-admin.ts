@@ -25,7 +25,8 @@ export class InternalAdmin {
   private readonly nonces = new Map<string, number>()
   private mutations: Promise<void> = Promise.resolve()
 
-  constructor(private readonly config: GatewayConfig, private readonly supervisor?: Supervisor, private readonly dispatcher?: AdminDispatcher) {
+  constructor(private readonly config: GatewayConfig, private readonly supervisor?: Supervisor, private readonly dispatcher?: AdminDispatcher,
+    private readonly forwardsModelPublication = false) {
     if (config.internalAdmin === undefined) throw new Error('internalAdmin is required')
     this.key = readFileSync(config.internalAdmin.credentialFile, 'utf8').trim()
     if (this.key.length < 32) throw new Error('admin service credential must have at least 32 characters')
@@ -105,6 +106,11 @@ export class InternalAdmin {
     }
     const dispatchMutation = async (): Promise<void> => {
       const endpoint = path.split('?', 1)[0]
+      if (this.forwardsModelPublication && req.method === 'POST'
+        && (endpoint === `${PREFIX}/models/publish` || endpoint === `${PREFIX}/models/publish-all`)) {
+        await dispatch()
+        return
+      }
       if (endpoint !== `${PREFIX}/models` && !endpoint.startsWith(`${PREFIX}/models/`)) {
         await dispatch()
         return

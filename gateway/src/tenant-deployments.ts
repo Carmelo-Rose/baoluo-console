@@ -19,6 +19,8 @@ export interface TenantRelease {
   readonly sourceCli?: string
   /** Original absolute patch path → immutable release patch. */
   readonly patches: Readonly<Record<string, TenantPatchTarget>>
+  /** Managed provider/model pairs verified for conversation hot switching on this release. */
+  readonly conversationModels?: readonly string[]
 }
 
 export interface TenantPolicy {
@@ -76,6 +78,11 @@ function fail(message: string): never { throw new Error(`tenant deployments: ${m
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** Whether a runtime capability names a managed provider and model. */
+export function isConversationModel(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:qianwen|qianwen-plan)\/[a-z0-9][a-z0-9._-]*$/u.test(value)
 }
 
 function exactKeys(value: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): boolean {
@@ -199,12 +206,16 @@ export function validateTenantDeployments(
 
   const releases: Record<string, TenantRelease> = Object.create(null) as Record<string, TenantRelease>
   for (const [id, raw] of Object.entries(value.releases)) {
-    if (!validId(id) || !record(raw) || !exactKeys(raw, ['repoRoot', 'cli', 'cliSha256', 'patches'], ['sourceCli', 'policyRoot'])) {
+    if (!validId(id) || !record(raw) || !exactKeys(raw, ['repoRoot', 'cli', 'cliSha256', 'patches'], ['sourceCli', 'policyRoot', 'conversationModels'])) {
       fail(`release ${JSON.stringify(id)} is invalid`)
     }
     const repoRoot = registryPath(raw.repoRoot, `release ${id} repoRoot`, 'directory', validateAssets)!
     const policyRoot = raw.policyRoot === undefined ? undefined : registryPath(raw.policyRoot, `release ${id} policyRoot`, 'directory', validateAssets)!
     const cli = registryPath(raw.cli, `release ${id} cli`, 'file', validateAssets)!
+    const conversationModels = raw.conversationModels
+    if (conversationModels !== undefined && (!Array.isArray(conversationModels) || !conversationModels.every(isConversationModel))) {
+      fail(`release ${id} has invalid conversation models`)
+    }
     validSha256(raw.cliSha256, `release ${id} cliSha256`)
     if (!isWithin(repoRoot, cli)) fail(`release ${id} cli must be inside repoRoot`)
     if (validateAssets) verifyFile(cli, raw.cliSha256, `release ${id} cli`)
@@ -246,6 +257,7 @@ export function validateTenantDeployments(
       cliSha256: raw.cliSha256,
       ...(sourceCli === undefined ? {} : { sourceCli }),
       patches,
+      ...(conversationModels === undefined ? {} : { conversationModels }),
     }
   }
 
@@ -341,6 +353,7 @@ export function validateTenantDeploymentAssets(
     cliSha256: rawRelease.cliSha256,
     ...(sourceCli === undefined ? {} : { sourceCli }),
     patches,
+    ...(rawRelease.conversationModels === undefined ? {} : { conversationModels: rawRelease.conversationModels }),
   }
   const planKeyFile = rawPolicy.planKeyFile === undefined ? undefined
     : assertSecurePath(rawPolicy.planKeyFile, `policy ${policyRevision} planKeyFile`, 'file', true) ?? resolve(rawPolicy.planKeyFile)
