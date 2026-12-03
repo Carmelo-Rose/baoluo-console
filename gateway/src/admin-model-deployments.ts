@@ -11,6 +11,17 @@ import { readTenantDeployments, validateTenantDeploymentAssets, validateTenantDe
 
 export const tenantDeploymentsFile = (config: GatewayConfig): string => config.tenantDeploymentsFile ?? join(dirname(config.consoleSettingsFile), 'tenant-deployments.json')
 
+/** Checks models advertised by live tenant processes before a registry commit. */
+export type ValidateLiveConversation = (tenants: ReadonlySet<string>, route: ModelPolicy['routes']['conversation'], registryFile?: string) => void
+
+function checkReleaseConversation(id: string, registry: TenantDeploymentRegistry, route: ModelPolicy['routes']['conversation']): void {
+  const models = registry.releases[id]?.conversationModels
+  const model = route === null ? undefined : `${route.provider}/${route.model}`
+  if (models === undefined || (model !== undefined && !models.includes(model))) {
+    throw new Error(`租户运行版本 ${id} 尚未确认支持对话模型热切换${model === undefined ? '' : `（${model}）`}`)
+  }
+}
+
 function locked<T>(file: string, action: () => T): T {
   const protectedDirectory = join(dirname(file), 'model-policies')
   mkdirSync(protectedDirectory, { recursive: true, mode: 0o700 })
@@ -64,9 +75,8 @@ function publicationRegistry(config: GatewayConfig, file: string): TenantDeploym
 }
 
 /** Save one policy snapshot and validate every selected runtime before switching assignments. */
-function publishSnapshot(config: GatewayConfig, file: string, registry: TenantDeploymentRegistry,
+function publishSnapshot(config: GatewayConfig, file: string, registry: TenantDeploymentRegistry, policy: ModelPolicy,
   update: (policyRevision: string) => TenantDeploymentRegistry): string {
-  const policy = readModelPolicy(config)
   // Every provider that a saved route names needs its own key before publishing.
   for (const provider of new Set(Object.values(policy.routes).flatMap(route => route === null ? [] : [route.provider]))) {
     if (!existsSync(modelSecretFile(config, provider))) throw new Error('请先配置模型密钥')
@@ -116,7 +126,8 @@ function publishSnapshot(config: GatewayConfig, file: string, registry: TenantDe
   }
 }
 
-export function publishModelPolicy(config: GatewayConfig, actor: string, tenant: unknown, releaseId: unknown): TenantAssignment {
+export function publishModelPolicy(config: GatewayConfig, actor: string, tenant: unknown, releaseId: unknown,
+  validateLive?: ValidateLiveConversation): TenantAssignment {
   assertAdmin(config, actor)
   if (typeof tenant !== 'string' || !loadUsers(config.usersFile).has(tenant)) throw new Error('请选择已有租户')
   if (typeof releaseId !== 'string') throw new Error('请选择已登记版本')
@@ -128,7 +139,11 @@ export function publishModelPolicy(config: GatewayConfig, actor: string, tenant:
     const previous = registry.assignments[tenant]
     if (previous !== undefined && previous.releaseId !== releaseId) throw new Error('模型发布不能更改租户运行版本')
     validateTenantGatewayCli(registry.releases[releaseId]!, config.dshCli ?? join(config.repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'))
-    const policyRevision = publishSnapshot(config, file, registry, revision => ({ ...registry,
+    const policy = readModelPolicy(config)
+    const route = policy.routes.conversation
+    if (validateLive !== undefined || route !== null) checkReleaseConversation(releaseId, registry, route)
+    validateLive?.(new Set([tenant]), route, file)
+    const policyRevision = publishSnapshot(config, file, registry, policy, revision => ({ ...registry,
       assignments: { ...registry.assignments, [tenant]: { releaseId, policyRevision: revision } },
     }))
     const assignment = { releaseId, policyRevision }
@@ -150,8 +165,7 @@ function legacyKeyFile(config: GatewayConfig, provider: ModelProvider): string {
  * key of every provider a route names. The previous files are kept under
  * model-publish-backups so one publish can be undone by copying them back.
  */
-function publishLegacyModelPolicy(config: GatewayConfig, actor: string): LegacyPublication {
-  const policy = readModelPolicy(config)
+function publishLegacyModelPolicy(config: GatewayConfig, actor: string, policy: ModelPolicy): LegacyPublication {
   const providers = [...new Set(Object.values(policy.routes).flatMap(route => route === null ? [] : [route.provider]))]
   for (const provider of providers) {
     if (!existsSync(modelSecretFile(config, provider))) throw new Error('请先配置模型密钥')
@@ -173,17 +187,28 @@ function publishLegacyModelPolicy(config: GatewayConfig, actor: string): LegacyP
 }
 
 /** Publish saved model choices to all users and set the approved first-launch default. */
-export function publishAllModelPolicy(config: GatewayConfig, actor: string, defaultReleaseId: string | undefined): TenantAssignment | LegacyPublication {
+export function publishAllModelPolicy(config: GatewayConfig, actor: string, defaultReleaseId: string | undefined,
+  validateLive?: ValidateLiveConversation): TenantAssignment | LegacyPublication {
   assertAdmin(config, actor)
   const file = tenantDeploymentsFile(config)
   return locked(file, () => {
     // Without a registry every tenant runs the legacy way: it reads the routing
     // file and the key files next to the console settings at call time.
-    if (readTenantDeployments(file, { validateAssets: false }) === undefined) return publishLegacyModelPolicy(config, actor)
+    const users = loadUsers(config.usersFile)
+    const policy = readModelPolicy(config)
+    if (readTenantDeployments(file, { validateAssets: false }) === undefined) {
+      validateLive?.(new Set(users.keys()), policy.routes.conversation)
+      return publishLegacyModelPolicy(config, actor, policy)
+    }
     const registry = publicationRegistry(config, file)
     const releaseId = approvedDefaultRelease(registry, defaultReleaseId)
-    const users = loadUsers(config.usersFile)
-    const policyRevision = publishSnapshot(config, file, registry, revision => {
+    const route = policy.routes.conversation
+    if (validateLive !== undefined || route !== null) {
+      const affectedReleases = new Set([releaseId, ...Array.from(users.keys(), user => registry.assignments[user]?.releaseId ?? releaseId)])
+      for (const id of affectedReleases) checkReleaseConversation(id, registry, route)
+    }
+    validateLive?.(new Set(users.keys()), route, file)
+    const policyRevision = publishSnapshot(config, file, registry, policy, revision => {
       const assignments = { ...registry.assignments }
       for (const tenant of users.keys()) {
         assignments[tenant] = { releaseId: registry.assignments[tenant]?.releaseId ?? releaseId, policyRevision: revision }

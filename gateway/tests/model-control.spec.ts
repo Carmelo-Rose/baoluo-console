@@ -9,9 +9,9 @@ import { initializeModelPolicy, modelPolicyFile, modelSecretFile } from '../src/
 import { assignNewTenantDefault, tenantDeploymentsFile, publishAllModelPolicy } from '../src/admin-model-deployments.ts'
 import { withConsoleAdmin } from '../src/admin-principal.ts'
 import { createModelControl } from '../src/model-control.ts'
-import type { InternalAdmin } from '../src/internal-admin.ts'
+import { InternalAdmin } from '../src/internal-admin.ts'
 import { readTenantDeployments } from '../src/tenant-deployments.ts'
-import { tenantLaunch, resolveTenantManagedRoots } from '../src/supervisor.ts'
+import { launchSignature, Supervisor, tenantLaunch, resolveTenantManagedRoots } from '../src/supervisor.ts'
 
 const key = 'model-control-test-service-credential-long-enough'
 let root: string, config: GatewayConfig, server: InternalAdmin, base: string
@@ -54,6 +54,75 @@ beforeEach(async () => {
 afterEach(() => { server?.close(); rmSync(root, { recursive: true, force: true }) })
 
 describe('independent model policy publishing', () => {
+  it('keeps the restart indicator for policy slots that still use startup snapshots', () => {
+    const first = join(root, 'first-policy.json')
+    const second = join(root, 'second-policy.json')
+    const keyFile = join(root, 'tenant-key')
+    writeFileSync(keyFile, 'tenant-test-key')
+    const media = { provider: 'qianwen', model: 'qwen3.8-max' }
+    const policy = (model: string, imageToPrompt: typeof media | null) => JSON.stringify({ routes: {
+      conversation: { provider: 'qianwen', model }, imageToPrompt,
+    } })
+    writeFileSync(first, policy('qwen3.8-flash', media))
+    writeFileSync(second, policy('qwen3.8-max', media))
+    const env = { DSH_MODEL_ROUTING_FILE: first, DSH_QIANWEN_KEY_FILE: keyFile, DSH_MODEL_POLICY_REVISION: 'first' }
+    const updated = { ...env, DSH_MODEL_ROUTING_FILE: second, DSH_MODEL_POLICY_REVISION: 'second' }
+    const original = launchSignature([], env, true)
+    expect(launchSignature([], updated, true)).toBe(original)
+    expect(launchSignature([], updated)).not.toBe(launchSignature([], env))
+    writeFileSync(second, policy('qwen3.8-max', null))
+    expect(launchSignature([], updated, true)).not.toBe(original)
+  })
+
+  it('commits a forwarded conversation publication only when every live tenant accepts it', async () => {
+    const registryFile = tenantDeploymentsFile(config)
+    const registry = readTenantDeployments(registryFile)!
+    const models = ['qianwen/qwen3.8-flash', 'qianwen/qwen3.8-max']
+    registry.releases.stable = { ...registry.releases.stable!, conversationModels: models }
+    writeFileSync(registryFile, JSON.stringify(registry))
+    const supervisor = new Supervisor(config)
+    const active = new Set(models.slice(0, 1))
+    const checks: string[][] = []
+    const checkLive = supervisor.assertConversationModels.bind(supervisor)
+    supervisor.assertConversationModels = (tenants, route) => {
+      checkLive(tenants, route)
+      checks.push([...tenants])
+      if (route !== null && !active.has(`${route.provider}/${route.model}`)) throw new Error('existing process does not support the model')
+    }
+    const gateway = new InternalAdmin(config, supervisor)
+    await gateway.listen()
+    const control = createModelControl(config, 'stable', (gateway.server.address() as AddressInfo).port)
+    try {
+      await control.listen()
+      base = `http://127.0.0.1:${(control.server.address() as AddressInfo).port}/internal/admin/v1`
+      const select = (model: string | null) => write('PUT', '/models/route', { slot: 'conversation', model })
+      expect((await select('qwen3.8-flash')).status).toBe(200)
+      const first = await write('POST', '/models/publish-all', {})
+      expect(await first.json()).toMatchObject({ ok: true, assignment: { releaseId: 'stable' } })
+      expect(first.status).toBe(200)
+      const before = readFileSync(registryFile, 'utf8')
+      const snapshots = readdirSync(join(root, 'model-policies'))
+      expect((await select('qwen3.8-max')).status).toBe(200)
+      expect((await write('POST', '/models/publish-all', {})).status).toBe(400)
+      expect(readFileSync(registryFile, 'utf8')).toBe(before)
+      expect(readdirSync(join(root, 'model-policies'))).toEqual(snapshots)
+
+      active.add('qianwen/qwen3.8-max')
+      const second = await write('POST', '/models/publish-all', {})
+      expect(second.status, await second.text()).toBe(200)
+      expect((await select(null)).status).toBe(200)
+      expect((await write('POST', '/models/publish-all', {})).status).toBe(200)
+      const final = readTenantDeployments(registryFile)!
+      expect(checks).toEqual(Array.from({ length: 4 }, () => ['test', 'other', 'unopened']))
+      expect(new Set(Object.values(final.assignments).map(value => value.policyRevision)).size).toBe(1)
+      expect(JSON.parse(readFileSync(final.policies[final.assignments.test!.policyRevision]!.file, 'utf8'))).toMatchObject({ routes: { conversation: null } })
+    } finally {
+      control.close()
+      gateway.close()
+      supervisor.shutdown()
+    }
+  })
+
   it('rejects an incompatible CLI before saving a single-tenant assignment', async () => {
     const inputCli = join(root, 'gateway-cli.js')
     writeFileSync(inputCli, '// gateway')
