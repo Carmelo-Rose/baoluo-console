@@ -109,7 +109,7 @@ function dropGroup(id: string) {
 }
 </script>
 <template>
-  <a-menu v-if="!editing" :selected-keys="[route.path]" :collapsed="collapsed" auto-open-selected @menu-item-click="navigate">
+  <a-menu v-if="!editing" class="app-menu" :selected-keys="[route.path]" :collapsed="collapsed" auto-open-selected @menu-item-click="navigate">
     <template v-for="group in groups" :key="group.id">
       <a-menu-item-group v-if="group.title" :title="group.title">
         <a-menu-item v-for="item in group.items" :key="item.key"><template #icon><component :is="item.icon" /></template>{{ item.title }}<a-tag v-if="item.key === '/baoluo/status' && store.stale.length && !collapsed" size="small" color="orange" class="nav-count">{{ store.stale.length }}</a-tag></a-menu-item>
