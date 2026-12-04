@@ -256,6 +256,8 @@ export function tenantLaunch(
   delete env.DSH_GATEWAY_USER
   delete env.DSH_GATEWAY_SHARE_TOKEN
   delete env.DSH_GATEWAY_INTERNAL_URL
+  delete env.DSH_VIDEO_REMAKE_ENABLED
+  if (config.videoRemake !== undefined) env.DSH_VIDEO_REMAKE_ENABLED = '1'
   env.DSH_GATEWAY_USER = record.user
   env.DSH_GATEWAY_SHARE_TOKEN = token
   env.DSH_GATEWAY_INTERNAL_URL = `http://127.0.0.1:${String(config.listenPort)}`
@@ -298,6 +300,7 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv,
   hash.update(env.DSH_GATEWAY_ADMIN ?? '').update('\0').update(env.DSH_LUOPAN_SCOPE_PREFIXES ?? '')
     .update('\0').update(env.LUOPAN_DB_PATH ?? '')
     .update('\0').update(env.DSH_GATEWAY_PUBLISHED_DIR ?? '')
+    .update('\0').update(env.DSH_VIDEO_REMAKE_ENABLED ?? '')
     .update('\0').update(env.DEEPSEEK_REASONING_EFFORT ?? '')
     .update('\0').update(env.DSH_TENANT_RELEASE_ID ?? '')
     .update('\0').update(env.DSH_CONVERSATION_DEPLOYMENTS_FILE ?? '')

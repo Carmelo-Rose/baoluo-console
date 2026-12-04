@@ -10,6 +10,7 @@
     "@deepseek-ai/dsh-tool-product-compliance",
     "@deepseek-ai/dsh-tool-product-pipeline",
     "@deepseek-ai/dsh-ui-product-compliance",
-    "@deepseek-ai/dsh-ui-product-pipeline"
+    "@deepseek-ai/dsh-ui-product-pipeline",
+    "@deepseek-ai/dsh-video-remake"
   ]
 }

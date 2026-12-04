@@ -56,7 +56,7 @@ function page(title: string, body: string): string {
 
 /**
  * Render the login form.
- * @param returnTo - signed report destination preserved in the form.
+ * @param returnTo - signed destination preserved in the form.
  * @param error - message to show above the form, when a previous attempt failed.
  * @returns a complete HTML document.
  */
@@ -95,7 +95,7 @@ export function renderLinkConfirmPage(label: string, token: string, current?: st
 
 /**
  * Render the "already signed in" page: who you are, and the way out.
- * @param returnTo - signed report destination preserved through logout.
+ * @param returnTo - signed destination preserved through logout.
  * @param reportDenied - show the account-switch explanation.
  * @param user - the current session subject, as shown (display name and login name).
  * @returns a complete HTML document.

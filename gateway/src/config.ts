@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
-import { isValidRole } from './users.ts'
+import { isSessionPrincipalId, isValidRole, isValidUsername } from './users.ts'
+import { windowsDriveDirectory } from './video-remake-jalen.ts'
 
 /** Absolute path of the `gateway/` directory holding this source tree. */
 export const GATEWAY_DIR = resolve(fileURLToPath(import.meta.url), '../..')
@@ -53,8 +54,35 @@ export interface LuopanConfig {
   lanes: Readonly<Record<string, LuopanLaneConfig>>
 }
 
+/** Daily Session target and published material paths for newly accepted requests. */
+export interface VideoRemakeJalenConfig {
+  operator: string
+  operatorPrincipal: string
+  workspaceId: string
+  workDir: string
+  workClientDir: string
+  deliveryClientDir: string
+}
+
+/** Optional manual video remake intake and delivery for an explicit account set. */
+export interface VideoRemakeConfig {
+  submitters: readonly string[]
+  operators: readonly string[]
+  stateDir: string
+  deliveryDir: string
+  notificationTokenFile: string
+  deliveryTokenFile?: string
+  deliveryOperator?: string
+  maxSourceBytes: number
+  maxImageBytes: number
+  maxJobBytes: number
+  jalen?: VideoRemakeJalenConfig
+}
+
 /** Fully resolved deployment settings. */
 export interface GatewayConfig {
+  /** Disabled when absent. */
+  videoRemake?: VideoRemakeConfig
   /** Bind address of the public listener. */
   listenHost: string
   /** Bind port of the public listener. */
@@ -245,6 +273,54 @@ function readRecipients(entry: Record<string, unknown>, where: string): LuopanRe
   return recipients
 }
 
+function readVideoRemake(parsed: Record<string, unknown>, configPath: string): VideoRemakeConfig | undefined {
+  if (parsed.videoRemake === undefined) return undefined
+  const raw = section(parsed, 'videoRemake')
+  const submitters = readStringList(raw, 'submitters', [])
+  const operators = readStringList(raw, 'operators', [])
+  if (submitters.length === 0 || operators.length === 0
+    || [...submitters, ...operators].some(name => !isValidUsername(name))) {
+    throw new Error('gateway config: videoRemake requires explicit submitter and operator accounts')
+  }
+  const path = (key: string): string => {
+    const value = readString(raw, key, '')
+    if (value === '') throw new Error(`gateway config: videoRemake.${key} is required`)
+    return resolve(configPath, value)
+  }
+  const stateDir = path('stateDir')
+  const deliveryDir = path('deliveryDir')
+  if (stateDir === deliveryDir) throw new Error('gateway config: videoRemake state and delivery directories must differ')
+  const notificationTokenFile = path('notificationTokenFile')
+  const deliveryTokenFile = raw.deliveryTokenFile === undefined ? undefined : path('deliveryTokenFile')
+  const deliveryOperator = readString(raw, 'deliveryOperator', '')
+  if ((deliveryTokenFile !== undefined && (!operators.includes(deliveryOperator) || deliveryTokenFile === notificationTokenFile))
+    || (deliveryTokenFile === undefined && deliveryOperator !== '')) {
+    throw new Error('gateway config: videoRemake delivery bearer needs a distinct token file and a configured operator')
+  }
+  let jalen: VideoRemakeJalenConfig | undefined
+  if (raw.jalen !== undefined) {
+    const lane = section(raw, 'jalen')
+    const operator = readString(lane, 'operator', '')
+    const operatorPrincipal = readString(lane, 'operatorPrincipal', '')
+    const workspaceId = readString(lane, 'workspaceId', '')
+    const workSetting = readString(lane, 'workDir', '')
+    const workClientDir = windowsDriveDirectory(readString(lane, 'workClientDir', workSetting))
+    const deliveryClientDir = windowsDriveDirectory(readString(lane, 'deliveryClientDir', deliveryDir))
+    if (!operators.includes(operator) || !isSessionPrincipalId(operatorPrincipal) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(workspaceId)
+      || workSetting === '' || workClientDir === undefined || workClientDir.length + 37 > 512 || deliveryClientDir === undefined) {
+      throw new Error('gateway config: videoRemake.jalen requires a configured operator with account principal, workspace ID, work directory and client drive paths')
+    }
+    jalen = { operator, operatorPrincipal, workspaceId, workDir: resolve(configPath, workSetting), workClientDir, deliveryClientDir }
+  }
+  return { submitters, operators, stateDir, deliveryDir, notificationTokenFile,
+    ...(deliveryTokenFile === undefined ? {} : { deliveryTokenFile, deliveryOperator }),
+    ...(jalen === undefined ? {} : { jalen }),
+    maxSourceBytes: readNumber(raw, 'maxSourceMiB', 512, 1, 2048) * 1024 * 1024,
+    maxImageBytes: readNumber(raw, 'maxImageMiB', 20, 1, 100) * 1024 * 1024,
+    maxJobBytes: readNumber(raw, 'maxJobMiB', 600, 1, 4096) * 1024 * 1024,
+  }
+}
+
 /**
  * Read and validate the deployment configuration.
  * @param file - config path; defaults to `gateway/gateway.config.yaml`.
@@ -268,6 +344,7 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
   const admin = section(parsed, 'admin')
   const luopan = section(parsed, 'luopan')
   const internal = section(parsed, 'internalAdmin')
+  const videoRemake = readVideoRemake(parsed, resolve(file, '..'))
   if (internal.host !== undefined && internal.host !== '127.0.0.1') throw new Error('internalAdmin.host must be 127.0.0.1')
 
   // Validate business role names before tenant policy composition.
@@ -294,6 +371,7 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
   const portSpan = readNumber(backends, 'portSpan', 512, 1, 65_535 - basePort)
 
   return {
+    ...(videoRemake === undefined ? {} : { videoRemake }),
     listenHost: readString(listen, 'host', '0.0.0.0'),
     listenPort: readNumber(listen, 'port', 9090, 1, 65_535),
     tenantRoot,
