@@ -98,7 +98,7 @@ function archive(bytes: Buffer) {
 afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }) })
 
 describe('deployment bundle', () => {
-  it('packs the same bytes twice and covers the eleven audited packages', () => {
+  it('packs the same bytes twice and includes the pipelined packages', () => {
     const first = fixture()
     const second = fixture()
     const packed = pack(first)

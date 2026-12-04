@@ -76,6 +76,20 @@ session:
   # How long an unused one-time login link stays valid (1-720).
   loginLinkHours: 72
 
+# Optional pilot. Omit this section until the matching DSH runtime is installed.
+# videoRemake:
+#   submitters: [member-login]
+#   operators: [operator-login]
+#   stateDir: D:\path\to\private-video-remake-state
+#   deliveryDir: P:\团队空间\包罗\【Agent生成导出-待审】\视频复刻
+#   notificationTokenFile: D:\path\to\private\video-remake-notification.token
+#   # Optional, scoped to the configured operator's claimed jobs.
+#   deliveryTokenFile: D:\path\to\private\video-remake-delivery.token
+#   deliveryOperator: operator-login
+#   maxSourceMiB: 512
+#   maxImageMiB: 20
+#   maxJobMiB: 600
+
 admin:
   # Business roles used for tenant policy and the account menu's management link.
   # Console administrator accounts are separate and are initialized in Console.

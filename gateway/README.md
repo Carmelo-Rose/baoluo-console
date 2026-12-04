@@ -38,6 +38,18 @@
 
 当前租户仍共用 Windows 账号，未增加操作系统账号隔离。上线与回滚只替换程序、启动入口和部署配置，不能恢复旧业务数据覆盖新的用户、设置或租户会话。
 
+## 视频复刻待办
+
+启用示例配置中的 videoRemake，并使用包含 @deepseek-ai/dsh-video-remake 的配套 DSH 运行时。submitters 和 operators 填写 users.yaml 中带有效 sessionPrincipalId 的登录名。提交账号只能写入自己的任务。负责人登录后打开 /video-remake/inbox，核对材料、领取任务、下载素材并复制任务说明，再到本机 Codex 手动启动。
+
+下次登记任务时，网关会清理该提交账号超过 24 小时未更新的上传草稿和已上传的草稿素材。正在上传或等待原会话确认的任务保留供重试。
+
+stateDir 用于 SQLite 任务记录和已提交的原始素材。将它放在受限目录，避免与面向租户的 deliveryDir 重叠。deliveryDir 是租户和负责人的共享目录。提交与交付需要原会话确认，任务 ID 用于重试去重。替换账号后，旧任务不会投递到新账号。Web 入口按已鉴权账号限制访问；部署仍受单一 Windows 服务账户的文件隔离限制。
+
+Windows 通知接收端用 notificationTokenFile 对应的专用凭据读取 GET /api/video-remake/notifications。响应只有待领取任务的 ID、替换方式和创建时间。每个凭据文件保存一个独立的随机令牌，客户端和 Gateway 都使用受限文件权限，网络访问应走受信任的连接。可选的 deliveryTokenFile 仅允许 deliveryOperator 交付该账号已经领取的任务，且必须与通知凭据不同。
+
+负责人把已验收的 MP4 存入共享目录。在待办填写文件名时，Gateway 检查自己能读取终稿。Windows 服务看不到负责人的 P 盘时，由本机发布程序先验证终稿，再通过专用交付令牌登记路径。显式交付请求对同一任务调用 POST /api/video-remake/jobs/:jobId/deliver，正文为 {"filename":"07-换产品-15秒.mp4"}。重试使用同一个文件名。Gateway 只向原会话发送配置的目录和文件名。
+
 ## 商品模板统计
 
 签名管理接口 `GET /internal/admin/v1/product-template-usage` 汇总注册租户的 `<tenantRoot>/<登录名>/storages/product_template_usage.json`，可通过 `?tenant=<登录名>` 查询单个注册租户。租户身份取自 Gateway 登录名及目录，不以 Workbench `workspaceId` 区分 Baoluo 租户；同一租户、同一模板的多个 workspace 计数相加。读取不启动后端，不改写文件，离线租户也参与统计。

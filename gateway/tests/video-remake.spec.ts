@@ -1,0 +1,275 @@
+import { createHmac } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { loadGatewayConfig, type GatewayConfig, type VideoRemakeConfig } from '../src/config.ts'
+import { Gateway } from '../src/server.ts'
+import { GATEWAY_COOKIE, mintSession } from '../src/session-cookie.ts'
+import { issueShareToken, revokeShareToken } from '../src/share-token.ts'
+import { Supervisor, type TenantBackend } from '../src/supervisor.ts'
+import { hashPassword } from '../src/users.ts'
+import { VideoRemake, VIDEO_REMAKE_EVENT_PATH } from '../src/video-remake.ts'
+
+const ownerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+const newOwnerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
+const operatorId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'
+const otherId = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1'
+const jobId = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1'
+const prefix = '/api/video-remake'
+const notifyToken = 'notify-' + 'a'.repeat(32)
+const deliveryToken = 'delivery-' + 'b'.repeat(32)
+const source = { role: 'source', name: '原视频.mp4', size: 3, mediaType: 'video/mp4' }
+const product = { role: 'product', name: '产品图.png', size: 4, mediaType: 'image/png' }
+const request = { jobId, sessionId: 'session-existing', mode: 'product', notes: '保留字幕', files: [source, product] }
+const roots: string[] = []
+const servers: Server[] = []
+const stores: VideoRemake[] = []
+const supervisors: Supervisor[] = []
+
+function listen(listener: (req: IncomingMessage, res: ServerResponse) => void): Promise<number> {
+  const server = createServer(listener)
+  servers.push(server)
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
+  })
+}
+
+afterEach(async () => {
+  vi.useRealTimers()
+  revokeShareToken('submitter')
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => { server.close(() => resolve()) })
+  }
+  for (const store of stores.splice(0)) store.close()
+  for (const supervisor of supervisors.splice(0)) supervisor.shutdown()
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function bearer(token: string): Record<string, string> { return { authorization: 'Bearer ' + token } }
+function users(principal: string): string {
+  return 'users:\n  - name: submitter\n    sessionPrincipalId: ' + principal
+    + '\n  - name: operator\n    sessionPrincipalId: ' + operatorId
+    + '\n  - name: other\n    sessionPrincipalId: ' + otherId + '\n'
+}
+
+async function deployment() {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-video-remake-'))
+  roots.push(root)
+  const usersFile = join(root, 'users.yaml')
+  writeFileSync(usersFile, users(ownerId))
+  const settings: VideoRemakeConfig = {
+    submitters: ['submitter', 'other'], operators: ['operator'],
+    stateDir: join(root, 'state'), deliveryDir: join(root, 'shared'),
+    notificationTokenFile: join(root, 'notify-key'), deliveryTokenFile: join(root, 'delivery-key'),
+    deliveryOperator: 'operator', maxSourceBytes: 1024, maxImageBytes: 64, maxJobBytes: 2048,
+  }
+  mkdirSync(settings.deliveryDir)
+  writeFileSync(settings.notificationTokenFile, notifyToken)
+  writeFileSync(settings.deliveryTokenFile!, deliveryToken)
+  const received: Array<{ url: string | undefined; authorization: string | undefined; body: unknown }> = []
+  let ack: object = { ok: true }
+  const backendPort = await listen((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      received.push({ url: req.url, authorization: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(ack))
+    })
+  })
+  const backend: TenantBackend = {
+    user: 'submitter', port: backendPort, home: root, cookies: new Map(), activeSockets: 0, lastActivity: 0, ready: true,
+  }
+  const supervisor = new class extends Supervisor {
+    override async ensureReady(user: string): Promise<TenantBackend> {
+      expect(user).toBe('submitter')
+      return backend
+    }
+  }({ usersFile, tenantRoot: join(root, 'tenants') } as GatewayConfig)
+  supervisors.push(supervisor)
+  const token = issueShareToken('submitter', ownerId)
+  let store = new VideoRemake(settings, usersFile, supervisor)
+  stores.push(store)
+  const port = await listen((req, res) => {
+    const actor = req.headers['x-test-identity']
+    void store.handle(req, res, new URL(req.url!, 'http://127.0.0.1'), typeof actor === 'string' ? actor : undefined)
+  })
+  const origin = 'http://127.0.0.1:' + port
+  const call = (path: string, method: string, actor?: string, body?: object, headers?: Record<string, string>) =>
+    fetch(origin + path, { method, headers: { origin,
+      ...(actor === undefined ? {} : { 'x-test-identity': actor }),
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+  const upload = (index: number, body: Buffer, actor = 'submitter', id = jobId) => fetch(origin + prefix + '/jobs/' + id + '/files/' + index, {
+    method: 'PUT', headers: { origin, 'x-test-identity': actor, 'content-type': 'application/octet-stream' }, body,
+  })
+  return { call, upload, settings, received, usersFile, token,
+    setReply: (reply: object) => { ack = reply },
+    restart: () => { store.close(); store = new VideoRemake(settings, usersFile, supervisor); stores.push(store) },
+  }
+}
+
+describe('manual video remake', () => {
+  it('checks the actual Gateway sign-in each time and never proxies the private callback', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gateway-video-remake-public-'))
+    roots.push(root)
+    const configFile = join(root, 'gateway.yaml')
+    writeFileSync(configFile, 'videoRemake:\n  submitters: [submitter]\n  operators: [operator]\n'
+      + '  stateDir: private\n  deliveryDir: shared\n  notificationTokenFile: notify.token\n')
+    const config = loadGatewayConfig(configFile)
+    config.listenPort = 0
+    config.listenHost = '127.0.0.1'
+    config.tenantRoot = join(root, 'tenants')
+    config.usersFile = join(root, 'users.yaml')
+    delete config.internalAdmin
+    const password = 'local-operator-test'
+    writeFileSync(config.usersFile, users(ownerId).replace('name: operator\n',
+      `name: operator\n    password: ${await hashPassword(password)}\n`))
+    const secret = Buffer.alloc(32, 7)
+    const gateway = new Gateway(config, secret)
+    try {
+      await gateway.listen()
+      const endpoint = 'http://127.0.0.1:' + (gateway['server'].address() as AddressInfo).port
+      const signed = (user: string, principal: string): { cookie: string } =>
+        ({ cookie: GATEWAY_COOKIE + '=' + mintSession(secret, user, config.sessionMaxAgeMs, principal).value })
+      expect(await (await fetch(endpoint + prefix + '/access')).json()).toEqual({ submit: false, operator: false })
+      expect(await (await fetch(endpoint + prefix + '/access', { headers: signed('submitter', ownerId) })).json())
+        .toEqual({ submit: true, operator: false })
+      expect((await fetch(endpoint + '/video-remake/inbox', { headers: signed('submitter', ownerId) })).status).toBe(404)
+      const signedOut = await fetch(endpoint + '/video-remake/inbox', { redirect: 'manual' })
+      expect(signedOut.status).toBe(302)
+      const login = new URL(signedOut.headers.get('location')!, endpoint)
+      expect(login.pathname).toBe('/__gw/login')
+      const returnTo = login.searchParams.get('returnTo')
+      expect(returnTo).toBeTruthy()
+      expect(await (await fetch(login)).text()).toContain(`name="returnTo" value="${returnTo}"`)
+      const signIn = (target: string) => fetch(login, { method: 'POST', redirect: 'manual',
+        body: new URLSearchParams({ user: 'operator', password, returnTo: target }) })
+      expect((await signIn('https://evil.invalid')).headers.get('location')).toBe('/')
+      const signedIn = await signIn(returnTo!)
+      expect(signedIn.headers.get('location')).toBe('/video-remake/inbox')
+      const cookie = signedIn.headers.get('set-cookie')!.split(';', 1)[0]!
+      const inbox = await fetch(endpoint + '/video-remake/inbox', { headers: { cookie } })
+      expect(inbox.status).toBe(200)
+      expect(await inbox.text()).toContain('复刻待办')
+      expect((await fetch(endpoint + VIDEO_REMAKE_EVENT_PATH, {
+        method: 'POST', headers: signed('operator', operatorId),
+      })).status).toBe(404)
+    } finally {
+      gateway.close()
+    }
+  })
+
+  it('makes a complete request visible only after the original Session acknowledges it', async () => {
+    const { call, upload, received, token, setReply } = await deployment()
+    expect(await (await call(prefix + '/access', 'GET', 'submitter')).json()).toEqual({ submit: true, operator: false })
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', request, { origin: 'http://other.invalid' })).status).toBe(403)
+    expect(await (await call(prefix + '/jobs', 'POST', 'submitter', request)).json()).toEqual({ id: jobId, stage: 'staging' })
+    expect((await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).status).toBe(409)
+    expect((await upload(0, Buffer.from('123'), 'other')).status).toBe(404)
+    expect((await upload(0, Buffer.from('1234'))).status).toBe(413)
+    expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
+    expect((await upload(1, Buffer.from('4567'))).ok).toBe(true)
+    setReply({ ok: false })
+    expect((await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).status).toBe(502)
+    expect(await (await call(prefix + '/notifications', 'GET', undefined, undefined, bearer(notifyToken))).json()).toEqual({ jobs: [] })
+    setReply({ ok: true })
+    expect(await (await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).json()).toEqual({ id: jobId, stage: 'pending' })
+    expect(received).toHaveLength(2)
+    expect(received[1]).toEqual({
+      url: VIDEO_REMAKE_EVENT_PATH,
+      authorization: 'Bearer ' + createHmac('sha256', token).update('video-remake-event-v1').digest('hex'),
+      body: { jobId, sessionId: 'session-existing', mode: 'product', stage: 'submitted' },
+    })
+    expect(await (await call(prefix + '/notifications', 'GET', undefined, undefined, bearer(notifyToken))).json()).toEqual({
+      jobs: [{ id: jobId, mode: 'product', createdAt: expect.any(String) }],
+    })
+    expect((await call(prefix + '/jobs/' + jobId + '/files/1', 'GET', 'submitter')).status).toBe(404)
+    expect(await (await call(prefix + '/jobs/' + jobId + '/files/1', 'GET', 'operator')).text()).toBe('4567')
+    const preview = await call(prefix + '/jobs/' + jobId + '/files/0?inline=1', 'GET', 'operator', undefined, { range: 'bytes=1-' })
+    expect(preview.status).toBe(206)
+    expect(preview.headers.get('content-range')).toBe('bytes 1-2/3')
+    expect(await preview.text()).toBe('23')
+  })
+
+  it('reclaims inactive staging slots without discarding a submission awaiting acknowledgement', async () => {
+    vi.setSystemTime(new Date('2026-10-01T00:00:00Z'))
+    const { call, upload, settings, setReply } = await deployment()
+    const abandoned = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'
+    const fresh = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc3'
+    const start = (id: string) => call(prefix + '/jobs', 'POST', 'submitter', { ...request, jobId: id })
+    const files = join(settings.stateDir, 'materials')
+    expect((await start(abandoned)).ok).toBe(true)
+    expect((await upload(0, Buffer.from('123'), 'submitter', abandoned)).ok).toBe(true)
+    expect((await start(fresh)).ok).toBe(true)
+    expect((await upload(0, Buffer.from('123'), 'submitter', fresh)).ok).toBe(true)
+    expect((await start(jobId)).ok).toBe(true)
+    expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
+    expect((await upload(1, Buffer.from('4567'))).ok).toBe(true)
+    setReply({ ok: false })
+    expect((await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).status).toBe(502)
+
+    vi.setSystemTime(new Date('2026-10-01T23:00:00Z'))
+    expect((await start(fresh)).ok).toBe(true)
+    for (let index = 4; index <= 12; index++) {
+      expect((await start(`cccccccc-cccc-4ccc-8ccc-${index.toString(16).padStart(12, '0')}`)).ok).toBe(true)
+    }
+    const next = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc4'
+    expect((await start(next)).status).toBe(429)
+    expect(existsSync(join(files, abandoned))).toBe(true)
+
+    vi.setSystemTime(new Date('2026-10-02T01:00:00Z'))
+    expect(await (await start(next)).json()).toEqual({ id: next, stage: 'staging' })
+    expect(existsSync(join(files, abandoned))).toBe(false)
+    expect((await call(prefix + '/jobs/' + abandoned + '/submit', 'POST', 'submitter')).status).toBe(404)
+    expect(await (await start(fresh)).json()).toEqual({ id: fresh, stage: 'staging' })
+    expect(existsSync(join(files, fresh, '0'))).toBe(true)
+    expect(await (await start(jobId)).json()).toEqual({ id: jobId, stage: 'submitting' })
+    expect(existsSync(join(files, jobId, '0'))).toBe(true)
+    setReply({ ok: true })
+    expect(await (await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).json())
+      .toEqual({ id: jobId, stage: 'pending' })
+  })
+
+  it('accepts the local publisher after a claim even when the Gateway cannot access the share', async () => {
+    const { call, upload, received, settings, restart } = await deployment()
+    await call(prefix + '/jobs', 'POST', 'submitter', request)
+    await upload(0, Buffer.from('123'))
+    await upload(1, Buffer.from('4567'))
+    expect((await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).ok).toBe(true)
+    const delivery = { filename: '07-换产品-15秒.mp4' }
+    const path = prefix + '/jobs/' + jobId + '/deliver'
+    expect((await call(path, 'POST', undefined, delivery, bearer(notifyToken))).status).toBe(401)
+    expect((await call(path, 'POST', undefined, delivery, bearer(deliveryToken))).status).toBe(409)
+    expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'operator')).ok).toBe(true)
+    expect((await call(path, 'POST', 'operator', { filename: '../secret.mp4' })).status).toBe(400)
+    expect((await call(path, 'POST', 'operator', delivery)).status).toBe(409)
+    rmdirSync(settings.deliveryDir)
+    expect(await (await call(path, 'POST', 'operator', delivery)).json()).toEqual({ error: '网关无法打开交付目录，请用本机发布终稿' })
+    const reply = { id: jobId, stage: 'delivered', filename: delivery.filename, directory: settings.deliveryDir }
+    expect(await (await call(path, 'POST', undefined, delivery, bearer(deliveryToken))).json()).toEqual(reply)
+    expect(received[1]?.body).toEqual({ jobId, sessionId: 'session-existing', mode: 'product',
+      stage: 'delivered', filename: delivery.filename, directory: settings.deliveryDir })
+    restart()
+    expect(await (await call(path, 'POST', 'operator', delivery)).json()).toEqual(reply)
+    expect(received).toHaveLength(2)
+  })
+
+  it('withholds files, notifications, and delivery after the original account is replaced', async () => {
+    const { call, upload, received, usersFile } = await deployment()
+    await call(prefix + '/jobs', 'POST', 'submitter', request)
+    await upload(0, Buffer.from('123'))
+    await upload(1, Buffer.from('4567'))
+    expect((await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).ok).toBe(true)
+    writeFileSync(usersFile, users(newOwnerId))
+    expect(await (await call(prefix + '/notifications', 'GET', undefined, undefined, bearer(notifyToken))).json()).toEqual({ jobs: [] })
+    expect((await call(prefix + '/jobs/' + jobId + '/files/0', 'GET', 'operator')).status).toBe(409)
+    expect((await call(prefix + '/jobs/' + jobId + '/deliver', 'POST', 'operator', { filename: 'out.mp4' })).status).toBe(409)
+    expect(received).toHaveLength(1)
+  })
+})

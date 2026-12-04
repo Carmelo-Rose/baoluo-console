@@ -1,5 +1,6 @@
-/** Signed, same-origin report destinations preserved through login and account switching. */
+/** Signed, same-origin destinations preserved through login and account switching. */
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { VIDEO_REMAKE_INBOX_PATH } from './video-remake.ts'
 
 /**
  * Accept only the report page coordinates, never an external redirect.
@@ -17,13 +18,13 @@ export function reportDestination(value: string): string | undefined {
 }
 
 /**
- * Sign a report return target for one gateway-session lifetime.
+ * Sign a local return target for one gateway-session lifetime.
  * @param secret - gateway signing key.
- * @param destination - normalized report URL.
+ * @param destination - normalized report URL or the video-remake inbox path.
  * @param maxAgeMs - deployment session lifetime.
  * @returns signed form value.
  */
-export function signReportReturn(secret: Buffer, destination: string, maxAgeMs: number): string {
+export function signLoginReturn(secret: Buffer, destination: string, maxAgeMs: number): string {
   const payload = Buffer.from(JSON.stringify({ destination, expires: Date.now() + maxAgeMs })).toString('base64url')
   return `${payload}.${createHmac('sha256', secret).update(payload).digest('base64url')}`
 }
@@ -32,9 +33,9 @@ export function signReportReturn(secret: Buffer, destination: string, maxAgeMs: 
  * Verify a return target before displaying or redirecting to it.
  * @param secret - gateway signing key.
  * @param value - untrusted form or query value.
- * @returns local report URL, or absence for invalid/expired values.
+ * @returns local allowed URL, or absence for invalid or expired values.
  */
-export function verifyReportReturn(secret: Buffer, value: string | null): string | undefined {
+export function verifyLoginReturn(secret: Buffer, value: string | null): string | undefined {
   if (value === null || value.length > 2048) return undefined
   const parts = value.split('.')
   if (parts.length !== 2) return undefined
@@ -48,5 +49,5 @@ export function verifyReportReturn(secret: Buffer, value: string | null): string
   if (typeof parsed !== 'object' || parsed === null) return undefined
   const { destination, expires } = parsed as Record<string, unknown>
   if (typeof destination !== 'string' || typeof expires !== 'number' || expires < Date.now()) return undefined
-  return reportDestination(destination)
+  return destination === VIDEO_REMAKE_INBOX_PATH ? destination : reportDestination(destination)
 }

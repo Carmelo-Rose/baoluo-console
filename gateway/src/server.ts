@@ -33,13 +33,14 @@ import { consumeLoginLink, LOGIN_LINK_PATH, peekLoginLink } from './login-links.
 import { renderAccountPage, renderLinkConfirmPage, renderLoginPage, renderStatusPage, renderWaitingPage } from './login-page.ts'
 import { handleLuopanDelivery, LUOPAN_DELIVERIES_PATH } from './luopan-deliveries.ts'
 import { handleReportShare, REPORT_SHARES_PATH } from './report-shares.ts'
-import { reportDestination, signReportReturn, verifyReportReturn } from './report-return.ts'
+import { reportDestination, signLoginReturn, verifyLoginReturn } from './login-return.ts'
 import { proxyHttp, proxyUpgrade } from './proxy.ts'
 import {
   clearedSessionCookie, GATEWAY_COOKIE, mintSession, readCookie, serializeSessionCookie, verifySession,
 } from './session-cookie.ts'
 import { BackendsBusyError, Supervisor } from './supervisor.ts'
 import { labelOf, loadUsers, resolveLoginUser, verifyPassword } from './users.ts'
+import { isVideoRemakePath, sendDisabledVideoRemake, VideoRemake, VIDEO_REMAKE_EVENT_PATH, VIDEO_REMAKE_INBOX_PATH } from './video-remake.ts'
 
 /** Cap on the login form body; anything larger is not a login. */
 const MAX_BODY_BYTES = 8192
@@ -135,10 +136,12 @@ export class Gateway {
   private readonly server: Server
   private readonly supervisor: Supervisor
   private readonly internal?: InternalAdmin
+  private readonly videoRemake?: VideoRemake
 
   constructor(private readonly config: GatewayConfig, private readonly secret: Buffer) {
     this.supervisor = new Supervisor(config)
     if (config.internalAdmin !== undefined) this.internal = new InternalAdmin(config, this.supervisor)
+    if (config.videoRemake !== undefined) this.videoRemake = new VideoRemake(config.videoRemake, config.usersFile, this.supervisor)
     this.server = createServer((req, res) => {
       this.handle(req, res).catch((error: unknown) => {
         this.fail(res, error)
@@ -180,6 +183,7 @@ export class Gateway {
     this.internal?.close()
     this.server.closeAllConnections()
     this.server.close()
+    this.videoRemake?.close()
   }
 
   /** The subject of a valid cookie; a response renews a shorter issued lifetime. */
@@ -201,6 +205,16 @@ export class Gateway {
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const requestUrl = new URL(req.url ?? '/', 'http://gateway.invalid')
     const path = requestUrl.pathname
+    if (path === VIDEO_REMAKE_EVENT_PATH) { res.writeHead(404); res.end(); return }
+    if (isVideoRemakePath(path)) {
+      if (this.videoRemake === undefined) sendDisabledVideoRemake(req, res, path)
+      else {
+        const actor = this.sessionUser(req, res)
+        if (path === VIDEO_REMAKE_INBOX_PATH && req.method === 'GET' && actor === undefined) this.redirectToLogin(res, path)
+        else await this.videoRemake.handle(req, res, requestUrl, actor)
+      }
+      return
+    }
     if (isAdminPath(path) && this.config.internalAdmin !== undefined) {
       if (req.method === 'GET' && (path === '/__gw/admin' || path === '/__gw/admin/')) {
         redirect(res, this.config.internalAdmin.consoleUrl)
@@ -209,7 +223,7 @@ export class Gateway {
     }
     if (path.startsWith('/internal/admin/')) { res.writeHead(404); res.end(); return }
     const returnValue = requestUrl.searchParams.get('returnTo')
-    const returnTo = verifyReportReturn(this.secret, returnValue) === undefined ? '' : returnValue!
+    const returnTo = verifyLoginReturn(this.secret, returnValue) === undefined ? '' : returnValue!
     if (path === LOGIN_PATH) {
       if (req.method === 'GET' || req.method === 'HEAD') {
         const current = this.sessionUser(req, res)
@@ -297,7 +311,7 @@ export class Gateway {
       const session = new URL(destination, 'http://gateway.invalid').searchParams.get('session')!
       const laneName = session.slice('luopan-'.length, -11)
       if (effectiveLuopan(this.config)?.lanes[laneName]?.recipients.some(recipient => recipient.user === user) !== true) {
-        const signed = signReportReturn(this.secret, destination, this.config.sessionMaxAgeMs)
+        const signed = signLoginReturn(this.secret, destination, this.config.sessionMaxAgeMs)
         sendHtml(res, 403, renderAccountPage(labelOf(loadUsers(this.config.usersFile), user), signed, true))
         return
       }
@@ -314,7 +328,7 @@ export class Gateway {
     }
     const form = new URLSearchParams(body)
     const returnValue = form.get('returnTo')
-    const destination = verifyReportReturn(this.secret, returnValue)
+    const destination = verifyLoginReturn(this.secret, returnValue)
     const returnTo = destination === undefined ? '' : returnValue!
     const name = (form.get('user') ?? '').trim()
     const password = form.get('password') ?? ''
@@ -403,13 +417,16 @@ export class Gateway {
   private refuse(req: IncomingMessage, res: ServerResponse, path: string): void {
     const navigational = (req.method === 'GET' || req.method === 'HEAD') && !path.startsWith('/api')
     if (navigational) {
-      const destination = reportDestination(req.url ?? '/')
-      const returnTo = destination === undefined ? undefined : signReportReturn(this.secret, destination, this.config.sessionMaxAgeMs)
-      redirect(res, returnTo === undefined ? LOGIN_PATH : `${LOGIN_PATH}?${new URLSearchParams({ returnTo })}`)
+      this.redirectToLogin(res, reportDestination(req.url ?? '/'))
       return
     }
     res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
     res.end('gateway: sign in at /__gw/login\n')
+  }
+
+  private redirectToLogin(res: ServerResponse, destination?: string): void {
+    const returnTo = destination === undefined ? undefined : signLoginReturn(this.secret, destination, this.config.sessionMaxAgeMs)
+    redirect(res, returnTo === undefined ? LOGIN_PATH : `${LOGIN_PATH}?${new URLSearchParams({ returnTo })}`)
   }
 
   /**
