@@ -48,7 +48,7 @@ stateDir 用于 SQLite 任务记录和已提交的原始素材。将它放在受
 
 Windows 通知接收端用 notificationTokenFile 对应的专用凭据读取 GET /api/video-remake/notifications。响应只有待领取任务的 ID、替换方式和创建时间。每个凭据文件保存一个独立的随机令牌，客户端和 Gateway 都使用受限文件权限，网络访问应走受信任的连接。可选的 deliveryTokenFile 仅允许 deliveryOperator 交付该账号已经领取的任务，且必须与通知凭据不同。
 
-负责人把已验收的 MP4 存入共享目录。在待办填写文件名时，Gateway 检查自己能读取终稿。Windows 服务看不到负责人的 P 盘时，由本机发布程序先验证终稿，再通过专用交付令牌登记路径。显式交付请求对同一任务调用 POST /api/video-remake/jobs/:jobId/deliver，正文为 {"filename":"07-换产品-15秒.mp4"}。重试使用同一个文件名。Gateway 只向原会话发送配置的目录和文件名。
+负责人把已验收的 MP4 存入待办显示的交付目录，在「终稿文件名」填写带扩展名的文件名，例如 `07-换产品-15秒.mp4`。Gateway 检查自己能读取终稿。Windows 服务看不到负责人的 P 盘时，由本机发布程序先验证终稿，再通过专用交付令牌登记路径。显式交付请求对同一任务调用 POST /api/video-remake/jobs/:jobId/deliver，正文为 {"filename":"07-换产品-15秒.mp4"}。重试使用同一个文件名。Gateway 只向原会话发送配置的目录和文件名。
 
 ## 商品模板统计
 

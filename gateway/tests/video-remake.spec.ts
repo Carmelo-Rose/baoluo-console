@@ -141,6 +141,9 @@ describe('manual video remake', () => {
       expect(await (await fetch(endpoint + prefix + '/access', { headers: signed('submitter', ownerId) })).json())
         .toEqual({ submit: true, operator: false })
       expect((await fetch(endpoint + '/video-remake/inbox', { headers: signed('submitter', ownerId) })).status).toBe(404)
+      const submitterJobs = await fetch(endpoint + prefix + '/jobs', { headers: signed('submitter', ownerId) })
+      expect(submitterJobs.status).toBe(404)
+      expect(await submitterJobs.json()).toEqual({ error: 'not found' })
       const signedOut = await fetch(endpoint + '/video-remake/inbox', { redirect: 'manual' })
       expect(signedOut.status).toBe(302)
       const login = new URL(signedOut.headers.get('location')!, endpoint)
@@ -157,6 +160,8 @@ describe('manual video remake', () => {
       const inbox = await fetch(endpoint + '/video-remake/inbox', { headers: { cookie } })
       expect(inbox.status).toBe(200)
       expect(await inbox.text()).toContain('复刻待办')
+      expect(await (await fetch(endpoint + prefix + '/jobs', { headers: { cookie } })).json())
+        .toEqual({ jobs: [], deliveryDirectory: config.videoRemake?.deliveryDir })
       expect((await fetch(endpoint + VIDEO_REMAKE_EVENT_PATH, {
         method: 'POST', headers: signed('operator', operatorId),
       })).status).toBe(404)
@@ -248,7 +253,9 @@ describe('manual video remake', () => {
     expect((await call(path, 'POST', undefined, delivery, bearer(deliveryToken))).status).toBe(409)
     expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'operator')).ok).toBe(true)
     expect((await call(path, 'POST', 'operator', { filename: '../secret.mp4' })).status).toBe(400)
-    expect((await call(path, 'POST', 'operator', delivery)).status).toBe(409)
+    const missing = await call(path, 'POST', 'operator', delivery)
+    expect(missing.status).toBe(409)
+    expect(await missing.json()).toEqual({ error: '请确认终稿已放入交付目录，且文件名和 .mp4 扩展名完整' })
     rmdirSync(settings.deliveryDir)
     expect(await (await call(path, 'POST', 'operator', delivery)).json()).toEqual({ error: '网关无法打开交付目录，请用本机发布终稿' })
     const reply = { id: jobId, stage: 'delivered', filename: delivery.filename, directory: settings.deliveryDir }

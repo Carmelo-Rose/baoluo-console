@@ -290,7 +290,7 @@ export class VideoRemake {
       return
     }
     if (path === API + '/jobs' && method === 'GET' && operates && actor !== undefined) {
-      sendJson(res, 200, { jobs: this.operatorJobs(actor) }); return
+      sendJson(res, 200, { jobs: this.operatorJobs(actor), deliveryDirectory: this.settings.deliveryDir }); return
     }
     if (path === API + '/jobs' && method === 'POST' && submits && actor !== undefined) {
       assertSameOrigin(req.headers, method)
@@ -548,7 +548,9 @@ export class VideoRemake {
       throw new VideoRemakeError(409, '交付目录与素材存储重叠')
     }
     const entry = await lstat(join(root, filename)).catch(() => undefined)
-    if (entry?.isFile() !== true || entry.size === 0) throw new VideoRemakeError(409, '在交付目录中找不到该成片')
+    if (entry?.isFile() !== true || entry.size === 0) {
+      throw new VideoRemakeError(409, '请确认终稿已放入交付目录，且文件名和 .mp4 扩展名完整')
+    }
   }
 
   private async download(req: IncomingMessage, res: ServerResponse, job: JobRow, operator: Account, index: number, inline: boolean): Promise<void> {
