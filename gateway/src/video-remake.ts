@@ -620,9 +620,12 @@ export class VideoRemake {
       return { id, stage: 'delivered', filename: job.filename, directory: job.directory }
     }
     const target = this.jalenJob(id)
-    const filename = requestedFilename ?? (target === undefined
-      ? undefined
-      : await this.readDeliveryFilename(target.work_dir, id))
+    const recordedFilename = job.stage === 'delivering' ? job.filename ?? undefined
+      : target === undefined ? undefined : await this.readDeliveryFilename(target.work_dir, id)
+    if (target !== undefined && requestedFilename !== undefined && recordedFilename !== requestedFilename) {
+      throw new VideoRemakeError(409, '终稿文件名与本任务的 delivery.json 不匹配')
+    }
+    const filename = recordedFilename ?? requestedFilename
     if (filename === undefined) throw new VideoRemakeError(400, '请提供此任务的终稿文件名')
     if (job.stage === 'delivering' && job.filename !== filename) throw new VideoRemakeError(409, '请用同一个终稿重试交付')
     const directory = job.directory ?? target?.delivery_client_dir ?? this.settings.deliveryDir

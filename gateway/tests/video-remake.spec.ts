@@ -283,6 +283,7 @@ describe('manual video remake', () => {
     writeFileSync(join(material, 'delivery.json'), JSON.stringify({ version: 1, jobId: 'wrong-job', filename: 'other.mp4' }))
     expect((await call(deliverPath, 'POST', 'operator', {})).status).toBe(409)
     writeFileSync(join(material, 'delivery.json'), JSON.stringify({ version: 1, jobId, filename: '07-终稿.mp4' }))
+    expect((await call(deliverPath, 'POST', 'operator', { filename: 'other.mp4' })).status).toBe(409)
     expect(await (await call(deliverPath, 'POST', 'operator', {})).json())
       .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片' })
     await vi.waitFor(() => expect(received).toHaveLength(5))
