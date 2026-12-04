@@ -89,6 +89,14 @@ session:
 #   maxSourceMiB: 512
 #   maxImageMiB: 20
 #   maxJobMiB: 600
+#   jalen:
+#     operator: operator-login
+#     operatorPrincipal: 00000000-0000-4000-8000-000000000000
+#     workspaceId: replace-with-registered-workspace-id
+#     workDir: P:\团队空间\包罗\【Agent生成导出-待审】\视频复刻\work
+#     # Set these aliases only when the service reads the same share at a different path.
+#     # workClientDir: P:\团队空间\包罗\【Agent生成导出-待审】\视频复刻\work
+#     # deliveryClientDir: P:\团队空间\包罗\【Agent生成导出-待审】\视频复刻
 
 admin:
   # Business roles used for tenant policy and the account menu's management link.

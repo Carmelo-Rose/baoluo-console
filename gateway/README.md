@@ -50,6 +50,14 @@ Windows 通知接收端用 notificationTokenFile 对应的专用凭据读取 GET
 
 负责人把已验收的 MP4 存入待办显示的交付目录，在「终稿文件名」填写带扩展名的文件名，例如 `07-换产品-15秒.mp4`。Gateway 检查自己能读取终稿。Windows 服务看不到负责人的 P 盘时，由本机发布程序先验证终稿，再通过专用交付令牌登记路径。显式交付请求对同一任务调用 POST /api/video-remake/jobs/:jobId/deliver，正文为 {"filename":"07-换产品-15秒.mp4"}。重试使用同一个文件名。Gateway 只向原会话发送配置的目录和文件名。
 
+### Jalen 接单日会话
+
+启用 videoRemake.jalen 前，先在指定负责人账号的 Baoluo 工作区注册中找到目标 workspaceId，并填写登录名、账号 sessionPrincipalId 和该工作区 ID。Gateway 以服务机本地日期记录首次提交时间。任务接收后绑定具体账号、工作区和日期，后续重试沿用这条记录。旧待办继续走原来的待办页。
+
+workDir 是工作单根目录。预先创建目录并验证 Gateway 服务账号可读写、负责人可从本机读取。`workClientDir` 是负责人读取同一目录的盘符路径，`deliveryClientDir` 是负责人和租户读取终稿的盘符路径。服务和客户端使用同一盘符路径时可以省略这两项。
+
+完整素材按任务写入 workDir 下同名子目录，request.json 包含任务编号、要求及角色对应的相对素材路径。只有工作单就绪并确认负责人日会话已保存，Windows 提醒才显示这项待办。关闭或重启 Gateway 后，按已保存任务补发待办和交付状态。负责人打开 Codex 后亲自发起任务，在原 Baoluo 日会话确认交付；关闭的租户会话也会收到同一条交付信息。Windows 接收端可按 tools/video-remake-notifier/README.md 在负责人登录的服务机桌面配置自动运行。
+
 ## 商品模板统计
 
 签名管理接口 `GET /internal/admin/v1/product-template-usage` 汇总注册租户的 `<tenantRoot>/<登录名>/storages/product_template_usage.json`，可通过 `?tenant=<登录名>` 查询单个注册租户。租户身份取自 Gateway 登录名及目录，不以 Workbench `workspaceId` 区分 Baoluo 租户；同一租户、同一模板的多个 workspace 计数相加。读取不启动后端，不改写文件，离线租户也参与统计。

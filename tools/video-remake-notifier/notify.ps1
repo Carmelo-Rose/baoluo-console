@@ -4,6 +4,7 @@ param(
     [Uri]$BaoluoUrl,
     [ValidateRange(5, 300)]
     [int]$PollSeconds = 15,
+    [string]$TokenFile,
     [switch]$Once
 )
 
@@ -45,7 +46,7 @@ function Write-State([string]$Path, [Collections.Generic.HashSet[string]]$Pendin
     }
 }
 
-function Get-PendingIds([Uri]$Url, [hashtable]$Headers) {
+function Get-PendingJobs([Uri]$Url, [hashtable]$Headers) {
     try {
         $request = @{
             Uri = $Url
@@ -71,13 +72,25 @@ function Get-PendingIds([Uri]$Url, [hashtable]$Headers) {
     if ($null -eq $reply -or $null -eq $reply.PSObject.Properties['jobs'] -or $reply.jobs -isnot [array]) {
         throw 'Baoluo 返回了无效的任务列表。'
     }
-    $ids = @(foreach ($job in $reply.jobs) {
+    $jobs = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    foreach ($job in $reply.jobs) {
         if ($null -eq $job -or $null -eq $job.PSObject.Properties['id']) {
             throw 'Baoluo 返回了缺少编号的任务。'
         }
-        $job.id
-    })
-    return ,(Read-JobIds $ids)
+        $id = $job.id
+        if ($id -isnot [string] -or $id -cnotmatch '\A[A-Za-z0-9._:-]{1,128}\z' -or $jobs.ContainsKey($id)) {
+            throw 'Baoluo 返回了无效或重复的任务编号。'
+        }
+        $path = '/video-remake/inbox'
+        if ($null -ne $job.PSObject.Properties['openPath']) {
+            $path = $job.openPath
+            if ($path -isnot [string] -or $path -cnotmatch '\A/video-remake/daily/\d{4}-\d{2}-\d{2}\z') {
+                throw 'Baoluo 返回了无效的待办地址。'
+            }
+        }
+        $jobs.Add($id, $path)
+    }
+    return ,$jobs
 }
 
 function Show-PendingToast([string[]]$JobIds, [Uri]$InboxUrl, [string]$SourceId) {
@@ -108,9 +121,13 @@ if (!$BaoluoUrl.IsAbsoluteUri -or $BaoluoUrl.Scheme -notin 'http', 'https' -or
     $BaoluoUrl.UserInfo -or $BaoluoUrl.Query -or $BaoluoUrl.Fragment -or $BaoluoUrl.AbsolutePath -ne '/') {
     throw '请填写 Baoluo 的 HTTP 或 HTTPS 站点地址。'
 }
-$token = [Environment]::GetEnvironmentVariable('BAOLUO_REMAKE_NOTIFICATION_TOKEN')
+$token = if ($TokenFile) {
+    [IO.File]::ReadAllText($TokenFile).Trim()
+} else {
+    [Environment]::GetEnvironmentVariable('BAOLUO_REMAKE_NOTIFICATION_TOKEN')
+}
 if ($token -cnotmatch '\A[A-Za-z0-9._~+/-]+=*\z') {
-    throw '请设置 BAOLUO_REMAKE_NOTIFICATION_TOKEN。'
+    throw '请检查提醒令牌文件或 BAOLUO_REMAKE_NOTIFICATION_TOKEN。'
 }
 
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
@@ -118,7 +135,6 @@ if ($token -cnotmatch '\A[A-Za-z0-9._~+/-]+=*\z') {
 
 $origin = $BaoluoUrl.GetLeftPart([UriPartial]::Authority)
 $pollUrl = [Uri]"$origin/api/video-remake/notifications"
-$inboxUrl = [Uri]"$origin/video-remake/inbox"
 $headers = @{ Authorization = "Bearer $token" }
 $stateDir = Join-Path $env:LOCALAPPDATA 'Baoluo\video-remake-notifier'
 [void][IO.Directory]::CreateDirectory($stateDir)
@@ -144,11 +160,14 @@ try {
 
     do {
         try {
-            $pending = Get-PendingIds $pollUrl $headers
+            $jobs = Get-PendingJobs $pollUrl $headers
+            $pending = Read-JobIds @($jobs.Keys)
             if (!$pending.SetEquals($known)) {
                 $newIds = @($pending | Where-Object { !$known.Contains($_) } | Sort-Object -CaseSensitive)
                 if ($newIds.Length -gt 0) {
-                    Show-PendingToast $newIds $inboxUrl $source.Substring(0, 16)
+                    foreach ($day in ($newIds | Group-Object { $jobs[$_] })) {
+                        Show-PendingToast @($day.Group) ([Uri]::new([Uri]$origin, [string]$day.Name)) $source.Substring(0, 16)
+                    }
                 }
                 Write-State $statePath $pending
                 $known = $pending

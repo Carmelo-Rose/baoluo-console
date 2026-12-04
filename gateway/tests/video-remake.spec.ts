@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -12,6 +12,7 @@ import { issueShareToken, revokeShareToken } from '../src/share-token.ts'
 import { Supervisor, type TenantBackend } from '../src/supervisor.ts'
 import { hashPassword } from '../src/users.ts'
 import { VideoRemake, VIDEO_REMAKE_EVENT_PATH } from '../src/video-remake.ts'
+import { VIDEO_REMAKE_OPERATOR_EVENT_PATH } from '../src/video-remake-jalen.ts'
 
 const ownerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
 const newOwnerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
@@ -41,6 +42,7 @@ function listen(listener: (req: IncomingMessage, res: ServerResponse) => void): 
 afterEach(async () => {
   vi.useRealTimers()
   revokeShareToken('submitter')
+  revokeShareToken('operator')
   for (const server of servers.splice(0)) {
     server.closeAllConnections()
     await new Promise<void>(resolve => { server.close(() => resolve()) })
@@ -57,42 +59,50 @@ function users(principal: string): string {
     + '\n  - name: other\n    sessionPrincipalId: ' + otherId + '\n'
 }
 
-async function deployment() {
+async function deployment(jalen = false) {
   const root = mkdtempSync(join(tmpdir(), 'gateway-video-remake-'))
   roots.push(root)
   const usersFile = join(root, 'users.yaml')
   writeFileSync(usersFile, users(ownerId))
   const settings: VideoRemakeConfig = {
-    submitters: ['submitter', 'other'], operators: ['operator'],
+    submitters: ['submitter', 'other'], operators: jalen ? ['operator', 'other'] : ['operator'],
     stateDir: join(root, 'state'), deliveryDir: join(root, 'shared'),
     notificationTokenFile: join(root, 'notify-key'), deliveryTokenFile: join(root, 'delivery-key'),
     deliveryOperator: 'operator', maxSourceBytes: 1024, maxImageBytes: 64, maxJobBytes: 2048,
+    ...(jalen ? { jalen: { operator: 'operator', operatorPrincipal: operatorId, workspaceId: 'workspace-approved',
+      workDir: join(root, 'shared', 'work'), workClientDir: 'Q:\\成片\\工作单', deliveryClientDir: 'Q:\\成片' } } : {}),
   }
-  mkdirSync(settings.deliveryDir)
+  mkdirSync(settings.jalen?.workDir ?? settings.deliveryDir, { recursive: true })
   writeFileSync(settings.notificationTokenFile, notifyToken)
   writeFileSync(settings.deliveryTokenFile!, deliveryToken)
   const received: Array<{ url: string | undefined; authorization: string | undefined; body: unknown }> = []
   let ack: object = { ok: true }
+  let operatorAck = true
   const backendPort = await listen((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', (chunk: Buffer) => chunks.push(chunk))
     req.on('end', () => {
-      received.push({ url: req.url, authorization: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) })
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      received.push({ url: req.url, authorization: req.headers.authorization, body })
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify(ack))
+      res.end(JSON.stringify(req.url !== VIDEO_REMAKE_OPERATOR_EVENT_PATH ? ack
+        : operatorAck ? { ok: true, sessionId: 'video-remake-' + body.date } : { ok: false }))
     })
   })
   const backend: TenantBackend = {
     user: 'submitter', port: backendPort, home: root, cookies: new Map(), activeSockets: 0, lastActivity: 0, ready: true,
   }
+  const operatorBackend: TenantBackend = { ...backend, user: 'operator', cookies: new Map() }
   const supervisor = new class extends Supervisor {
     override async ensureReady(user: string): Promise<TenantBackend> {
+      if (jalen && user === 'operator') return operatorBackend
       expect(user).toBe('submitter')
       return backend
     }
   }({ usersFile, tenantRoot: join(root, 'tenants') } as GatewayConfig)
   supervisors.push(supervisor)
   const token = issueShareToken('submitter', ownerId)
+  const operatorToken = issueShareToken('operator', operatorId)
   let store = new VideoRemake(settings, usersFile, supervisor)
   stores.push(store)
   const port = await listen((req, res) => {
@@ -108,8 +118,10 @@ async function deployment() {
   const upload = (index: number, body: Buffer, actor = 'submitter', id = jobId) => fetch(origin + prefix + '/jobs/' + id + '/files/' + index, {
     method: 'PUT', headers: { origin, 'x-test-identity': actor, 'content-type': 'application/octet-stream' }, body,
   })
-  return { call, upload, settings, received, usersFile, token,
+  return { call, upload, settings, received, usersFile, token, operatorToken,
     setReply: (reply: object) => { ack = reply },
+    setOperatorReply: (reply: boolean) => { operatorAck = reply },
+    operatorSession: (actor: string, date: string) => store.operatorDailySession(actor, date),
     restart: () => { store.close(); store = new VideoRemake(settings, usersFile, supervisor); stores.push(store) },
   }
 }
@@ -165,6 +177,15 @@ describe('manual video remake', () => {
       expect((await fetch(endpoint + VIDEO_REMAKE_EVENT_PATH, {
         method: 'POST', headers: signed('operator', operatorId),
       })).status).toBe(404)
+      const daily = '/video-remake/daily/2026-12-04'
+      const dailyResponse = await fetch(endpoint + daily, { redirect: 'manual' })
+      const dailySignIn = new URL(dailyResponse.headers.get('location')!, endpoint)
+      expect(dailySignIn.pathname).toBe('/__gw/login')
+      expect((await signIn(dailySignIn.searchParams.get('returnTo')!)).headers.get('location')).toBe(daily)
+      expect((await fetch(endpoint + daily, { redirect: 'manual', headers: signed('submitter', ownerId) })).status).toBe(403)
+      expect((await fetch(endpoint + VIDEO_REMAKE_OPERATOR_EVENT_PATH, {
+        method: 'POST', headers: signed('operator', operatorId),
+      })).status).toBe(404)
     } finally {
       gateway.close()
     }
@@ -200,6 +221,111 @@ describe('manual video remake', () => {
     expect(preview.status).toBe(206)
     expect(preview.headers.get('content-range')).toBe('bytes 1-2/3')
     expect(await preview.text()).toBe('23')
+  })
+
+  it('pins an accepted request to the local day, publishes complete work, and waits for the operator receipt', async () => {
+    const beforeMidnight = new Date(2026, 11, 4, 23, 59, 59)
+    vi.setSystemTime(beforeMidnight)
+    const { call, upload, received, settings, operatorToken, setOperatorReply, restart, operatorSession } = await deployment(true)
+    setOperatorReply(false)
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', request)).ok).toBe(true)
+    expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
+    expect((await upload(1, Buffer.from('4567'))).ok).toBe(true)
+    expect((await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).ok).toBe(true)
+    await vi.waitFor(() => expect(received).toHaveLength(2))
+    const notify = async () => (await call(prefix + '/notifications', 'GET', undefined, undefined, bearer(notifyToken))).json()
+    expect(await notify()).toEqual({ jobs: [] })
+    expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'operator')).status).toBe(404)
+    const material = join(settings.jalen!.workDir, jobId)
+    expect(readdirSync(material).sort()).toEqual(['product-1.png', 'request.json', 'source-1.mp4'])
+    const manifest = readFileSync(join(material, 'request.json'), 'utf8')
+    expect(JSON.parse(manifest)).toEqual({
+      version: 1, jobId, mode: 'product', notes: '保留字幕', submittedAt: beforeMidnight.toISOString(),
+      files: [
+        { role: 'source', path: 'source-1.mp4', originalName: source.name, size: 3, mediaType: 'video/mp4' },
+        { role: 'product', path: 'product-1.png', originalName: product.name, size: 4, mediaType: 'image/png' },
+      ],
+    })
+    expect(readFileSync(join(material, 'source-1.mp4'), 'utf8')).toBe('123')
+    expect(readFileSync(join(material, 'product-1.png'), 'utf8')).toBe('4567')
+    const date = '2026-12-04'
+    const ready = {
+      url: VIDEO_REMAKE_OPERATOR_EVENT_PATH,
+      authorization: 'Bearer ' + createHmac('sha256', operatorToken).update('video-remake-event-v1').digest('hex'),
+      body: { workspaceId: 'workspace-approved', date, record: {
+        jobId, mode: 'product', stage: 'ready', workDirectory: 'Q:\\成片\\工作单\\' + jobId, deliveryDirectory: 'Q:\\成片',
+        submittedAt: beforeMidnight.toISOString(), submitter: 'submitter', notes: '保留字幕',
+        files: [{ name: source.name, role: 'source' }, { name: product.name, role: 'product' }],
+      } },
+    }
+    expect(received[1]).toEqual(ready)
+    vi.setSystemTime(new Date(2026, 11, 5, 0, 10))
+    setOperatorReply(true)
+    restart()
+    await vi.waitFor(async () => expect(await notify()).toEqual({
+      jobs: [{ id: jobId, mode: 'product', createdAt: beforeMidnight.toISOString(), openPath: '/video-remake/daily/' + date }],
+    }))
+    expect(received[2]).toEqual(ready)
+    expect(readFileSync(join(material, 'request.json'), 'utf8')).toBe(manifest)
+    expect(operatorSession('operator', date)).toBe('video-remake-' + date)
+    expect(operatorSession('other', date)).toBeUndefined()
+    expect((await call(prefix + '/jobs/' + jobId + '/files/1', 'GET', 'other')).status).toBe(404)
+    expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'other')).status).toBe(404)
+    expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'operator')).ok).toBe(true)
+
+    setOperatorReply(false)
+    writeFileSync(join(settings.deliveryDir, '07-终稿.mp4'), 'test-final')
+    expect(await (await call(prefix + '/jobs/' + jobId + '/deliver', 'POST', 'operator', { filename: '07-终稿.mp4' })).json())
+      .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片' })
+    await vi.waitFor(() => expect(received).toHaveLength(5))
+    expect(received[3]?.body).toEqual({ jobId, sessionId: request.sessionId, mode: 'product',
+      stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片' })
+    expect(received[4]?.body).toEqual({ workspaceId: 'workspace-approved', date, record: {
+      jobId, mode: 'product', stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片',
+    } })
+    vi.setSystemTime(new Date(2026, 11, 5, 0, 20))
+    setOperatorReply(true)
+    restart()
+    await vi.waitFor(() => expect(received).toHaveLength(6))
+    expect(received[5]).toEqual(received[4])
+    expect(await notify()).toEqual({ jobs: [] })
+  })
+
+  it('retries the origin receipt after restart and leaves prior inbox-only requests in their original lane', async () => {
+    const acceptedAt = new Date(2026, 11, 4, 21, 20)
+    vi.setSystemTime(acceptedAt)
+    const { call, upload, received, settings, setReply, restart } = await deployment(true)
+    const lane = settings.jalen!
+    delete settings.jalen
+    const legacy = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc9'
+    const stage = async (id: string) => {
+      expect((await call(prefix + '/jobs', 'POST', 'submitter', { ...request, jobId: id })).ok).toBe(true)
+      expect((await upload(0, Buffer.from('123'), 'submitter', id)).ok).toBe(true)
+      expect((await upload(1, Buffer.from('4567'), 'submitter', id)).ok).toBe(true)
+    }
+    await stage(legacy)
+    expect((await call(prefix + '/jobs/' + legacy + '/submit', 'POST', 'submitter')).ok).toBe(true)
+    settings.jalen = lane
+    restart()
+    await stage(jobId)
+    setReply({ ok: false })
+    expect((await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).status).toBe(502)
+    expect(received.every(event => event.url === VIDEO_REMAKE_EVENT_PATH)).toBe(true)
+    expect(existsSync(join(lane.workDir, jobId))).toBe(false)
+    vi.setSystemTime(new Date(2026, 11, 5, 8))
+    setReply({ ok: true })
+    restart()
+    await vi.waitFor(async () => {
+      const feed = await (await call(prefix + '/notifications', 'GET', undefined, undefined, bearer(notifyToken))).json()
+      expect(feed).toEqual({ jobs: [
+        { id: jobId, mode: 'product', createdAt: acceptedAt.toISOString(), openPath: '/video-remake/daily/2026-12-04' },
+        { id: legacy, mode: 'product', createdAt: acceptedAt.toISOString() },
+      ] })
+    })
+    expect(received.filter(event => event.url === VIDEO_REMAKE_OPERATOR_EVENT_PATH)).toHaveLength(1)
+    expect(existsSync(join(lane.workDir, legacy))).toBe(false)
+    const inbox = await (await call(prefix + '/jobs', 'GET', 'operator')).json()
+    expect(inbox.jobs.map((job: { id: string }) => job.id)).toEqual([legacy])
   })
 
   it('reclaims inactive staging slots without discarding a submission awaiting acknowledgement', async () => {

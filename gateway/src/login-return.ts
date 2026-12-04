@@ -1,6 +1,7 @@
 /** Signed, same-origin destinations preserved through login and account switching. */
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { VIDEO_REMAKE_INBOX_PATH } from './video-remake.ts'
+import { videoRemakeDailyDate } from './video-remake-jalen.ts'
 
 /**
  * Accept only the report page coordinates, never an external redirect.
@@ -20,7 +21,7 @@ export function reportDestination(value: string): string | undefined {
 /**
  * Sign a local return target for one gateway-session lifetime.
  * @param secret - gateway signing key.
- * @param destination - normalized report URL or the video-remake inbox path.
+ * @param destination - normalized report URL or a video-remake inbox path.
  * @param maxAgeMs - deployment session lifetime.
  * @returns signed form value.
  */
@@ -49,5 +50,6 @@ export function verifyLoginReturn(secret: Buffer, value: string | null): string 
   if (typeof parsed !== 'object' || parsed === null) return undefined
   const { destination, expires } = parsed as Record<string, unknown>
   if (typeof destination !== 'string' || typeof expires !== 'number' || expires < Date.now()) return undefined
-  return destination === VIDEO_REMAKE_INBOX_PATH ? destination : reportDestination(destination)
+  return destination === VIDEO_REMAKE_INBOX_PATH || videoRemakeDailyDate(destination) !== undefined
+    ? destination : reportDestination(destination)
 }

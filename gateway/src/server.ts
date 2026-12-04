@@ -41,6 +41,7 @@ import {
 import { BackendsBusyError, Supervisor } from './supervisor.ts'
 import { labelOf, loadUsers, resolveLoginUser, verifyPassword } from './users.ts'
 import { isVideoRemakePath, sendDisabledVideoRemake, VideoRemake, VIDEO_REMAKE_EVENT_PATH, VIDEO_REMAKE_INBOX_PATH } from './video-remake.ts'
+import { VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyDate } from './video-remake-jalen.ts'
 
 /** Cap on the login form body; anything larger is not a login. */
 const MAX_BODY_BYTES = 8192
@@ -205,13 +206,20 @@ export class Gateway {
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const requestUrl = new URL(req.url ?? '/', 'http://gateway.invalid')
     const path = requestUrl.pathname
-    if (path === VIDEO_REMAKE_EVENT_PATH) { res.writeHead(404); res.end(); return }
+    if (path === VIDEO_REMAKE_EVENT_PATH || path === VIDEO_REMAKE_OPERATOR_EVENT_PATH) { res.writeHead(404); res.end(); return }
     if (isVideoRemakePath(path)) {
       if (this.videoRemake === undefined) sendDisabledVideoRemake(req, res, path)
       else {
         const actor = this.sessionUser(req, res)
-        if (path === VIDEO_REMAKE_INBOX_PATH && req.method === 'GET' && actor === undefined) this.redirectToLogin(res, path)
-        else await this.videoRemake.handle(req, res, requestUrl, actor)
+        const date = videoRemakeDailyDate(path)
+        if (req.method === 'GET' && actor === undefined && (path === VIDEO_REMAKE_INBOX_PATH || date !== undefined)) {
+          this.redirectToLogin(res, path)
+        } else if (req.method === 'GET' && actor !== undefined && date !== undefined) {
+          const session = this.videoRemake.operatorDailySession(actor, date)
+          if (session !== undefined) redirect(res, '/?' + new URLSearchParams({ session }))
+          else sendHtml(res, 403, renderAccountPage(labelOf(loadUsers(this.config.usersFile), actor),
+            signLoginReturn(this.secret, path, this.config.sessionMaxAgeMs), true))
+        } else await this.videoRemake.handle(req, res, requestUrl, actor)
       }
       return
     }

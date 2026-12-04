@@ -17,7 +17,9 @@ try {
 
 脚本默认每 15 秒查询一次。加 `-Once` 可只查询一次，便于在测试环境验证。每个站点的数据保存在 `%LOCALAPPDATA%\Baoluo\video-remake-notifier`，重启后只提醒新增待办。第一次查询会合并提示当前待处理的任务。按 `Ctrl+C` 停止脚本。Baoluo 网页关闭时，Windows 提醒仍由该脚本接收。
 
-提醒接口为 `GET /api/video-remake/notifications`，使用专用 Bearer 令牌，返回包含全部当前待办的 JSON 对象，例如 `{"jobs":[{"id":"job-1","mode":"product","createdAt":"2026-12-04T00:00:00Z"}]}`。通知点击目标为同站点的 `/video-remake/inbox`。
+提醒接口为 `GET /api/video-remake/notifications`，使用专用 Bearer 令牌。启用 Jalen 接单时，任务素材和工作单就绪且日会话已确认的任务会带上 `openPath`，点击后打开当日的复刻会话。登录过期后会先进入登录页，再回到目标会话。旧任务仍打开同站点的 `/video-remake/inbox`。
+
+如需在服务机开机后持续提醒，在负责人登录的 Windows 桌面会话中配置「用户登录时」的任务计划程序，选择「只在用户登录时运行」。程序使用 `powershell.exe`，参数为 `-NoProfile -NonInteractive -File <notify.ps1 完整路径> -BaoluoUrl <站点地址> -TokenFile <提醒令牌文件完整路径>`。令牌文件只允许负责人的 Windows 账户读取。提醒程序只读任务摘要，负责人打开 Codex 后手动发送任务说明。
 
 ## 交付终稿
 

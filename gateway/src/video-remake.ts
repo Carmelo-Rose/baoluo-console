@@ -4,7 +4,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import { createReadStream, createWriteStream, mkdirSync, realpathSync } from 'node:fs'
 import { lstat, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { dirname, extname, join, win32 } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -16,6 +16,9 @@ import type { Supervisor } from './supervisor.ts'
 import { isDeleting } from './tenant-lifecycle.ts'
 import { loadUsers } from './users.ts'
 import { VIDEO_REMAKE_INBOX } from './video-remake-inbox.ts'
+import {
+  overlappingRoots, publishWorkPackage, VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyPath, videoRemakeLocalDate,
+} from './video-remake-jalen.ts'
 
 const API = '/api/video-remake'
 export const VIDEO_REMAKE_INBOX_PATH = '/video-remake/inbox'
@@ -28,6 +31,8 @@ const MAX_STAGED = 12
 const STAGING_IDLE_MS = 24 * 60 * 60 * 1000
 const MAX_FILES = 16
 const NOTIFICATION_LIMIT = 200
+const OUTBOX_RETRY_MS = 15_000
+const OUTBOX_BATCH = 24
 const JOB_ROUTE = /^\/api\/video-remake\/jobs\/([^/]+)(?:\/(claim|submit|deliver|files\/([0-9]{1,2})))?$/
 const VIDEO_TYPES: Readonly<Record<string, string>> = {
   mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
@@ -59,6 +64,21 @@ interface JobRow {
 interface Account { name: string; principal: string }
 interface DeliveryActor { account: Account; verifyOnGateway: boolean }
 type DatabaseRow = JobRow & Record<string, SQLOutputValue>
+interface JalenJob {
+  job_id: string
+  operator: string
+  principal: string
+  workspace_id: string
+  work_dir: string
+  work_client_dir: string
+  delivery_dir: string
+  delivery_client_dir: string
+  date: string
+  submitted_at: string
+  phase: 'waiting' | 'ready' | 'delivered'
+  session_id: string | null
+  attempts: number
+}
 
 class VideoRemakeError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -66,7 +86,7 @@ class VideoRemakeError extends Error {
 
 /** Recognize only the public remake namespace; the internal tenant callback is separate. */
 export function isVideoRemakePath(path: string): boolean {
-  return path === VIDEO_REMAKE_INBOX_PATH || path === API || path.startsWith(API + '/')
+  return path === VIDEO_REMAKE_INBOX_PATH || path.startsWith('/video-remake/daily/') || path === API || path.startsWith(API + '/')
 }
 
 function sendJson(res: ServerResponse, status: number, data: object): void {
@@ -88,21 +108,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function safeFileName(name: string): boolean {
-  return FILE_NAME.test(name) && !/[\uD800-\uDFFF]/u.test(name) && name === name.trim() && !name.endsWith('.') && name !== '.'
+  return name.length <= 180 && FILE_NAME.test(name) && !/[\uD800-\uDFFF]/u.test(name)
+    && name === name.trim() && !name.endsWith('.') && name !== '.'
     && !/^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/iu.test(name)
 }
 
-function isWithin(parent: string, child: string): boolean {
-  const delta = relative(parent, child)
-  return delta === '' || (delta !== '..' && !delta.startsWith('..' + sep) && !isAbsolute(delta))
-}
-
-function overlappingRoots(first: string, second: string): boolean {
-  return isWithin(first, second) || isWithin(second, first)
+function availableRoot(path: string): string {
+  try { return realpathSync(path) } catch (error) {
+    if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return path
+    throw error
+  }
 }
 
 function fileType(role: Role, name: string): string | undefined {
-  const extension = name.split('.').at(-1)?.toLowerCase() ?? ''
+  const extension = extname(name).slice(1).toLowerCase()
   const types = role === 'source' ? VIDEO_TYPES : IMAGE_TYPES
   return Object.hasOwn(types, extension) ? types[extension] : undefined
 }
@@ -171,10 +190,10 @@ function bearerMatches(auth: string | undefined, token: string | undefined): boo
   return timingSafeEqual(createHash('sha256').update(auth).digest(), createHash('sha256').update('Bearer ' + token).digest())
 }
 
-async function acknowledged(response: Response): Promise<boolean> {
+async function acknowledged(response: Response): Promise<Record<string, unknown> | undefined> {
   if (response.status !== 200 || response.body === null) {
     await response.body?.cancel()
-    return false
+    return undefined
   }
   const reader = response.body.getReader()
   let count = 0
@@ -184,14 +203,14 @@ async function acknowledged(response: Response): Promise<boolean> {
       const chunk = await reader.read()
       if (chunk.done) break
       count += chunk.value.length
-      if (count > 512) return false
+      if (count > 512) return undefined
       parts.push(Buffer.from(chunk.value))
     }
     const raw: unknown = JSON.parse(Buffer.concat(parts).toString('utf8'))
-    return isRecord(raw) && raw.ok === true
+    return isRecord(raw) && raw.ok === true ? raw : undefined
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
-    return false
+    return undefined
   } finally {
     await reader.cancel().catch(() => undefined)
   }
@@ -223,17 +242,24 @@ function byteRange(header: string, size: number): { start: number; end: number }
 export class VideoRemake {
   private readonly db: DatabaseSync
   private readonly busy = new Set<string>()
+  private readonly stopping = new AbortController()
+  private outboxTimer: NodeJS.Timeout | undefined
+  private outboxRunning = false
+  private outboxWake = false
   private closed = false
 
   constructor(private readonly settings: VideoRemakeConfig, private readonly usersFile: string, private readonly supervisor: Supervisor) {
     if (overlappingRoots(settings.stateDir, settings.deliveryDir)) throw new Error('video remake storage and delivery paths overlap')
+    if (settings.jalen !== undefined && overlappingRoots(settings.stateDir, settings.jalen.workDir)) {
+      throw new Error('video remake storage and work paths overlap')
+    }
     mkdirSync(settings.stateDir, { recursive: true, mode: 0o700 })
     // A service may have no P: drive. Resolve an available share before writing private data.
-    let sharedRoot = settings.deliveryDir
-    try { sharedRoot = realpathSync(settings.deliveryDir) } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || (error.code !== 'ENOENT' && error.code !== 'ENOTDIR')) throw error
+    const privateRoot = realpathSync(settings.stateDir)
+    if (overlappingRoots(privateRoot, availableRoot(settings.deliveryDir))) throw new Error('video remake storage and delivery paths overlap')
+    if (settings.jalen !== undefined && overlappingRoots(privateRoot, availableRoot(settings.jalen.workDir))) {
+      throw new Error('video remake storage and work paths overlap')
     }
-    if (overlappingRoots(realpathSync(settings.stateDir), sharedRoot)) throw new Error('video remake storage and delivery paths overlap')
     this.db = new DatabaseSync(join(settings.stateDir, 'jobs.sqlite'))
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS jobs ('
       + 'id TEXT PRIMARY KEY, owner TEXT NOT NULL, principal TEXT NOT NULL, session_id TEXT NOT NULL, mode TEXT NOT NULL, notes TEXT NOT NULL, '
@@ -243,12 +269,32 @@ export class VideoRemake {
     if (!this.db.prepare('PRAGMA table_info(jobs)').all().some(column => column.name === 'staging_activity_at')) {
       this.db.exec('ALTER TABLE jobs ADD COLUMN staging_activity_at TEXT')
     }
+    this.db.exec('CREATE TABLE IF NOT EXISTS jalen_jobs ('
+      + 'job_id TEXT PRIMARY KEY, operator TEXT NOT NULL, principal TEXT NOT NULL, workspace_id TEXT NOT NULL, '
+      + 'work_dir TEXT NOT NULL, work_client_dir TEXT NOT NULL, delivery_dir TEXT NOT NULL, delivery_client_dir TEXT NOT NULL, '
+      + 'date TEXT NOT NULL, submitted_at TEXT NOT NULL, phase TEXT NOT NULL, session_id TEXT, '
+      + 'retry_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0) STRICT; '
+      + 'CREATE INDEX IF NOT EXISTS remake_jalen_retry ON jalen_jobs(retry_at); '
+      + 'CREATE INDEX IF NOT EXISTS remake_jalen_daily ON jalen_jobs(operator, principal, date) WHERE session_id IS NOT NULL;')
+    this.scheduleOutbox(0)
   }
 
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.stopping.abort()
+    clearTimeout(this.outboxTimer)
     this.db.close()
+  }
+
+  /** Resolve only an acknowledged daily Session in the configured operator's account. */
+  operatorDailySession(user: string, date: string): string | undefined {
+    const actor = this.account(user)
+    const target = this.settings.jalen
+    if (actor === undefined || target === undefined || actor.name !== target.operator || actor.principal !== target.operatorPrincipal) return undefined
+    const session = this.db.prepare('SELECT session_id FROM jalen_jobs WHERE operator = ? AND principal = ? AND workspace_id = ? '
+      + 'AND date = ? AND session_id IS NOT NULL LIMIT 1').get(actor.name, actor.principal, target.workspaceId, date)?.session_id
+    return typeof session === 'string' ? session : undefined
   }
 
   async handle(req: IncomingMessage, res: ServerResponse, url: URL, user: string | undefined): Promise<void> {
@@ -361,6 +407,16 @@ export class VideoRemake {
     return row
   }
 
+  private jalenJob(id: string): JalenJob | undefined {
+    return this.db.prepare('SELECT * FROM jalen_jobs WHERE job_id = ?').get(id) as JalenJob | undefined
+  }
+
+  private routedTo(target: JalenJob, actor: Account): boolean {
+    const active = this.settings.jalen
+    return active !== undefined && target.operator === actor.name && target.principal === actor.principal
+      && target.operator === active.operator && target.principal === active.operatorPrincipal && target.workspace_id === active.workspaceId
+  }
+
   private ownedJob(id: string, actor: Account): JobRow {
     const job = this.job(id)
     if (job.owner !== actor.name || job.principal !== actor.principal) throw new VideoRemakeError(404, '任务不存在')
@@ -372,7 +428,9 @@ export class VideoRemake {
     const job = this.job(id)
     this.assertCurrent(actor)
     this.assertCurrent({ name: job.owner, principal: job.principal })
+    const target = this.jalenJob(id)
     if (job.stage === 'staging' || job.stage === 'submitting'
+      || (target !== undefined && (target.phase === 'waiting' || !this.routedTo(target, actor)))
       || (job.operator !== null && (job.operator !== actor.name || job.operator_principal !== actor.principal))) {
       throw new VideoRemakeError(404, '任务不存在')
     }
@@ -380,8 +438,10 @@ export class VideoRemake {
   }
 
   private view(job: JobRow): object {
+    const target = this.jalenJob(job.id)
     return { id: job.id, submitter: job.owner, mode: job.mode, notes: job.notes, files: this.files(job),
-      createdAt: job.created_at, stage: job.stage, filename: job.filename, directory: job.directory }
+      createdAt: target?.submitted_at ?? job.created_at, stage: job.stage, filename: job.filename, directory: job.directory,
+      ...(target === undefined ? {} : { workDirectory: win32.join(target.work_client_dir, job.id) }) }
   }
 
   private files(job: JobRow): Material[] { return JSON.parse(job.files) as Material[] }
@@ -393,15 +453,21 @@ export class VideoRemake {
     const results: object[] = []
     for (const row of rows) {
       if (isDeleting(row.owner) || users.get(row.owner)?.sessionPrincipalId !== row.principal) continue
-      results.push({ id: row.id, mode: row.mode, createdAt: row.created_at })
+      const target = this.jalenJob(row.id)
+      if (target === undefined) results.push({ id: row.id, mode: row.mode, createdAt: row.created_at })
+      else {
+        const actor = this.account(target.operator)
+        if (actor === undefined || !this.routedTo(target, actor) || target.phase !== 'ready' || target.session_id === null) continue
+        results.push({ id: row.id, mode: row.mode, createdAt: target.submitted_at, openPath: videoRemakeDailyPath(target.date) })
+      }
       if (results.length >= NOTIFICATION_LIMIT) break
     }
     return results
   }
 
   private operatorJobs(actor: Account): object[] {
-    const rows = this.db.prepare("SELECT * FROM jobs WHERE stage = 'pending' OR "
-      + "(operator = ? AND operator_principal = ? AND stage IN ('claimed','delivering','delivered')) "
+    const rows = this.db.prepare("SELECT * FROM jobs WHERE NOT EXISTS (SELECT 1 FROM jalen_jobs WHERE job_id = jobs.id) "
+      + "AND (stage = 'pending' OR (operator = ? AND operator_principal = ? AND stage IN ('claimed','delivering','delivered'))) "
       + "ORDER BY CASE stage WHEN 'pending' THEN 0 WHEN 'delivered' THEN 2 ELSE 1 END, created_at DESC")
       .iterate(actor.name, actor.principal) as Iterable<DatabaseRow>
     const users = loadUsers(this.usersFile)
@@ -493,10 +559,34 @@ export class VideoRemake {
       const material = await stat(this.materialPath(job, i)).catch(() => undefined)
       if (material?.isFile() !== true || material.size !== files[i]?.size) throw new VideoRemakeError(409, '请先上传全部素材')
     }
-    this.db.prepare("UPDATE jobs SET stage = 'submitting' WHERE id = ?").run(id)
-    await this.postEvent(job, 'submitted')
-    this.db.prepare("UPDATE jobs SET stage = 'pending' WHERE id = ?").run(id)
+    if (job.stage === 'staging') this.acceptSubmission(job)
+    try { await this.finishSubmission(job) } finally { this.scheduleOutbox(0) }
     return { id, stage: 'pending' }
+  }
+
+  private acceptSubmission(job: JobRow): void {
+    const target = this.settings.jalen
+    const now = new Date()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare("UPDATE jobs SET stage = 'submitting' WHERE id = ?").run(job.id)
+      if (target !== undefined) {
+        this.db.prepare('INSERT INTO jalen_jobs (job_id, operator, principal, workspace_id, work_dir, work_client_dir, '
+          + "delivery_dir, delivery_client_dir, date, submitted_at, phase) VALUES (?,?,?,?,?,?,?,?,?,?,'waiting')")
+          .run(job.id, target.operator, target.operatorPrincipal, target.workspaceId, target.workDir, target.workClientDir,
+            this.settings.deliveryDir, target.deliveryClientDir, videoRemakeLocalDate(now), now.toISOString())
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  private async finishSubmission(job: JobRow): Promise<void> {
+    await this.postEvent(job, 'submitted')
+    this.stopping.signal.throwIfAborted()
+    this.db.prepare("UPDATE jobs SET stage = 'pending' WHERE id = ?").run(job.id)
   }
 
   private async claim(id: string, actor: Account): Promise<object> {
@@ -529,13 +619,22 @@ export class VideoRemake {
       return { id, stage: 'delivered', filename: job.filename, directory: job.directory }
     }
     if (job.stage === 'delivering' && job.filename !== filename) throw new VideoRemakeError(409, '请用同一个终稿重试交付')
-    const directory = job.directory ?? this.settings.deliveryDir
-    if (verifyOnGateway) await this.verifyDeliveryFile(directory, filename)
+    const target = this.jalenJob(id)
+    const directory = job.directory ?? target?.delivery_client_dir ?? this.settings.deliveryDir
+    if (verifyOnGateway) await this.verifyDeliveryFile(target?.delivery_dir ?? directory, filename)
     this.assertCurrent(operator)
     this.db.prepare("UPDATE jobs SET stage = 'delivering', filename = ?, directory = ? WHERE id = ?").run(filename, directory, id)
-    await this.postEvent(job, 'delivered', { filename, directory }, operator)
-    this.db.prepare("UPDATE jobs SET stage = 'delivered' WHERE id = ?").run(id)
+    try { await this.finishDelivery(id, operator) } finally { this.scheduleOutbox(0) }
     return { id, stage: 'delivered', filename, directory }
+  }
+
+  private async finishDelivery(id: string, operator: Account): Promise<void> {
+    const job = this.job(id)
+    if (job.filename === null || job.directory === null) throw new Error('incomplete video remake delivery')
+    await this.postEvent(job, 'delivered', { filename: job.filename, directory: job.directory }, operator)
+    this.stopping.signal.throwIfAborted()
+    this.db.prepare("UPDATE jobs SET stage = 'delivered' WHERE id = ?").run(id)
+    this.db.prepare('UPDATE jalen_jobs SET retry_at = 0, attempts = 0 WHERE job_id = ?').run(id)
   }
 
   private async verifyDeliveryFile(directory: string, filename: string): Promise<void> {
@@ -578,16 +677,119 @@ export class VideoRemake {
     await pipeline(createReadStream(target, range), res)
   }
 
+  private scheduleOutbox(delay: number): void {
+    if (this.closed || this.settings.jalen === undefined) return
+    if (this.outboxRunning) {
+      if (delay === 0) this.outboxWake = true
+      return
+    }
+    if (this.outboxTimer !== undefined && delay !== 0) return
+    clearTimeout(this.outboxTimer)
+    this.outboxTimer = setTimeout(() => {
+      this.outboxTimer = undefined
+      void this.drainOutbox()
+    }, delay)
+    this.outboxTimer.unref()
+  }
+
+  private async drainOutbox(): Promise<void> {
+    if (this.closed || this.outboxRunning) return
+    this.outboxRunning = true
+    try {
+      const due = this.db.prepare('SELECT r.job_id, r.attempts FROM jalen_jobs r JOIN jobs j ON j.id = r.job_id '
+        + "WHERE r.retry_at <= ? AND (j.stage IN ('submitting','delivering') OR "
+        + "(j.stage = 'pending' AND r.phase = 'waiting') OR (j.stage = 'delivered' AND r.phase = 'ready')) "
+        + 'ORDER BY r.retry_at, r.submitted_at, r.job_id LIMIT ?').all(Date.now(), OUTBOX_BATCH)
+      for (const row of due) {
+        if (this.closed) return
+        const { job_id: id, attempts } = row
+        if (typeof id !== 'string' || typeof attempts !== 'number' || this.busy.has(id)) continue
+        try { await this.exclusive(id, () => this.runOutboxJob(id)) } catch (error) {
+          if (this.closed) return
+          const delay = OUTBOX_RETRY_MS * 2 ** Math.min(attempts, 4)
+          this.db.prepare('UPDATE jalen_jobs SET retry_at = ?, attempts = attempts + 1 WHERE job_id = ?').run(Date.now() + delay, id)
+          if (attempts === 0) console.warn('gateway: video remake queued for retry:', id, error instanceof Error ? error.name : 'unknown')
+        }
+      }
+    } catch (error) {
+      if (!this.closed) console.error('gateway: video remake outbox failed:', error instanceof Error ? error.name : 'unknown')
+    } finally {
+      this.outboxRunning = false
+      const immediate = this.outboxWake
+      this.outboxWake = false
+      this.scheduleOutbox(immediate ? 0 : OUTBOX_RETRY_MS)
+    }
+  }
+
+  private assertOperatorDispatch(job: JobRow, target: JalenJob, operator: Account): void {
+    this.stopping.signal.throwIfAborted()
+    this.assertCurrent({ name: job.owner, principal: job.principal })
+    this.assertCurrent(operator)
+    if (!this.routedTo(target, operator)) throw new Error('video remake operator target changed')
+  }
+
+  private async runOutboxJob(id: string): Promise<void> {
+    let job = this.job(id)
+    const target = this.jalenJob(id)
+    if (target === undefined) return
+    if (job.stage === 'submitting') {
+      await this.finishSubmission(job)
+      job = this.job(id)
+    }
+    const operator = { name: target.operator, principal: target.principal }
+    this.assertOperatorDispatch(job, target, operator)
+    if (job.stage === 'delivering') {
+      await this.finishDelivery(job.id, operator)
+      job = this.job(id)
+    }
+    if (job.stage === 'pending' && target.phase === 'waiting') {
+      const files = this.files(job)
+      await publishWorkPackage({
+        id, mode: job.mode, notes: job.notes, submittedAt: target.submitted_at, files,
+        root: target.work_dir, privateRoot: this.settings.stateDir,
+        inputPath: index => this.materialPath(job, index),
+        check: () => { this.assertOperatorDispatch(job, target, operator) },
+      })
+      this.assertOperatorDispatch(job, target, operator)
+      const sessionId = await this.postOperatorEvent(job, target, operator, {
+        stage: 'ready', workDirectory: win32.join(target.work_client_dir, id), deliveryDirectory: target.delivery_client_dir,
+        submittedAt: target.submitted_at, submitter: job.owner, notes: job.notes, files: files.map(({ name, role }) => ({ name, role })),
+      })
+      this.db.prepare("UPDATE jalen_jobs SET phase = 'ready', session_id = ?, retry_at = 0, attempts = 0 WHERE job_id = ?").run(sessionId, id)
+    }
+    if (job.stage === 'delivered' && target.phase === 'ready') {
+      if (job.filename === null || job.directory === null) throw new Error('incomplete video remake delivery')
+      await this.postOperatorEvent(job, target, operator, { stage: 'delivered', filename: job.filename, directory: job.directory })
+      this.db.prepare("UPDATE jalen_jobs SET phase = 'delivered', retry_at = 0, attempts = 0 WHERE job_id = ?").run(id)
+    }
+  }
+
+  private async postOperatorEvent(job: JobRow, target: JalenJob, operator: Account, data: object): Promise<string> {
+    const receipt = await this.postCallback(operator, VIDEO_REMAKE_OPERATOR_EVENT_PATH, {
+      workspaceId: target.workspace_id, date: target.date, record: { jobId: job.id, mode: job.mode, ...data },
+    }, () => { this.assertOperatorDispatch(job, target, operator) })
+    if (receipt.sessionId !== 'video-remake-' + target.date) throw new Error('unexpected video remake operator Session')
+    return receipt.sessionId
+  }
+
   private async postEvent(job: JobRow, stage: 'submitted' | 'delivered', extras?: { filename: string; directory: string }, operator?: Account): Promise<void> {
     const actor = { name: job.owner, principal: job.principal }
-    this.assertCurrent(actor)
+    await this.postCallback(actor, VIDEO_REMAKE_EVENT_PATH, { jobId: job.id, sessionId: job.session_id, mode: job.mode, stage, ...extras }, () => {
+      this.assertCurrent(actor)
+      if (operator !== undefined) this.assertCurrent(operator)
+    })
+  }
+
+  private async postCallback(actor: Account, path: string, data: object, check: () => void): Promise<Record<string, unknown>> {
+    this.stopping.signal.throwIfAborted()
+    check()
     let backend
     try { backend = await this.supervisor.ensureReady(actor.name) } catch (error) {
       console.warn('gateway: video remake tenant could not start:', error instanceof Error ? error.name : 'unknown')
       throw new VideoRemakeError(503, '原会话暂不可用，请重试')
     }
-    this.assertCurrent(actor)
-    if (operator !== undefined) this.assertCurrent(operator)
+    this.stopping.signal.throwIfAborted()
+    check()
     const token = currentShareToken(actor.name, actor.principal)
     if (token === undefined || !this.supervisor.beginShare(actor.name)) throw new VideoRemakeError(503, '原会话暂不可用，请重试')
     backend.activeSockets += 1
@@ -595,14 +797,16 @@ export class VideoRemake {
       const headers = new Headers({ 'content-type': 'application/json',
         authorization: 'Bearer ' + createHmac('sha256', token).update('video-remake-event-v1').digest('hex') })
       if (backend.cookies.size > 0) headers.set('cookie', [...backend.cookies].map(([name, value]) => name + '=' + value).join('; '))
-      const upstream = await fetch('http://127.0.0.1:' + backend.port + VIDEO_REMAKE_EVENT_PATH, {
-        method: 'POST', headers, body: JSON.stringify({ jobId: job.id, sessionId: job.session_id, mode: job.mode, stage, ...extras }),
-        redirect: 'error', signal: AbortSignal.timeout(15_000),
+      const upstream = await fetch('http://127.0.0.1:' + backend.port + path, {
+        method: 'POST', headers, body: JSON.stringify(data),
+        redirect: 'error', signal: AbortSignal.any([this.stopping.signal, AbortSignal.timeout(15_000)]),
       })
       const accepted = await acknowledged(upstream)
-      this.assertCurrent(actor)
-      if (!accepted) throw new VideoRemakeError(upstream.status === 404 ? 409 : 502,
+      this.stopping.signal.throwIfAborted()
+      check()
+      if (accepted === undefined) throw new VideoRemakeError(upstream.status === 404 ? 409 : 502,
         upstream.status === 404 ? '原会话不存在，无法写入任务' : '原会话尚未确认更新，请重试')
+      return accepted
     } catch (error) {
       if (error instanceof VideoRemakeError) throw error
       throw new VideoRemakeError(502, '原会话尚未确认更新，请重试')

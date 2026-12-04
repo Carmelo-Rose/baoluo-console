@@ -1,0 +1,125 @@
+/** Date routing and published working files for an operator's daily remake session. */
+
+import { constants } from 'node:fs'
+import { copyFile, lstat, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { extname, isAbsolute, join, relative, sep, win32 } from 'node:path'
+
+export const VIDEO_REMAKE_OPERATOR_EVENT_PATH = '/api/internal/video-remake/operator-events'
+const DAILY_PATH = /^\/video-remake\/daily\/(\d{4}-\d{2}-\d{2})$/
+
+export function videoRemakeDailyDate(path: string): string | undefined {
+  const date = DAILY_PATH.exec(path)?.[1]
+  if (date === undefined) return undefined
+  const time = new Date(date + 'T00:00:00Z')
+  return !Number.isNaN(time.getTime()) && time.toISOString().startsWith(date + 'T') ? date : undefined
+}
+
+export function videoRemakeDailyPath(date: string): string { return '/video-remake/daily/' + date }
+
+/** Calendar day in the Gateway service's local zone, frozen with acceptance. */
+export function videoRemakeLocalDate(instant: Date): string {
+  const day = (n: number): string => String(n).padStart(2, '0')
+  return String(instant.getFullYear()).padStart(4, '0') + '-' + day(instant.getMonth() + 1) + '-' + day(instant.getDate())
+}
+
+export function windowsDriveDirectory(value: string): string | undefined {
+  if (!/^[a-z]:[\\/]/i.test(value) || value.length > 512 || /[\x00-\x1f<>:"|?*]/u.test(value.slice(2))
+    || /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/u.test(value)) return undefined
+  const normalized = win32.normalize(value)
+  return normalized.length > 3 ? normalized.replace(/\\$/u, '') : undefined
+}
+
+function within(parent: string, child: string): boolean {
+  const delta = relative(parent, child)
+  return delta === '' || (!isAbsolute(delta) && delta !== '..' && !delta.startsWith('..' + sep))
+}
+
+export function overlappingRoots(a: string, b: string): boolean { return within(a, b) || within(b, a) }
+
+export interface WorkMaterial {
+  role: 'source' | 'product' | 'person'
+  name: string
+  size: number
+  mediaType: string
+}
+
+interface WorkFile {
+  role: WorkMaterial['role']
+  path: string
+  originalName: string
+  size: number
+  mediaType: string
+}
+
+interface WorkInput {
+  id: string
+  mode: 'product' | 'both'
+  notes: string
+  submittedAt: string
+  files: WorkMaterial[]
+  root: string
+  privateRoot: string
+  inputPath: (index: number) => string
+  check: () => void
+}
+
+function absent(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT'
+}
+
+async function exists(path: string) {
+  try { return await lstat(path) } catch (error) {
+    if (absent(error)) return undefined
+    throw error
+  }
+}
+
+async function checkFiles(path: string, files: WorkFile[], manifest: string): Promise<void> {
+  const info = await lstat(join(path, 'request.json'))
+  if (!info.isFile() || info.size !== Buffer.byteLength(manifest)
+    || await readFile(join(path, 'request.json'), 'utf8') !== manifest) throw new Error('video remake manifest differs')
+  for (const file of files) {
+    const asset = await lstat(join(path, file.path))
+    if (!asset.isFile() || asset.size !== file.size) throw new Error('video remake work package is incomplete')
+  }
+}
+
+/** Publish a complete package atomically. A retry validates and reuses the same package. */
+export async function publishWorkPackage(input: WorkInput): Promise<void> {
+  const root = await realpath(input.root)
+  if (overlappingRoots(await realpath(input.privateRoot), root) || !(await lstat(root)).isDirectory()) {
+    throw new Error('invalid video remake work root')
+  }
+  const serial = { source: 0, product: 0, person: 0 }
+  const files = input.files.map(({ role, name, size, mediaType }): WorkFile => ({
+    role, path: role + '-' + (++serial[role]) + extname(name).toLowerCase(), originalName: name, size, mediaType,
+  }))
+  const manifest = JSON.stringify({ version: 1, jobId: input.id, mode: input.mode, notes: input.notes, submittedAt: input.submittedAt, files }, null, 2) + '\n'
+  const target = join(root, input.id)
+  const existing = await exists(target)
+  if (existing !== undefined) {
+    if (!existing.isDirectory()) throw new Error('video remake work package path is occupied')
+    await checkFiles(target, files, manifest)
+    return
+  }
+  const temporary = await mkdtemp(join(root, '.' + input.id + '-'))
+  try {
+    for (const [index, file] of files.entries()) {
+      input.check()
+      const source = input.inputPath(index)
+      const stat = await lstat(source)
+      if (!stat.isFile() || stat.size !== file.size) throw new Error('video remake input no longer matches')
+      await copyFile(source, join(temporary, file.path), constants.COPYFILE_EXCL)
+    }
+    await writeFile(join(temporary, 'request.json'), manifest, { flag: 'wx' })
+    await checkFiles(temporary, files, manifest)
+    input.check()
+    try { await rename(temporary, target) } catch (error) {
+      const winner = await exists(target)
+      if (winner?.isDirectory() !== true) throw error
+      await checkFiles(target, files, manifest)
+    }
+  } finally {
+    await rm(temporary, { recursive: true, force: true })
+  }
+}

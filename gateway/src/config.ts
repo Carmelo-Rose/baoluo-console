@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
-import { isValidRole, isValidUsername } from './users.ts'
+import { isSessionPrincipalId, isValidRole, isValidUsername } from './users.ts'
+import { windowsDriveDirectory } from './video-remake-jalen.ts'
 
 /** Absolute path of the `gateway/` directory holding this source tree. */
 export const GATEWAY_DIR = resolve(fileURLToPath(import.meta.url), '../..')
@@ -53,6 +54,16 @@ export interface LuopanConfig {
   lanes: Readonly<Record<string, LuopanLaneConfig>>
 }
 
+/** Daily Session target and published material paths for newly accepted requests. */
+export interface VideoRemakeJalenConfig {
+  operator: string
+  operatorPrincipal: string
+  workspaceId: string
+  workDir: string
+  workClientDir: string
+  deliveryClientDir: string
+}
+
 /** Optional manual video remake intake and delivery for an explicit account set. */
 export interface VideoRemakeConfig {
   submitters: readonly string[]
@@ -65,6 +76,7 @@ export interface VideoRemakeConfig {
   maxSourceBytes: number
   maxImageBytes: number
   maxJobBytes: number
+  jalen?: VideoRemakeJalenConfig
 }
 
 /** Fully resolved deployment settings. */
@@ -285,8 +297,24 @@ function readVideoRemake(parsed: Record<string, unknown>, configPath: string): V
     || (deliveryTokenFile === undefined && deliveryOperator !== '')) {
     throw new Error('gateway config: videoRemake delivery bearer needs a distinct token file and a configured operator')
   }
+  let jalen: VideoRemakeJalenConfig | undefined
+  if (raw.jalen !== undefined) {
+    const lane = section(raw, 'jalen')
+    const operator = readString(lane, 'operator', '')
+    const operatorPrincipal = readString(lane, 'operatorPrincipal', '')
+    const workspaceId = readString(lane, 'workspaceId', '')
+    const workSetting = readString(lane, 'workDir', '')
+    const workClientDir = windowsDriveDirectory(readString(lane, 'workClientDir', workSetting))
+    const deliveryClientDir = windowsDriveDirectory(readString(lane, 'deliveryClientDir', deliveryDir))
+    if (!operators.includes(operator) || !isSessionPrincipalId(operatorPrincipal) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(workspaceId)
+      || workSetting === '' || workClientDir === undefined || workClientDir.length + 37 > 512 || deliveryClientDir === undefined) {
+      throw new Error('gateway config: videoRemake.jalen requires a configured operator with account principal, workspace ID, work directory and client drive paths')
+    }
+    jalen = { operator, operatorPrincipal, workspaceId, workDir: resolve(configPath, workSetting), workClientDir, deliveryClientDir }
+  }
   return { submitters, operators, stateDir, deliveryDir, notificationTokenFile,
     ...(deliveryTokenFile === undefined ? {} : { deliveryTokenFile, deliveryOperator }),
+    ...(jalen === undefined ? {} : { jalen }),
     maxSourceBytes: readNumber(raw, 'maxSourceMiB', 512, 1, 2048) * 1024 * 1024,
     maxImageBytes: readNumber(raw, 'maxImageMiB', 20, 1, 100) * 1024 * 1024,
     maxJobBytes: readNumber(raw, 'maxJobMiB', 600, 1, 4096) * 1024 * 1024,
