@@ -48,7 +48,7 @@ stateDir 用于 SQLite 任务记录和已提交的原始素材。将它放在受
 
 Windows 通知接收端用 notificationTokenFile 对应的专用凭据读取 GET /api/video-remake/notifications。响应只有待领取任务的 ID、替换方式和创建时间。每个凭据文件保存一个独立的随机令牌，客户端和 Gateway 都使用受限文件权限，网络访问应走受信任的连接。可选的 deliveryTokenFile 仅允许 deliveryOperator 交付该账号已经领取的任务，且必须与通知凭据不同。
 
-负责人把已验收的 MP4 存入待办显示的交付目录，在「终稿文件名」填写带扩展名的文件名，例如 `07-换产品-15秒.mp4`。Gateway 检查自己能读取终稿。Windows 服务看不到负责人的 P 盘时，由本机发布程序先验证终稿，再通过专用交付令牌登记路径。显式交付请求对同一任务调用 POST /api/video-remake/jobs/:jobId/deliver，正文为 {"filename":"07-换产品-15秒.mp4"}。重试使用同一个文件名。Gateway 只向原会话发送配置的目录和文件名。
+旧待办页可在「终稿文件名」输入 .mp4 文件名后交付。Jalen 日期会话的任务卡无需再输入文件名。完成复制后，本地 Codex 将所选终稿文件名写入任务目录下的 delivery.json，点击「交付」会读取这份任务记录并检查终稿文件是否存在。Windows 服务看不到负责人的 P 盘时，由本机发布程序验证终稿后，使用专用交付令牌和文件名登记路径。重试同一任务沿用已记录的文件名。
 
 ### Jalen 接单日会话
 
@@ -56,7 +56,7 @@ Windows 通知接收端用 notificationTokenFile 对应的专用凭据读取 GET
 
 workDir 是工作单根目录。预先创建目录并验证 Gateway 服务账号可读写、负责人可从本机读取。`workClientDir` 是负责人读取同一目录的盘符路径，`deliveryClientDir` 是负责人和租户读取终稿的盘符路径。服务和客户端使用同一盘符路径时可以省略这两项。
 
-完整素材按任务写入 workDir 下同名子目录，request.json 包含任务编号、要求及角色对应的相对素材路径。只有工作单就绪并确认负责人日会话已保存，Windows 提醒才显示这项待办。关闭或重启 Gateway 后，按已保存任务补发待办和交付状态。负责人打开 Codex 后亲自发起任务，在原 Baoluo 日会话确认交付；关闭的租户会话也会收到同一条交付信息。Windows 接收端可按 tools/video-remake-notifier/README.md 在负责人登录的服务机桌面配置自动运行。
+完整素材按任务写入 workDir 下同名子目录，request.json 包含任务编号、要求及角色对应的相对素材路径。负责人复制的任务提示词会要求本地 Codex 在完成复制后，将最终文件名写入同目录的 delivery.json。该文件应包含版本号、任务编号和最终 .mp4 文件名。Jalen 会话中的「交付」按钮从这份按任务编号绑定的文件读取文件名并核对成片。只有工作单就绪并确认负责人日会话已保存，Windows 提醒才显示这项待办。关闭或重启 Gateway 后，按已保存任务补发待办和交付状态。负责人打开 Codex 后亲自发起任务，在原 Baoluo 日会话确认交付；关闭的租户会话也会收到同一条交付信息。Windows 接收端可按 tools/video-remake-notifier/README.md 在负责人登录的服务机桌面配置自动运行。
 
 ## 商品模板统计
 

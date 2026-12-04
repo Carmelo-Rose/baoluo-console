@@ -275,7 +275,15 @@ describe('manual video remake', () => {
 
     setOperatorReply(false)
     writeFileSync(join(settings.deliveryDir, '07-终稿.mp4'), 'test-final')
-    expect(await (await call(prefix + '/jobs/' + jobId + '/deliver', 'POST', 'operator', { filename: '07-终稿.mp4' })).json())
+    writeFileSync(join(settings.deliveryDir, 'other.mp4'), 'other-final')
+    const deliverPath = prefix + '/jobs/' + jobId + '/deliver'
+    const missingRecord = await call(deliverPath, 'POST', 'operator', {})
+    expect(missingRecord.status).toBe(409)
+    expect(await missingRecord.json()).toEqual({ error: '请先在交付目录中保存本任务的 delivery.json' })
+    writeFileSync(join(material, 'delivery.json'), JSON.stringify({ version: 1, jobId: 'wrong-job', filename: 'other.mp4' }))
+    expect((await call(deliverPath, 'POST', 'operator', {})).status).toBe(409)
+    writeFileSync(join(material, 'delivery.json'), JSON.stringify({ version: 1, jobId, filename: '07-终稿.mp4' }))
+    expect(await (await call(deliverPath, 'POST', 'operator', {})).json())
       .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片' })
     await vi.waitFor(() => expect(received).toHaveLength(5))
     expect(received[3]?.body).toEqual({ jobId, sessionId: request.sessionId, mode: 'product',
@@ -289,6 +297,8 @@ describe('manual video remake', () => {
     await vi.waitFor(() => expect(received).toHaveLength(6))
     expect(received[5]).toEqual(received[4])
     expect(await notify()).toEqual({ jobs: [] })
+    expect(await (await call(deliverPath, 'POST', 'operator', {})).json())
+      .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片' })
   })
 
   it('retries the origin receipt after restart and leaves prior inbox-only requests in their original lane', async () => {

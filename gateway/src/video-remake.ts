@@ -354,10 +354,11 @@ export class VideoRemake {
     if (action === 'deliver' && method === 'POST') {
       const operator = await this.deliveryActor(req, actor, operates)
       const body = await readJson(req)
-      if (!isRecord(body) || typeof body.filename !== 'string' || !safeFileName(body.filename) || !/\.mp4$/iu.test(body.filename)) {
-        throw new VideoRemakeError(400, '请填写交付目录中的 MP4 文件名')
+      if (!isRecord(body) || (body.filename !== undefined
+        && (typeof body.filename !== 'string' || !safeFileName(body.filename) || !/\.mp4$/iu.test(body.filename)))) {
+        throw new VideoRemakeError(400, '请提供有效的 MP4 文件名')
       }
-      const filename = body.filename
+      const filename = typeof body.filename === 'string' ? body.filename : undefined
       sendJson(res, 200, await this.exclusive(id, () => this.deliver(id, operator, filename)))
       return
     }
@@ -611,21 +612,41 @@ export class VideoRemake {
     throw new VideoRemakeError(401, '需要交付权限')
   }
 
-  private async deliver(id: string, { account: operator, verifyOnGateway }: DeliveryActor, filename: string): Promise<object> {
+  private async deliver(id: string, { account: operator, verifyOnGateway }: DeliveryActor, requestedFilename?: string): Promise<object> {
     const job = this.operatorJob(id, operator)
     if (job.stage === 'pending') throw new VideoRemakeError(409, '请先领取任务')
     if (job.stage === 'delivered') {
-      if (job.filename !== filename) throw new VideoRemakeError(409, '任务已交付其他文件')
+      if (requestedFilename !== undefined && job.filename !== requestedFilename) throw new VideoRemakeError(409, '任务已交付其他文件')
       return { id, stage: 'delivered', filename: job.filename, directory: job.directory }
     }
-    if (job.stage === 'delivering' && job.filename !== filename) throw new VideoRemakeError(409, '请用同一个终稿重试交付')
     const target = this.jalenJob(id)
+    const filename = requestedFilename ?? (target === undefined
+      ? undefined
+      : await this.readDeliveryFilename(target.work_dir, id))
+    if (filename === undefined) throw new VideoRemakeError(400, '请提供此任务的终稿文件名')
+    if (job.stage === 'delivering' && job.filename !== filename) throw new VideoRemakeError(409, '请用同一个终稿重试交付')
     const directory = job.directory ?? target?.delivery_client_dir ?? this.settings.deliveryDir
     if (verifyOnGateway) await this.verifyDeliveryFile(target?.delivery_dir ?? directory, filename)
     this.assertCurrent(operator)
     this.db.prepare("UPDATE jobs SET stage = 'delivering', filename = ?, directory = ? WHERE id = ?").run(filename, directory, id)
     try { await this.finishDelivery(id, operator) } finally { this.scheduleOutbox(0) }
     return { id, stage: 'delivered', filename, directory }
+  }
+
+  private async readDeliveryFilename(workDir: string, jobId: string): Promise<string> {
+    const manifest = join(workDir, jobId, 'delivery.json')
+    const file = await lstat(manifest).catch(() => undefined)
+    if (file?.isFile() !== true || file.size === 0 || file.size > 4096) {
+      throw new VideoRemakeError(409, '请先在交付目录中保存本任务的 delivery.json')
+    }
+    let value: unknown
+    try { value = JSON.parse(await readFile(manifest, 'utf8')) }
+    catch { throw new VideoRemakeError(409, '本任务的 delivery.json 无法读取') }
+    if (!isRecord(value) || value.version !== 1 || value.jobId !== jobId || typeof value.filename !== 'string'
+      || !safeFileName(value.filename) || !/\.mp4$/iu.test(value.filename)) {
+      throw new VideoRemakeError(409, '本任务的 delivery.json 与交付文件名不匹配')
+    }
+    return value.filename
   }
 
   private async finishDelivery(id: string, operator: Account): Promise<void> {
