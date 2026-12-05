@@ -5,6 +5,7 @@ param(
     [ValidateRange(5, 300)]
     [int]$PollSeconds = 15,
     [string]$TokenFile,
+    [string]$NotificationAppId,
     [switch]$Once
 )
 
@@ -93,12 +94,31 @@ function Get-PendingJobs([Uri]$Url, [hashtable]$Headers) {
     return ,$jobs
 }
 
-function Show-PendingToast([string[]]$JobIds, [Uri]$InboxUrl, [string]$SourceId) {
-    $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
-    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
-    if ($notifier.Setting.ToString() -ne 'Enabled') {
-        throw 'Windows 通知当前不可用。请检查系统通知设置。'
+function Get-ToastNotifier {
+    $appIds = if ($NotificationAppId) { @($NotificationAppId) } else {
+        @('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe',
+          'Microsoft.PowerShell_8wekyb3d8bbwe!App')
     }
+    foreach ($appId in $appIds) {
+        $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
+        try {
+            $setting = $notifier.get_Setting()
+        } catch {
+            $errorDetail = $_.Exception
+            while ($null -ne $errorDetail.InnerException) { $errorDetail = $errorDetail.InnerException }
+            if ($errorDetail.HResult -eq -2147023728) { continue }
+            throw
+        }
+        if ($setting.ToString() -ne 'Enabled') {
+            throw 'Windows 通知当前不可用。请检查系统通知设置。'
+        }
+        return $notifier
+    }
+    throw '找不到可用的 Windows 通知程序。请安装 PowerShell，或使用 NotificationAppId 指定已注册的程序。'
+}
+
+function Show-PendingToast([string[]]$JobIds, [Uri]$InboxUrl, [string]$SourceId) {
+    $notifier = Get-ToastNotifier
 
     $link = [System.Security.SecurityElement]::Escape($InboxUrl.AbsoluteUri)
     $document = New-Object Windows.Data.Xml.Dom.XmlDocument
