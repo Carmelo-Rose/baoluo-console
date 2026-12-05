@@ -14,7 +14,7 @@ import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { currentShareToken } from './share-token.ts'
 import type { Supervisor } from './supervisor.ts'
 import { isDeleting } from './tenant-lifecycle.ts'
-import { loadUsers } from './users.ts'
+import { loadUsers, type GatewayUser } from './users.ts'
 import { VIDEO_REMAKE_INBOX } from './video-remake-inbox.ts'
 import {
   overlappingRoots, publishWorkPackage, VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyPath, videoRemakeLocalDate,
@@ -62,6 +62,10 @@ interface JobRow {
   directory: string | null
 }
 interface Account { name: string; principal: string }
+/** New or recreated gateway accounts have UUIDs; the reserved legacy value keeps old accounts' jobs distinct. */
+function accountPrincipal(user: GatewayUser | undefined): string | undefined {
+  return user === undefined ? undefined : user.sessionPrincipalId ?? `legacy:${user.name}`
+}
 interface DeliveryActor { account: Account; verifyOnGateway: boolean }
 type DatabaseRow = JobRow & Record<string, SQLOutputValue>
 interface JalenJob {
@@ -248,7 +252,8 @@ export class VideoRemake {
   private outboxWake = false
   private closed = false
 
-  constructor(private readonly settings: VideoRemakeConfig, private readonly usersFile: string, private readonly supervisor: Supervisor) {
+  constructor(private readonly settings: VideoRemakeConfig, private readonly usersFile: string, private readonly supervisor: Supervisor,
+    private readonly defaultRole: string) {
     if (overlappingRoots(settings.stateDir, settings.deliveryDir)) throw new Error('video remake storage and delivery paths overlap')
     if (settings.jalen !== undefined && overlappingRoots(settings.stateDir, settings.jalen.workDir)) {
       throw new Error('video remake storage and work paths overlap')
@@ -318,8 +323,8 @@ export class VideoRemake {
     const method = req.method ?? ''
     const path = url.pathname
     const actor = this.account(user)
-    const submits = actor !== undefined && this.settings.submitters.includes(actor.name)
-    const operates = actor !== undefined && this.settings.operators.includes(actor.name)
+    const submits = actor !== undefined && this.canSubmit(actor)
+    const operates = actor !== undefined && actor.principal !== `legacy:${actor.name}` && this.settings.operators.includes(actor.name)
     if (path === API + '/access' && method === 'GET') { sendJson(res, 200, { submit: submits, operator: operates }); return }
     if (path === API + '/notifications' && method === 'GET') {
       if (!bearerMatches(req.headers.authorization, await credential(this.settings.notificationTokenFile))) {
@@ -342,8 +347,10 @@ export class VideoRemake {
       assertSameOrigin(req.headers, method)
       const input = parseJob(await readJson(req), this.settings)
       this.assertCurrent(actor)
+      this.assertCanSubmit(actor)
       await this.reclaimStaging(actor)
       this.assertCurrent(actor)
+      this.assertCanSubmit(actor)
       sendJson(res, 200, this.startJob(actor, input))
       return
     }
@@ -392,7 +399,7 @@ export class VideoRemake {
 
   private account(name: string | undefined): Account | undefined {
     if (name === undefined || isDeleting(name)) return undefined
-    const principal = loadUsers(this.usersFile).get(name)?.sessionPrincipalId
+    const principal = accountPrincipal(loadUsers(this.usersFile).get(name))
     return principal === undefined ? undefined : { name, principal }
   }
 
@@ -400,6 +407,16 @@ export class VideoRemake {
 
   private assertCurrent(account: Account): void {
     if (!this.isCurrent(account)) throw new VideoRemakeError(409, '账号已变更')
+  }
+
+  private canSubmit(account: Account): boolean {
+    const user = loadUsers(this.usersFile).get(account.name)
+    return !isDeleting(account.name) && accountPrincipal(user) === account.principal && user !== undefined
+      && (this.settings.submitters.includes(account.name) || this.settings.submitterRoles.includes(user.role ?? this.defaultRole))
+  }
+
+  private assertCanSubmit(account: Account): void {
+    if (!this.canSubmit(account)) throw new VideoRemakeError(403, '当前账号没有视频复刻权限')
   }
 
   private job(id: string): JobRow {
@@ -453,7 +470,7 @@ export class VideoRemake {
     const users = loadUsers(this.usersFile)
     const results: object[] = []
     for (const row of rows) {
-      if (isDeleting(row.owner) || users.get(row.owner)?.sessionPrincipalId !== row.principal) continue
+      if (isDeleting(row.owner) || accountPrincipal(users.get(row.owner)) !== row.principal) continue
       const target = this.jalenJob(row.id)
       if (target === undefined) results.push({ id: row.id, mode: row.mode, createdAt: row.created_at })
       else {
@@ -474,7 +491,7 @@ export class VideoRemake {
     const users = loadUsers(this.usersFile)
     const results: object[] = []
     for (const row of rows) {
-      if (isDeleting(row.owner) || users.get(row.owner)?.sessionPrincipalId !== row.principal) continue
+      if (isDeleting(row.owner) || accountPrincipal(users.get(row.owner)) !== row.principal) continue
       results.push(this.view(row))
       if (results.length >= NOTIFICATION_LIMIT) break
     }
@@ -545,6 +562,7 @@ export class VideoRemake {
     try {
       await pipeline(Readable.from(exactRequestBytes(req, file.size)), createWriteStream(temp, { flags: 'wx', mode: 0o600 }))
       this.assertCurrent(actor)
+      this.assertCanSubmit(actor)
       await rename(temp, target)
       this.touchStaging(id)
     } finally {
@@ -560,6 +578,8 @@ export class VideoRemake {
       const material = await stat(this.materialPath(job, i)).catch(() => undefined)
       if (material?.isFile() !== true || material.size !== files[i]?.size) throw new VideoRemakeError(409, '请先上传全部素材')
     }
+    this.assertCurrent(actor)
+    this.assertCanSubmit(actor)
     if (job.stage === 'staging') this.acceptSubmission(job)
     try { await this.finishSubmission(job) } finally { this.scheduleOutbox(0) }
     return { id, stage: 'pending' }
@@ -814,7 +834,7 @@ export class VideoRemake {
     }
     this.stopping.signal.throwIfAborted()
     check()
-    const token = currentShareToken(actor.name, actor.principal)
+    const token = currentShareToken(actor.name, actor.principal === `legacy:${actor.name}` ? undefined : actor.principal)
     if (token === undefined || !this.supervisor.beginShare(actor.name)) throw new VideoRemakeError(503, '原会话暂不可用，请重试')
     backend.activeSockets += 1
     try {

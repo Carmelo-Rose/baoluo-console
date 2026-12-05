@@ -65,7 +65,7 @@ async function deployment(jalen = false) {
   const usersFile = join(root, 'users.yaml')
   writeFileSync(usersFile, users(ownerId))
   const settings: VideoRemakeConfig = {
-    submitters: ['submitter', 'other'], operators: jalen ? ['operator', 'other'] : ['operator'],
+    submitters: ['submitter', 'other'], submitterRoles: [], operators: jalen ? ['operator', 'other'] : ['operator'],
     stateDir: join(root, 'state'), deliveryDir: join(root, 'shared'),
     notificationTokenFile: join(root, 'notify-key'), deliveryTokenFile: join(root, 'delivery-key'),
     deliveryOperator: 'operator', maxSourceBytes: 1024, maxImageBytes: 64, maxJobBytes: 2048,
@@ -103,7 +103,7 @@ async function deployment(jalen = false) {
   supervisors.push(supervisor)
   const token = issueShareToken('submitter', ownerId)
   const operatorToken = issueShareToken('operator', operatorId)
-  let store = new VideoRemake(settings, usersFile, supervisor)
+  let store = new VideoRemake(settings, usersFile, supervisor, 'member')
   stores.push(store)
   const port = await listen((req, res) => {
     const actor = req.headers['x-test-identity']
@@ -122,11 +122,79 @@ async function deployment(jalen = false) {
     setReply: (reply: object) => { ack = reply },
     setOperatorReply: (reply: boolean) => { operatorAck = reply },
     operatorSession: (actor: string, date: string) => store.operatorDailySession(actor, date),
-    restart: () => { store.close(); store = new VideoRemake(settings, usersFile, supervisor); stores.push(store) },
+    restart: () => { store.close(); store = new VideoRemake(settings, usersFile, supervisor, 'member'); stores.push(store) },
   }
 }
 
 describe('manual video remake', () => {
+  it('tracks the current submitter role without changing legacy login identities', async () => {
+    const { call, upload, settings, usersFile, received } = await deployment()
+    settings.submitters = []
+    settings.submitterRoles = ['video']
+    const legacy = users(ownerId).replace(`    sessionPrincipalId: ${ownerId}\n`, '')
+    const asVideo = legacy.replace('  - name: submitter\n', '  - name: submitter\n    role: video\n')
+    expect(await (await call(prefix + '/access', 'GET', 'submitter')).json()).toEqual({ submit: false, operator: false })
+    writeFileSync(usersFile, asVideo)
+    issueShareToken('submitter', undefined)
+    expect(await (await call(prefix + '/access', 'GET', 'submitter')).json()).toEqual({ submit: true, operator: false })
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', request)).ok).toBe(true)
+    expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
+    expect((await upload(1, Buffer.from('4567'))).ok).toBe(true)
+    expect((await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).ok).toBe(true)
+    expect(received[0]?.body).toMatchObject({ jobId, stage: 'submitted' })
+    writeFileSync(usersFile, legacy)
+    expect(await (await call(prefix + '/access', 'GET', 'submitter')).json()).toEqual({ submit: false, operator: false })
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', request)).status).toBe(404)
+    expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'operator')).ok).toBe(true)
+    writeFileSync(usersFile, legacy.replace(`    sessionPrincipalId: ${operatorId}\n`, ''))
+    expect(await (await call(prefix + '/access', 'GET', 'operator')).json()).toEqual({ submit: false, operator: false })
+    writeFileSync(usersFile, users(newOwnerId).replace('  - name: submitter\n', '  - name: submitter\n    role: video\n'))
+    expect((await call(prefix + '/jobs/' + jobId + '/files/0', 'GET', 'operator')).status).toBe(409)
+  })
+
+  it('accepts role-only intake configuration and rejects malformed roles', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gateway-video-role-config-'))
+    roots.push(root)
+    const file = join(root, 'gateway.yaml')
+    const base = 'videoRemake:\n  operators: [operator]\n  stateDir: private\n  deliveryDir: shared\n  notificationTokenFile: notify.token\n'
+    writeFileSync(file, base + '  submitterRoles: [video]\n')
+    expect(loadGatewayConfig(file).videoRemake?.submitterRoles).toEqual(['video'])
+    writeFileSync(file, base + '  submitterRoles: ["bad role"]\n')
+    expect(() => loadGatewayConfig(file)).toThrow('requires submitter accounts or roles')
+    writeFileSync(file, base)
+    expect(() => loadGatewayConfig(file)).toThrow('requires submitter accounts or roles')
+  })
+
+  it('keeps a legacy login valid when its role gains and loses submission access', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gateway-video-role-cookie-'))
+    roots.push(root)
+    const file = join(root, 'gateway.yaml')
+    writeFileSync(file, 'videoRemake:\n  submitterRoles: [video]\n  operators: [operator]\n'
+      + '  stateDir: private\n  deliveryDir: shared\n  notificationTokenFile: notify.token\n')
+    const config = loadGatewayConfig(file)
+    config.listenPort = 0
+    config.listenHost = '127.0.0.1'
+    config.usersFile = join(root, 'users.yaml')
+    delete config.internalAdmin
+    const secret = Buffer.alloc(32, 7)
+    const cookie = GATEWAY_COOKIE + '=' + mintSession(secret, 'legacy', config.sessionMaxAgeMs).value
+    const save = (role: string) => writeFileSync(config.usersFile, `users:\n  - name: legacy\n    role: ${role}\n`)
+    save('member')
+    const gateway = new Gateway(config, secret)
+    try {
+      await gateway.listen()
+      const endpoint = 'http://127.0.0.1:' + (gateway['server'].address() as AddressInfo).port + prefix + '/access'
+      const read = async () => (await fetch(endpoint, { headers: { cookie } })).json()
+      expect(await read()).toEqual({ submit: false, operator: false })
+      save('video')
+      expect(await read()).toEqual({ submit: true, operator: false })
+      save('member')
+      expect(await read()).toEqual({ submit: false, operator: false })
+    } finally {
+      gateway.close()
+    }
+  })
+
   it('checks the actual Gateway sign-in each time and never proxies the private callback', async () => {
     const root = mkdtempSync(join(tmpdir(), 'gateway-video-remake-public-'))
     roots.push(root)
