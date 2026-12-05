@@ -19,13 +19,13 @@ try {
 
 通知使用已注册的 Windows PowerShell 或 PowerShell 应用标识，优先使用前者。也可用 `-NotificationAppId` 指定其他已注册的 Windows 通知应用标识；对应应用的通知须在系统设置中启用。
 
-提醒接口为 `GET /api/video-remake/notifications`，使用专用 Bearer 令牌。启用 Jalen 接单时，任务素材和工作单就绪且日会话已确认的任务会带上 `openPath`，点击后打开当日的复刻会话。登录过期后会先进入登录页，再回到目标会话。旧任务仍打开同站点的 `/video-remake/inbox`。
+提醒接口为 `GET /api/video-remake/notifications`，使用专用 Bearer 令牌。启用 Jalen 接单时，日会话确认任务后会带上 `openPath`，点击后打开当日的复刻会话；共享工作目录不可用时，卡片显示素材准备中并等待重试。登录过期后会先进入登录页，再回到目标会话。旧任务仍打开同站点的 `/video-remake/inbox`。
 
 如需在服务机开机后持续提醒，在负责人登录的 Windows 桌面会话中配置「用户登录时」的任务计划程序，选择「只在用户登录时运行」。程序使用 `powershell.exe`，参数为 `-NoProfile -NonInteractive -File <notify.ps1 完整路径> -BaoluoUrl <站点地址> -TokenFile <提醒令牌文件完整路径>`。令牌文件只允许负责人的 Windows 账户读取。提醒程序只读任务摘要，负责人打开 Codex 后手动发送任务说明。
 
 ## 交付终稿
 
-你确认「交付」后，把验收通过的终稿存入 `P:\团队空间\包罗\【Agent生成导出-待审】\视频复刻`，再在能打开 P 盘的本机 PowerShell 运行回传。使用待办里的任务编号和 P 盘中的实际文件名。Baoluo 根据任务记录把文件名和目录发回租户原会话。
+你确认「交付」后，把验收通过的终稿存入任务卡显示的租户交付目录，再在能打开 P 盘的本机 PowerShell 运行回传。使用待办里的任务编号和 P 盘中的实际文件名。脚本从 Gateway 查询任务对应目录，核对该目录下的文件，再把文件名和目录发回租户原会话。旧任务继续使用原目录。
 
 ```powershell
 $baoluoUrl = 'https://baoluo.example.com'

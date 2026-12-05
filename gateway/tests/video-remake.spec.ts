@@ -96,6 +96,7 @@ async function deployment(jalen = false) {
   const supervisor = new class extends Supervisor {
     override async ensureReady(user: string): Promise<TenantBackend> {
       if (jalen && user === 'operator') return operatorBackend
+      if (user === 'other') return { ...backend, user: 'other', cookies: new Map() }
       expect(user).toBe('submitter')
       return backend
     }
@@ -103,6 +104,7 @@ async function deployment(jalen = false) {
   supervisors.push(supervisor)
   const token = issueShareToken('submitter', ownerId)
   const operatorToken = issueShareToken('operator', operatorId)
+  issueShareToken('other', otherId)
   let store = new VideoRemake(settings, usersFile, supervisor, 'member')
   stores.push(store)
   const port = await listen((req, res) => {
@@ -315,24 +317,26 @@ describe('manual video remake', () => {
     const notify = async () => (await call(prefix + '/notifications', 'GET', undefined, undefined, bearer(notifyToken))).json()
     expect(await notify()).toEqual({ jobs: [] })
     expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'operator')).status).toBe(404)
-    const material = join(settings.jalen!.workDir, jobId)
-    expect(readdirSync(material).sort()).toEqual(['product-1.png', 'request.json', 'source-1.mp4'])
-    const manifest = readFileSync(join(material, 'request.json'), 'utf8')
+    const material = join(settings.jalen!.workDir, 'submitter')
+    expect(readdirSync(material).sort()).toEqual([`${jobId}-product-1.png`, `${jobId}-request.json`, `${jobId}-source-1.mp4`])
+    const manifest = readFileSync(join(material, `${jobId}-request.json`), 'utf8')
     expect(JSON.parse(manifest)).toEqual({
       version: 1, jobId, mode: 'product', notes: '保留字幕', submittedAt: beforeMidnight.toISOString(),
       files: [
-        { role: 'source', path: 'source-1.mp4', originalName: source.name, size: 3, mediaType: 'video/mp4' },
-        { role: 'product', path: 'product-1.png', originalName: product.name, size: 4, mediaType: 'image/png' },
+        { role: 'source', path: `${jobId}-source-1.mp4`, originalName: source.name, size: 3, mediaType: 'video/mp4' },
+        { role: 'product', path: `${jobId}-product-1.png`, originalName: product.name, size: 4, mediaType: 'image/png' },
       ],
     })
-    expect(readFileSync(join(material, 'source-1.mp4'), 'utf8')).toBe('123')
-    expect(readFileSync(join(material, 'product-1.png'), 'utf8')).toBe('4567')
+    expect(readFileSync(join(material, `${jobId}-source-1.mp4`), 'utf8')).toBe('123')
+    expect(readFileSync(join(material, `${jobId}-product-1.png`), 'utf8')).toBe('4567')
     const date = '2026-12-04'
     const ready = {
       url: VIDEO_REMAKE_OPERATOR_EVENT_PATH,
       authorization: 'Bearer ' + createHmac('sha256', operatorToken).update('video-remake-event-v1').digest('hex'),
       body: { workspaceId: 'workspace-approved', date, record: {
-        jobId, mode: 'product', stage: 'ready', workDirectory: 'Q:\\成片\\工作单\\' + jobId, deliveryDirectory: 'Q:\\成片',
+        jobId, mode: 'product', stage: 'ready', workDirectory: 'Q:\\成片\\工作单\\submitter', deliveryDirectory: 'Q:\\成片\\submitter',
+        tenantName: 'submitter', requestManifest: 'Q:\\成片\\工作单\\submitter\\' + jobId + '-request.json',
+        deliveryManifest: 'Q:\\成片\\工作单\\submitter\\' + jobId + '-delivery.json',
         submittedAt: beforeMidnight.toISOString(), submitter: 'submitter', notes: '保留字幕',
         files: [{ name: source.name, role: 'source' }, { name: product.name, role: 'product' }],
       } },
@@ -345,31 +349,35 @@ describe('manual video remake', () => {
       jobs: [{ id: jobId, mode: 'product', createdAt: beforeMidnight.toISOString(), openPath: '/video-remake/daily/' + date }],
     }))
     expect(received[2]).toEqual(ready)
-    expect(readFileSync(join(material, 'request.json'), 'utf8')).toBe(manifest)
+    expect(readFileSync(join(material, `${jobId}-request.json`), 'utf8')).toBe(manifest)
     expect(operatorSession('operator', date)).toBe('video-remake-' + date)
     expect(operatorSession('other', date)).toBeUndefined()
     expect((await call(prefix + '/jobs/' + jobId + '/files/1', 'GET', 'other')).status).toBe(404)
     expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'other')).status).toBe(404)
     expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'operator')).ok).toBe(true)
+    expect((await call(prefix + '/jobs/' + jobId + '/delivery-target', 'GET', undefined, undefined, bearer(notifyToken))).status).toBe(401)
+    expect(await (await call(prefix + '/jobs/' + jobId + '/delivery-target', 'GET', undefined, undefined, bearer(deliveryToken))).json())
+      .toEqual({ id: jobId, directory: 'Q:\\成片\\submitter' })
 
     setOperatorReply(false)
-    writeFileSync(join(settings.deliveryDir, '07-终稿.mp4'), 'test-final')
-    writeFileSync(join(settings.deliveryDir, 'other.mp4'), 'other-final')
+    mkdirSync(join(settings.deliveryDir, 'submitter'))
+    writeFileSync(join(settings.deliveryDir, 'submitter', '07-终稿.mp4'), 'test-final')
+    writeFileSync(join(settings.deliveryDir, 'submitter', 'other.mp4'), 'other-final')
     const deliverPath = prefix + '/jobs/' + jobId + '/deliver'
     const missingRecord = await call(deliverPath, 'POST', 'operator', {})
     expect(missingRecord.status).toBe(409)
     expect(await missingRecord.json()).toEqual({ error: '请先在交付目录中保存本任务的 delivery.json' })
-    writeFileSync(join(material, 'delivery.json'), JSON.stringify({ version: 1, jobId: 'wrong-job', filename: 'other.mp4' }))
+    writeFileSync(join(material, `${jobId}-delivery.json`), JSON.stringify({ version: 1, jobId: 'wrong-job', filename: 'other.mp4' }))
     expect((await call(deliverPath, 'POST', 'operator', {})).status).toBe(409)
-    writeFileSync(join(material, 'delivery.json'), JSON.stringify({ version: 1, jobId, filename: '07-终稿.mp4' }))
+    writeFileSync(join(material, `${jobId}-delivery.json`), JSON.stringify({ version: 1, jobId, filename: '07-终稿.mp4' }))
     expect((await call(deliverPath, 'POST', 'operator', { filename: 'other.mp4' })).status).toBe(409)
     expect(await (await call(deliverPath, 'POST', 'operator', {})).json())
-      .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片' })
+      .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter' })
     await vi.waitFor(() => expect(received).toHaveLength(5))
     expect(received[3]?.body).toEqual({ jobId, sessionId: request.sessionId, mode: 'product',
-      stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片' })
+      stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter' })
     expect(received[4]?.body).toEqual({ workspaceId: 'workspace-approved', date, record: {
-      jobId, mode: 'product', stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片',
+      jobId, mode: 'product', stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter',
     } })
     vi.setSystemTime(new Date(2026, 11, 5, 0, 20))
     setOperatorReply(true)
@@ -378,7 +386,48 @@ describe('manual video remake', () => {
     expect(received[5]).toEqual(received[4])
     expect(await notify()).toEqual({ jobs: [] })
     expect(await (await call(deliverPath, 'POST', 'operator', {})).json())
-      .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片' })
+      .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter' })
+  })
+
+  it('keeps tenants with the same display name in separate work folders', async () => {
+    const { call, upload, settings, usersFile, received } = await deployment(true)
+    writeFileSync(usersFile, users(ownerId)
+      .replace('  - name: submitter\n', '  - name: submitter\n    displayName: 测试\n')
+      .replace('  - name: other\n', '  - name: other\n    displayName: 测试\n'))
+    const second = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'
+    const third = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc3'
+    for (const [actor, id] of [['submitter', jobId], ['submitter', third], ['other', second]] as const) {
+      expect((await call(prefix + '/jobs', 'POST', actor, { ...request, jobId: id })).ok).toBe(true)
+      expect((await upload(0, Buffer.from('123'), actor, id)).ok).toBe(true)
+      expect((await upload(1, Buffer.from('4567'), actor, id)).ok).toBe(true)
+      expect((await call(prefix + '/jobs/' + id + '/submit', 'POST', actor)).ok).toBe(true)
+    }
+    await vi.waitFor(() => expect(received.filter(event => event.url === VIDEO_REMAKE_OPERATOR_EVENT_PATH)).toHaveLength(3))
+    expect(existsSync(join(settings.jalen!.workDir, '测试', `${jobId}-request.json`))).toBe(true)
+    expect(existsSync(join(settings.jalen!.workDir, '测试', `${third}-request.json`))).toBe(true)
+    expect(existsSync(join(settings.jalen!.workDir, '测试（other）', `${second}-request.json`))).toBe(true)
+    const records = received.filter(event => event.url === VIDEO_REMAKE_OPERATOR_EVENT_PATH)
+      .map(event => (event.body as { record: { tenantName: string } }).record.tenantName)
+    expect(records).toEqual(['submitter', 'submitter', 'other'])
+  })
+
+  it('accepts an unavailable work share, alerts the operator, and publishes after recovery', async () => {
+    const { call, upload, received, settings, restart } = await deployment(true)
+    rmdirSync(settings.jalen!.workDir)
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', request)).ok).toBe(true)
+    expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
+    expect((await upload(1, Buffer.from('4567'))).ok).toBe(true)
+    expect((await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).ok).toBe(true)
+    await vi.waitFor(() => expect(received.some(event => event.url === VIDEO_REMAKE_OPERATOR_EVENT_PATH
+      && (event.body as { record: { stage: string } }).record.stage === 'waiting')).toBe(true))
+    await vi.waitFor(async () => expect((await (await call(prefix + '/notifications', 'GET', undefined, undefined, bearer(notifyToken))).json()).jobs)
+      .toHaveLength(1))
+    mkdirSync(settings.jalen!.workDir)
+    vi.setSystemTime(new Date(Date.now() + 60_000))
+    restart()
+    await vi.waitFor(() => expect(received.some(event => event.url === VIDEO_REMAKE_OPERATOR_EVENT_PATH
+      && (event.body as { record: { stage: string } }).record.stage === 'ready')).toBe(true))
+    expect(existsSync(join(settings.jalen!.workDir, 'submitter', `${jobId}-request.json`))).toBe(true)
   })
 
   it('retries the origin receipt after restart and leaves prior inbox-only requests in their original lane', async () => {
