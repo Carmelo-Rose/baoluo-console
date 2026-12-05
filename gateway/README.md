@@ -40,7 +40,7 @@
 
 ## 视频复刻待办
 
-启用示例配置中的 videoRemake，并使用包含 @deepseek-ai/dsh-video-remake 的配套 DSH 运行时。submitters 和 operators 填写 users.yaml 中带有效 sessionPrincipalId 的登录名。提交账号只能写入自己的任务。负责人登录后打开 /video-remake/inbox，核对材料、领取任务、下载素材并复制任务说明，再到本机 Codex 手动启动。
+启用示例配置中的 videoRemake，并使用包含 @deepseek-ai/dsh-video-remake 的配套 DSH 运行时。submitterRoles 按用户当前有效角色授权，submitters 可额外指定登录名；角色变更后，提交接口立即按新角色判断，已运行的租户后端须重启后显示新角色的入口。旧账号无需更换登录标识。operators 填写负责人登录名；Jalen 工作区投递仍须填写负责人的 sessionPrincipalId。提交账号只能写入自己的任务。负责人登录后打开 /video-remake/inbox，核对材料、领取任务、下载素材并复制任务说明，再到本机 Codex 手动启动。
 
 下次登记任务时，网关会清理该提交账号超过 24 小时未更新的上传草稿和已上传的草稿素材。正在上传或等待原会话确认的任务保留供重试。
 
