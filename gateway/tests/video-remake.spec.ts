@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -12,7 +12,7 @@ import { issueShareToken, revokeShareToken } from '../src/share-token.ts'
 import { Supervisor, type TenantBackend } from '../src/supervisor.ts'
 import { hashPassword } from '../src/users.ts'
 import { VideoRemake, VIDEO_REMAKE_EVENT_PATH } from '../src/video-remake.ts'
-import { VIDEO_REMAKE_OPERATOR_EVENT_PATH } from '../src/video-remake-jalen.ts'
+import { realpath, VIDEO_REMAKE_OPERATOR_EVENT_PATH } from '../src/video-remake-jalen.ts'
 
 const ownerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
 const newOwnerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
@@ -163,6 +163,17 @@ describe('manual video remake', () => {
     expect(() => loadGatewayConfig(file)).toThrow('requires submitter accounts or roles')
     writeFileSync(file, base)
     expect(() => loadGatewayConfig(file)).toThrow('requires submitter accounts or roles')
+  })
+
+  it('resolves linked work directories before checking storage isolation', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gateway-video-path-'))
+    roots.push(root)
+    const target = join(root, 'target')
+    const link = join(root, 'link')
+    mkdirSync(target)
+    symlinkSync(target, link, 'junction')
+    expect(await realpath(link)).toBe(realpathSync(target))
+    await expect(realpath(join(root, 'missing'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('keeps a legacy login valid when its role gains and loses submission access', async () => {
