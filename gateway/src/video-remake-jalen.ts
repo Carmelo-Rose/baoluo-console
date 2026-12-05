@@ -1,8 +1,12 @@
 /** Date routing and published working files for an operator's daily remake session. */
 
-import { constants } from 'node:fs'
-import { copyFile, lstat, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { constants, realpath as callbackRealpath } from 'node:fs'
+import { copyFile, lstat, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { extname, isAbsolute, join, relative, sep, win32 } from 'node:path'
+import { promisify } from 'node:util'
+
+// The native promises realpath fails on the production mapped drive; the callback API resolves it and links correctly.
+export const realpath = promisify(callbackRealpath)
 
 export const VIDEO_REMAKE_OPERATOR_EVENT_PATH = '/api/internal/video-remake/operator-events'
 const DAILY_PATH = /^\/video-remake\/daily\/(\d{4}-\d{2}-\d{2})$/

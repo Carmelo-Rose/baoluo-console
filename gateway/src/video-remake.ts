@@ -2,7 +2,7 @@
 
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, createWriteStream, mkdirSync, realpathSync } from 'node:fs'
-import { lstat, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { lstat, readFile, rename, rm, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, extname, join, win32 } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
@@ -17,7 +17,7 @@ import { isDeleting } from './tenant-lifecycle.ts'
 import { loadUsers, type GatewayUser } from './users.ts'
 import { VIDEO_REMAKE_INBOX } from './video-remake-inbox.ts'
 import {
-  overlappingRoots, publishWorkPackage, VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyPath, videoRemakeLocalDate,
+  overlappingRoots, publishWorkPackage, realpath, VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyPath, videoRemakeLocalDate,
 } from './video-remake-jalen.ts'
 
 const API = '/api/video-remake'
