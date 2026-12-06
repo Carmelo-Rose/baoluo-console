@@ -54,7 +54,7 @@ Windows 通知接收端用 notificationTokenFile 对应的专用凭据读取 GET
 
 启用 videoRemake.jalen 前，先在指定负责人账号的 Baoluo 工作区注册中找到目标 workspaceId，并填写登录名、账号 sessionPrincipalId 和该工作区 ID。Gateway 以服务机本地日期记录首次提交时间。任务接收后绑定具体账号、工作区和日期，后续重试沿用这条记录。旧待办继续走原来的待办页。
 
-workDir 是工作单根目录。预先创建目录并验证 Gateway 服务账号可读写、负责人可从本机读取。`workClientDir` 是负责人读取同一目录的盘符路径，`deliveryClientDir` 是负责人和租户读取终稿的盘符路径。服务和客户端使用同一盘符路径时可以省略这两项。
+workDir 是工作单根目录。预先创建目录并验证 Gateway 服务账号可读写、负责人可从本机读取。不支持硬链接的共享盘需要 Windows 支持在同目录内不覆盖目标地移动文件；其他平台遇到这种共享盘时，任务保持等待并重试。`workClientDir` 是负责人读取同一目录的盘符路径，`deliveryClientDir` 是负责人和租户读取终稿的盘符路径。服务和客户端使用同一盘符路径时可以省略这两项。
 
 新任务的素材按租户保存在 workDir 下的固定目录，文件名带任务编号；任务清单和交付记录也用任务编号区分。成片目录按租户分组。租户显示名可变或重复，Gateway 保存租户身份与目录的对应关系。已接任务继续使用原有路径。工作目录不可用时，Gateway 先接收请求并在负责人会话中显示等待状态，工作目录恢复后自动重试。负责人打开 Codex 后亲自发起任务，在原 Baoluo 日会话确认交付；关闭的租户会话也会收到同一条交付信息。Windows 接收端可按 tools/video-remake-notifier/README.md 在负责人登录的服务机桌面配置自动运行。
 

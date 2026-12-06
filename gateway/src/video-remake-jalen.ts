@@ -1,5 +1,6 @@
 /** Date routing and published working files for an operator's daily remake session. */
 
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, createReadStream, realpath as callbackRealpath } from 'node:fs'
 import { copyFile, link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -149,7 +150,7 @@ async function publishTenantWork(input: WorkInput, root: string, folder: string)
   if (previous !== undefined && (!previous.isFile() || await readFile(manifestPath, 'utf8') !== manifest)) {
     throw new Error('video remake manifest differs')
   }
-  const temporary = await mkdtemp(join(root, '.' + input.id + '-'))
+  const temporary = await mkdtemp(join(target, '.' + input.id + '-'))
   try {
     for (const [index, file] of files.entries()) {
       input.check()
@@ -193,22 +194,18 @@ async function publishExclusive(source: string, destination: string): Promise<vo
   } catch (error) {
     if (!(error instanceof Error) || !('code' in error) || !['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes(String(error.code))) throw error
   }
-  const output = await open(destination, 'wx')
+  if (process.platform !== 'win32') throw new Error('video remake share does not support exclusive publication')
+  const staged = await open(source, 'r+')
+  try { await staged.sync() } finally { await staged.close() }
+  const digest = await fileDigest(source)
+  const move = '[System.IO.File]::Move($env:VIDEO_REMAKE_MOVE_SOURCE, $env:VIDEO_REMAKE_MOVE_DESTINATION)'
+  const encoded = Buffer.from(move, 'utf16le').toString('base64')
   try {
-    for await (const chunk of createReadStream(source)) {
-      const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      let offset = 0
-      while (offset < data.length) {
-        const written = await output.write(data, offset, data.length - offset)
-        if (written.bytesWritten === 0) throw new Error('video remake file write made no progress')
-        offset += written.bytesWritten
-      }
-    }
-    await output.sync()
+    await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+      env: { ...process.env, VIDEO_REMAKE_MOVE_SOURCE: source, VIDEO_REMAKE_MOVE_DESTINATION: destination },
+    })
   } catch (error) {
-    await output.close()
-    await rm(destination, { force: true })
-    throw error
+    const existing = await exists(destination)
+    if (existing?.isFile() !== true || await fileDigest(destination) !== digest) throw error
   }
-  await output.close()
 }
