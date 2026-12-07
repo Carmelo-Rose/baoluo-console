@@ -220,6 +220,7 @@ describe('manual video remake', () => {
     const preview = await call(prefix + '/jobs/' + jobId + '/files/0?inline=1', 'GET', 'operator', undefined, { range: 'bytes=1-' })
     expect(preview.status).toBe(206)
     expect(preview.headers.get('content-range')).toBe('bytes 1-2/3')
+    expect(preview.headers.get('content-security-policy')).toBe("default-src 'none'; media-src 'self'; sandbox")
     expect(await preview.text()).toBe('23')
   })
 

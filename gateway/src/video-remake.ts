@@ -697,7 +697,7 @@ export class VideoRemake {
       'accept-ranges': 'bytes',
       ...(range === undefined ? {} : { 'content-range': 'bytes ' + range.start + '-' + range.end + '/' + item.size }),
       'content-disposition': (inline ? 'inline' : 'attachment') + "; filename*=UTF-8''" + name,
-      'content-security-policy': "default-src 'none'; sandbox", 'x-content-type-options': 'nosniff' })
+      'content-security-policy': "default-src 'none'; media-src 'self'; sandbox", 'x-content-type-options': 'nosniff' })
     await pipeline(createReadStream(target, range), res)
   }
 
