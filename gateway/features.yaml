@@ -60,7 +60,7 @@ features:
     kind: tool
     name: 视频生成
     description: agent 可调用的 generate_video 工具（MiniMax H3，按次计费），没有 chip，只有结果卡片。
-    rows: [ui-generate-video, tool-generate-video]
+    rows: [ui-generate-video, tool-generate-video, video-remake]
 
   - id: luopan
     kind: tool

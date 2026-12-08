@@ -114,6 +114,8 @@
           - 皮尔卡丹-品牌/【原片-待制作】
           - 型麦-得物-品牌/【详情页】-待审
           - 型麦-得物-品牌/【原图】-待制作
+        browseRoots:
+          - 'P:\团队空间\包罗\【商品套图-原图-运营】'
         detailRoot: !!js process.env.PRODUCT_DETAIL_ROOT
         # 工作存储落本地盘；成品按批次导出到去logo目录，保留上传的相对文件夹。
         logoStoreDir: !!js process.env.PRODUCT_LOGO_STORE_DIR || 'D:\\hyk_sort\\dev-data\\logo-removal'

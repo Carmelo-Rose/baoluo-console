@@ -22,14 +22,14 @@ from .db import db, _lock
 
 log = logging.getLogger("console.proxy_health")
 
-POLL_INTERVAL_SECONDS = 300.0
-EGRESS_INTERVAL_SECONDS = 1200.0
+POLL_INTERVAL_SECONDS = 3600.0
+EGRESS_INTERVAL_SECONDS = 3600.0
 EGRESS_PROXY = "http://127.0.0.1:17890"
 HTTP_TIMEOUT = 12.0
 IPAPI_BATCH_URL = "http://ip-api.com/batch"
 IPAPI_BATCH_RETRIES = 3
 # latest_checks() 每个 IP 往前回看多少行来找非 ? 的已知值。
-# 5 分钟一轮、失败率约 30%，连续 5 轮全失败的概率 < 1%，足够。
+# 1 小时一轮、失败率约 30%，连续 5 轮全失败的概率 < 1%，足够。
 LATEST_LOOKBACK = 5
 _CREATE_NO_WINDOW = 0x08000000
 
@@ -75,7 +75,7 @@ async def _fetch_ipapi_batch(client: httpx.AsyncClient, ips: list[str]) -> dict[
 
     为什么要批量：逐个 GET `ip-api.com/json/<ip>` 实测连接失败率 20~40%
     （DNS 正常但 time_connect 卡 4 秒后超时），而 POST /batch 稳定。
-    BC 每 5 分钟只查 3 个 IP，远低于免费额度，失败是接口端的连接不稳，不是限流。
+    BC 每小时只查 3 个 IP，远低于免费额度，失败是接口端的连接不稳，不是限流。
 
     返回 {ip: {country, proxy, hosting}}，拿不到的 IP 不在结果里，
     由调用方决定回退到单条 GET 还是沿用上一轮已知值。
@@ -175,7 +175,7 @@ async def poll_once() -> list[dict]:
             [(r["ts"], r["ip"], r["label"], r["api_country"], r["info_country"],
               r["guide_country"], int(r["consistent"]), r["proxy_flag"],
               r["hosting_flag"]) for r in rows])
-        # 只留最近 7 天，300 秒一轮、3 个目标约 6000 行
+        # 只留最近 7 天，1 小时一轮、3 个目标约 504 行
         conn.execute("DELETE FROM proxy_checks WHERE ts < ?", (now - 7 * 86400,))
         conn.execute("DELETE FROM probe_reports WHERE ts < ?", (now - 7 * 86400,))
         conn.commit()
@@ -359,8 +359,8 @@ async def run_egress_loop() -> None:
         except asyncio.CancelledError:
             raise
         except httpx.TimeoutException:
-            _egress_error = "服务机连不上圣何塞，这个 IP 从这边没有回应"
-            log.error("proxy_health 真实出口超时：圣何塞 IP 不可达")
+            _egress_error = "服务机检测圣何塞出口超时，请检查节点链路"
+            log.error("proxy_health 真实出口检测超时")
         except Exception as e:
             _egress_error = (str(e) or type(e).__name__)[:200]
             log.error("proxy_health 真实出口异常: %s", e)
@@ -481,7 +481,7 @@ def _open_span(events: list[dict], open_by_key: dict[str, dict], key: str, event
 
 
 def change_log(limit: int = 120) -> dict:
-    """相同结论合并成一段。页面用这个看「什么时候变的」，不看每 5 分钟的重复行。"""
+    """相同结论合并成一段。页面用这个看「什么时候变的」，不看每小时的重复行。"""
     _ensure_tables()
     limit = max(1, min(limit, 300))
     events: list[dict] = []

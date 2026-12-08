@@ -12,7 +12,7 @@ interface Runtime { checks: boolean; checks_configured?: boolean; egress: boolea
 const checks = ref<Check[]>([]);
 const probes = ref<Probe[]>([]);
 const changes = ref<Changes>({ check_samples: 0, probe_samples: 0, since: null, events: [] });
-const runtime = ref<Runtime>({ checks: true, egress: false, checks_interval: 300, egress_interval: 1200, egress_error: '' });
+const runtime = ref<Runtime>({ checks: true, egress: false, checks_interval: 3600, egress_interval: 3600, egress_error: '' });
 const loading = ref(true);
 const error = ref('');
 const busy = ref('');
@@ -64,7 +64,7 @@ onMounted(() => { void load(); timer = setInterval(() => void load(), 60000); })
 onUnmounted(() => { if (timer) clearInterval(timer); });
 </script>
 <template>
-  <PageHead title="代理健康" description="库登记每 5 分钟查三家库。真实出口只测圣何塞，每 20 分钟走一次节点，看 Cloudflare 和 Claude。两个都可以手动停。时间是北京时间。变更历史只列出变过的结论，保留 7 天。">
+  <PageHead title="代理健康" description="库登记每 1 小时查三家库。真实出口只测圣何塞，每 1 小时走一次节点，看 Cloudflare 和 Claude。两个都可以手动停。时间是北京时间。变更历史只列出变过的结论，保留 7 天。">
     <a-button @click="load">刷新</a-button>
   </PageHead>
   <a-alert v-if="error" type="error" :title="error" class="section-alert" />
@@ -100,7 +100,7 @@ onUnmounted(() => { if (timer) clearInterval(timer); });
       </template>
     </a-table>
     <a-alert v-if="runtime.egress_error" type="error" :title="runtime.egress_error" class="section-alert" />
-    <a-empty v-if="!probes.length && !loading" :description="runtime.egress ? '检测已启动，第一次结果马上会出现。之后每 20 分钟一次。' : '检测未启动。点右侧「启动检测」才开始，只测圣何塞，每 20 分钟一次。'" />
+    <a-empty v-if="!probes.length && !loading" :description="runtime.egress ? '检测已启动，第一次结果马上会出现。之后每 1 小时一次。' : '检测未启动。点右侧「启动检测」才开始，只测圣何塞，每 1 小时一次。'" />
   </a-card>
   <a-card :bordered="false" title="变更历史" class="section-card" :loading="loading">
     <template #extra>
@@ -116,7 +116,7 @@ onUnmounted(() => { if (timer) clearInterval(timer); });
         <a-table-column title="持续" :width="150"><template #cell="{record}">{{ held(record) }}</template></a-table-column>
       </template>
     </a-table>
-    <a-empty v-if="!deltas.length && !loading" :description="changes.check_samples ? '还没有变更。采样在继续，国家或 proxy 标记变了才会出现在这里。' : '还没有采样。最多等 5 分钟。'" />
+    <a-empty v-if="!deltas.length && !loading" :description="changes.check_samples ? '还没有变更。采样在继续，国家或 proxy 标记变了才会出现在这里。' : '还没有采样。最多等 1 小时。'" />
   </a-card>
 </template>
 <style scoped>
