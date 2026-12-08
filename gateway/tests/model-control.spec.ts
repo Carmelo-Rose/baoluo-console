@@ -77,7 +77,7 @@ describe('independent model policy publishing', () => {
   it('commits a forwarded conversation publication only when every live tenant accepts it', async () => {
     const registryFile = tenantDeploymentsFile(config)
     const registry = readTenantDeployments(registryFile)!
-    const models = ['qianwen/qwen3.8-flash', 'qianwen/qwen3.8-max']
+    const models = ['qianwen-plan/qwen3.8-flash', 'qianwen-plan/qwen3.8-max']
     registry.releases.stable = { ...registry.releases.stable!, conversationModels: models }
     writeFileSync(registryFile, JSON.stringify(registry))
     const supervisor = new Supervisor(config)
@@ -107,7 +107,7 @@ describe('independent model policy publishing', () => {
       expect(readFileSync(registryFile, 'utf8')).toBe(before)
       expect(readdirSync(join(root, 'model-policies'))).toEqual(snapshots)
 
-      active.add('qianwen/qwen3.8-max')
+      active.add('qianwen-plan/qwen3.8-max')
       const second = await write('POST', '/models/publish-all', {})
       expect(second.status, await second.text()).toBe(200)
       expect((await select(null)).status).toBe(200)
@@ -251,14 +251,15 @@ describe('independent model policy publishing', () => {
     expect((await write('POST', '/models/publish', { tenant: 'test', releaseId: 'stable' })).status).toBe(200)
     const before = readTenantDeployments(tenantDeploymentsFile(config))!
     const existing = before.policies[before.assignments.test!.policyRevision]!
-    expect(existing.keyFile).not.toBe(modelSecretFile(config))
+    expect(existing.planKeyFile).toBeDefined()
+    expect(existing.planKeyFile).not.toBe(modelSecretFile(config, 'qianwen-plan'))
     expect((await write('PUT', '/models/credential', { apiKey: 'new-private-model-key' })).status).toBe(200)
-    expect(readFileSync(existing.keyFile, 'utf8')).toBe('private-model-key')
+    expect(readFileSync(existing.planKeyFile!, 'utf8')).toBe('private-model-key')
     expect((await write('POST', '/models/publish', { tenant: 'other', releaseId: 'stable' })).status).toBe(200)
     const after = readTenantDeployments(tenantDeploymentsFile(config))!
     expect(after.assignments.test).toEqual(before.assignments.test)
     expect(after.assignments.other!.policyRevision).not.toBe(after.assignments.test!.policyRevision)
-    expect(readFileSync(after.policies[after.assignments.other!.policyRevision]!.keyFile, 'utf8')).toBe('new-private-model-key')
+    expect(readFileSync(after.policies[after.assignments.other!.policyRevision]!.planKeyFile!, 'utf8')).toBe('new-private-model-key')
   })
   it('applies an approved default only at first start and never overwrites existing homes', async () => {
     await write('POST', '/models/publish', { tenant: 'test', releaseId: 'stable' })
@@ -317,35 +318,45 @@ describe('independent model policy publishing', () => {
     expect(readFileSync(legacyPolicy, 'utf8')).toBe(legacyPolicyContent)
     expect(readFileSync(legacyKey, 'utf8')).toBe('legacy-private-key')
     expect(readFileSync(modelPolicyFile(config), 'utf8')).toContain('qwen3.8-flash')
-    expect(readFileSync(modelSecretFile(config), 'utf8')).toBe('changed-draft-key')
+    expect(readFileSync(modelSecretFile(config, 'qianwen-plan'), 'utf8')).toBe('changed-draft-key')
     expect(launch.env.DSH_HOME).toBe(home)
   })
 })
 
 describe('Qianwen Token Plan provider', () => {
-  it('lists both providers and reports each key separately', async () => {
-    const payload = await (await get('/models')).json() as { providers: { id: string; credentialConfigured: boolean; models: { id: string }[] }[] }
-    expect(payload.providers.map(provider => [provider.id, provider.credentialConfigured])).toEqual([['qianwen', true], ['qianwen-plan', false]])
-    expect(payload.providers[1]!.models.map(model => model.id)).toContain('qwen3.8-flash')
-    expect(payload.providers[1]!.models.map(model => model.id)).not.toContain('qwen3.8-omni-flash')
+  it('lists only the plan and its current models', async () => {
+    const payload = await (await get('/models')).json() as { endpoint: string; models: { id: string }[]; providers: { id: string; credentialConfigured: boolean; models: { id: string }[] }[] }
+    expect(payload.endpoint).toBe('https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1')
+    expect(payload.providers.map(provider => [provider.id, provider.credentialConfigured])).toEqual([['qianwen-plan', true]])
+    const ids = payload.providers[0]!.models.map(model => model.id)
+    expect(ids).toEqual(payload.models.map(model => model.id))
+    expect(ids).toContain('qwen4-max')
+    expect(ids).toContain('glm-5.4')
+    expect(ids).not.toContain('qwen3.8-omni-flash')
+    expect(ids).not.toContain('auto')
+    expect(ids).not.toContain('decision-model')
   })
 
   it('needs the plan key, the plan catalog and the slot capability before a plan route is saved', async () => {
+    rmSync(modelSecretFile(config, 'qianwen-plan'))
     const route = (slot: string, model: string) => write('PUT', '/models/route', { slot, model, provider: 'qianwen-plan' })
     expect((await route('imageToPrompt', 'qwen3.8-flash')).status).toBe(400)
-    expect((await write('PUT', '/models/credential', { apiKey: 'plan-private-key', provider: 'qianwen-plan' })).status).toBe(200)
+    expect((await write('PUT', '/models/credential', { apiKey: 'plan-private-key' })).status).toBe(200)
     expect(readFileSync(modelSecretFile(config, 'qianwen-plan'), 'utf8')).toBe('plan-private-key')
-    expect(readFileSync(modelSecretFile(config), 'utf8')).toBe('private-model-key')
+    expect(existsSync(modelSecretFile(config))).toBe(false)
     expect((await route('imageToPrompt', 'qwen3.8-omni-flash')).status).toBe(400)
     expect((await route('imageToPrompt', 'glm-5.3')).status).toBe(400)
+    expect((await route('videoToPrompt', 'qwen4-max')).status).toBe(400)
+    expect((await route('imageToPrompt', 'qwen4-max')).status).toBe(200)
+    expect((await route('imageToPrompt', 'glm-5.4')).status).toBe(200)
     expect((await route('videoToPrompt', 'deepseek-v4.1-flash')).status).toBe(400)
     expect((await route('imageToPrompt', 'deepseek-v4.1-flash-1017')).status).toBe(200)
     expect((await route('videoToPrompt', 'deepseek-v4.1-flash-1017')).status).toBe(400)
     expect((await route('imageToPrompt', 'qwen3.8-flash')).status).toBe(200)
-    expect((await write('PUT', '/models/route', { slot: 'videoToPrompt', model: 'qwen3.8-omni-flash' })).status).toBe(200)
+    expect((await write('PUT', '/models/route', { slot: 'videoToPrompt', model: 'qwen3.8-omni-flash', provider: 'qianwen' })).status).toBe(400)
     const policy = JSON.parse(readFileSync(modelPolicyFile(config), 'utf8')) as { routes: Record<string, unknown> }
     expect(policy.routes.imageToPrompt).toEqual({ provider: 'qianwen-plan', model: 'qwen3.8-flash' })
-    expect(policy.routes.videoToPrompt).toEqual({ provider: 'qianwen', model: 'qwen3.8-omni-flash' })
+    expect(policy.routes.videoToPrompt).toBeNull()
     expect((await write('PUT', '/models/credential', { apiKey: 'x', provider: 'unknown' })).status).toBe(400)
   })
 

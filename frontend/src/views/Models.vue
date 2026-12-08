@@ -44,8 +44,9 @@ const keyBusyProvider = ref('');
 const drafts = reactive<Record<Slot, string>>({ conversation: '', imageToPrompt: '', videoToPrompt: '', dewuJudge: '', complianceVision: '', productAngle: '' });
 const busy = reactive<Record<Slot, boolean>>({ conversation: false, imageToPrompt: false, videoToPrompt: false, dewuJudge: false, complianceVision: false, productAngle: false });
 
-/** A route is one select value: `<provider>::<model>`. A bare id means the default provider. */
-const DEFAULT_PROVIDER = 'qianwen';
+/** A route is one select value: `<provider>::<model>`. A bare id means Qianwen Plan. */
+const DEFAULT_PROVIDER = 'qianwen-plan';
+const LEGACY_PROVIDER_LABELS: Record<string, string> = { qianwen: '千问 AI 平台' };
 const encodeRoute = (route: Route | null | undefined): string => route ? `${route.provider}::${route.model}` : INHERIT;
 function decodeRoute(value: string): Route {
   const at = value.indexOf('::');
@@ -54,9 +55,13 @@ function decodeRoute(value: string): Route {
 const providers = computed<Provider[]>(() => {
   const saved = config.value;
   if (saved === null) return [];
-  return saved.providers ?? [{ id: DEFAULT_PROVIDER, label: '千问 AI 平台', models: saved.models, credentialConfigured: saved.credentialConfigured }];
+  return saved.providers ?? [{ id: DEFAULT_PROVIDER, label: '千问 Plan', models: saved.models, credentialConfigured: saved.credentialConfigured }];
 });
-const providerLabel = (id: string) => providers.value.find(provider => provider.id === id)?.label ?? id;
+const providerLabel = (id: string) => providers.value.find(provider => provider.id === id)?.label ?? LEGACY_PROVIDER_LABELS[id] ?? id;
+function routeText(route: Route): string {
+  const only = providers.value.length === 1 ? providers.value[0] : undefined;
+  return only && route.provider === only.id ? route.model : `${providerLabel(route.provider)} / ${route.model}`;
+}
 const selectedModel = (value: string) => {
   const route = decodeRoute(value);
   return providers.value.find(provider => provider.id === route.provider)?.models.find(model => model.id === route.model);
@@ -219,8 +224,7 @@ onMounted(load);
       </form>
       <div class="credential-foot">
         密钥保存后不会再次显示
-        <a v-if="provider.id === 'qianwen'" href="https://platform.qianwenai.com/docs/resources/free-quota" target="_blank" rel="noopener noreferrer">查看额度规则 ↗</a>
-        <span v-else-if="provider.id === 'qianwen-plan'">Token Plan 使用独立的 Key 与额度，与千问 AI 平台互不影响</span>
+        <span>使用千问 Plan 的 Key 与额度</span>
       </div>
     </section>
 
@@ -234,7 +238,7 @@ onMounted(load);
         <div v-for="slot in slots" :key="slot.id" class="route-row">
           <div class="route-info">
             <div class="route-title">{{ slot.title }} <span v-if="slot.note" class="route-note">{{ slot.note }}</span></div>
-            <div class="route-current"><span class="route-indicator" :class="{ active: config.routes[slot.id] }"></span>{{ config.routes[slot.id] ? '草稿：' + (providers.length > 1 ? providerLabel(config.routes[slot.id]!.provider) + ' / ' : '') + config.routes[slot.id]?.model : '草稿：沿用原有配置' }}</div>
+            <div class="route-current"><span class="route-indicator" :class="{ active: config.routes[slot.id] }"></span>{{ config.routes[slot.id] ? '草稿：' + routeText(config.routes[slot.id]!) : '草稿：沿用原有配置' }}</div>
             <div v-if="!config.routes[slot.id] && config.baseline?.[slot.id]?.unknownCount" class="route-observed">部分配置未知</div>
           </div>
           <div class="route-actions">

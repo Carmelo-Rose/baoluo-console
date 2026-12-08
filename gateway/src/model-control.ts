@@ -63,8 +63,8 @@ export function createModelControl(config: GatewayConfig, defaultReleaseId?: str
         res.end(result)
         return
       }
-      if (path.endsWith('/route')) setModelRoute(config, actor, data.slot, data.model, data.provider ?? 'qianwen')
-      else if (path.endsWith('/credential')) setModelCredential(config, actor, data.apiKey, data.provider ?? 'qianwen')
+      if (path.endsWith('/route')) setModelRoute(config, actor, data.slot, data.model, data.provider ?? 'qianwen-plan')
+      else if (path.endsWith('/credential')) setModelCredential(config, actor, data.apiKey, data.provider ?? 'qianwen-plan')
       else if (path.endsWith('/publish-all')) { reply(200, { ok: true, assignment: publishAllModelPolicy(config, actor, defaultReleaseId) }); return }
       else { reply(200, { ok: true, assignment: publishModelPolicy(config, actor, data.tenant, data.releaseId) }); return }
       reply(200, { ok: true })

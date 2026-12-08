@@ -38,7 +38,7 @@ it('saves a selected production route as a draft without publishing it', async (
   await button(wrapper, '保存草稿').trigger('click');
   await flushPromises();
   const request = fetcher.mock.calls.find(([path, init]) => path === '/api/baoluo/models/route' && init?.method === 'PUT')!;
-  expect(JSON.parse(String(request[1]!.body))).toEqual({ slot: 'conversation', model: 'qwen3.8-flash', provider: 'qianwen' });
+  expect(JSON.parse(String(request[1]!.body))).toEqual({ slot: 'conversation', model: 'qwen3.8-flash', provider: 'qianwen-plan' });
   expect(new Headers(request[1]!.headers).get('if-match')).toBe('"models-1"');
   expect(fetcher.mock.calls.some(([path]) => path === '/api/baoluo/models/publish-all')).toBe(false);
 });
@@ -46,7 +46,6 @@ it('saves a selected production route as a draft without publishing it', async (
 const withPlan = {
   ...initial,
   providers: [
-    { id: 'qianwen', label: '千问 AI 平台', models: initial.models, credentialConfigured: true },
     { id: 'qianwen-plan', label: '千问 Plan', credentialConfigured: true,
       models: [{ id: 'qwen3.8-flash', capabilities: ['text', 'image', 'video', 'tools'] }, { id: 'glm-5.3', capabilities: ['text', 'tools'] }] },
   ],
@@ -64,11 +63,11 @@ it('saves a route against the Token Plan provider when a plan model is chosen', 
   expect(JSON.parse(String(request[1]!.body))).toEqual({ slot: 'conversation', model: 'qwen3.8-flash', provider: 'qianwen-plan' });
 });
 
-it('saves the Token Plan key independently of the platform key', async () => {
+it('saves the Qianwen Plan key', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(withPlan));
   const wrapper = await render();
   await wrapper.find('input[aria-label="千问 Plan API Key"]').setValue('sk-plan-test-only');
-  await wrapper.findAll('form.credential-form')[1]!.trigger('submit');
+  await wrapper.find('form.credential-form').trigger('submit');
   await flushPromises();
   const request = fetcher.mock.calls.find(([path, init]) => path === '/api/baoluo/models/credential' && init?.method === 'PUT')!;
   expect(JSON.parse(String(request[1]!.body))).toEqual({ apiKey: 'sk-plan-test-only', provider: 'qianwen-plan' });
@@ -117,7 +116,7 @@ it('keeps test environment changes separate from production', async () => {
   await button(wrapper, '应用').trigger('click');
   await flushPromises();
   const request = fetcher.mock.calls.find(([path, init]) => path === '/api/test-models/route' && init?.method === 'PUT')!;
-  expect(JSON.parse(String(request[1]!.body))).toEqual({ slot: 'conversation', model: 'qwen3.8-flash', provider: 'qianwen' });
+  expect(JSON.parse(String(request[1]!.body))).toEqual({ slot: 'conversation', model: 'qwen3.8-flash', provider: 'qianwen-plan' });
   expect(new Headers(request[1]!.headers).get('if-match')).toBe('"test-revision"');
   expect(fetcher.mock.calls.some(([path]) => String(path).startsWith('/api/baoluo/models/publish'))).toBe(false);
 });
@@ -125,14 +124,14 @@ it('keeps test environment changes separate from production', async () => {
 it('sends the replacement key only on save, then clears the input', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(initial));
   const wrapper = await render();
-  const input = wrapper.find('input[aria-label="千问 AI 平台 API Key"]');
+  const input = wrapper.find('input[aria-label="千问 Plan API Key"]');
   await input.setValue('sk-test-only');
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
   expect(button(wrapper, '应用到正式环境').attributes('disabled')).toBeDefined();
   await wrapper.find('form.credential-form').trigger('submit');
   await flushPromises();
   const request = fetcher.mock.calls.find(([path, init]) => path === '/api/baoluo/models/credential' && init?.method === 'PUT')!;
-  expect(JSON.parse(String(request[1]!.body))).toEqual({ apiKey: 'sk-test-only', provider: 'qianwen' });
+  expect(JSON.parse(String(request[1]!.body))).toEqual({ apiKey: 'sk-test-only', provider: 'qianwen-plan' });
   expect((input.element as HTMLInputElement).value).toBe('');
   expect(wrapper.text()).not.toContain('sk-test-only');
 });
