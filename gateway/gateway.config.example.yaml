@@ -78,7 +78,9 @@ session:
 
 # Optional pilot. Omit this section until the matching DSH runtime is installed.
 # videoRemake:
-#   submitters: [member-login]
+#   submitterRoles: [video]
+#   # Optional additional accounts, independent of role:
+#   # submitters: [member-login]
 #   operators: [operator-login]
 #   stateDir: D:\path\to\private-video-remake-state
 #   deliveryDir: P:\团队空间\包罗\【Agent生成导出-待审】\视频复刻

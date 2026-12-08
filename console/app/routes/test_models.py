@@ -26,9 +26,9 @@ def _configured_data_dir() -> Path:
 
 
 DATA_DIR = _configured_data_dir()
-ENDPOINT = "https://maas.qianwenaiapi.com/compatible-mode/v1"
 SLOTS = ("conversation", "imageToPrompt", "videoToPrompt", "dewuJudge", "complianceVision", "productAngle")
-MODEL_CATALOG = [
+# Removed platform. Kept so a route saved against it can still be read.
+LEGACY_PLATFORM_CATALOG = [
     {"id": "qwen3.8-max", "capabilities": ["text", "image", "video", "tools"]},
     {"id": "qwen3.8-2.4t-a95b", "capabilities": ["text", "tools"]},
     {"id": "qwen3.8-omni-flash", "capabilities": ["text", "image", "video", "audio", "tools"]},
@@ -40,27 +40,27 @@ MODEL_CATALOG = [
     {"id": "deepseek-v4.1-flash", "capabilities": ["text", "image", "tools"]},
     {"id": "kimi-k3", "capabilities": ["text", "tools"]},
 ]
-MODELS = {entry["id"]: entry for entry in MODEL_CATALOG}
-# Token Plan: same vendor, separate host and key. Capabilities were measured on that endpoint.
+LEGACY_MODELS = {entry["id"]: entry for entry in LEGACY_PLATFORM_CATALOG}
+# Token Plan personal text models. Keep this list identical to PLAN_MODEL_CATALOG in the gateway.
 PLAN_ENDPOINT = "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
 PLAN_MODEL_CATALOG = [
+    {"id": "qwen4-max", "capabilities": ["text", "image", "tools"]},
     {"id": "qwen3.8-max", "capabilities": ["text", "image", "video", "tools"]},
     {"id": "qwen3.8-flash", "capabilities": ["text", "image", "video", "tools"]},
     {"id": "qwen3.7-plus", "capabilities": ["text", "image", "video", "tools"]},
     {"id": "qwen3.6-flash", "capabilities": ["text", "image", "video", "tools"]},
     {"id": "qwen3.7-max", "capabilities": ["text", "tools"]},
     {"id": "deepseek-v4.1-flash", "capabilities": ["text", "image", "tools"]},
-    {"id": "deepseek-v4.1-flash-1017", "capabilities": ["text", "tools"]},
-    {"id": "deepseek-v4-pro-0813", "capabilities": ["text", "tools"]},
+    {"id": "deepseek-v4.1-flash-1017", "capabilities": ["text", "image", "tools"]},
     {"id": "deepseek-v4-pro", "capabilities": ["text", "tools"]},
+    {"id": "deepseek-v4-pro-0813", "capabilities": ["text", "tools"]},
     {"id": "deepseek-v4-flash-0731", "capabilities": ["text", "tools"]},
+    {"id": "glm-5.4", "capabilities": ["text", "image", "tools"]},
     {"id": "glm-5.3", "capabilities": ["text", "tools"]},
     {"id": "glm-5.2", "capabilities": ["text", "tools"]},
 ]
-DEFAULT_PROVIDER = "qianwen"
+DEFAULT_PROVIDER = "qianwen-plan"
 PROVIDERS = {
-    "qianwen": {"label": "千问 AI 平台", "endpoint": ENDPOINT, "catalog": MODEL_CATALOG,
-                "models": MODELS, "key_file": ".qianwen-api-key"},
     "qianwen-plan": {"label": "千问 Plan", "endpoint": PLAN_ENDPOINT, "catalog": PLAN_MODEL_CATALOG,
                      "models": {entry["id"]: entry for entry in PLAN_MODEL_CATALOG},
                      "key_file": ".qianwen-plan-api-key"},
@@ -176,10 +176,19 @@ def _unique_object(pairs):
     return result
 
 
+def _models_of(provider):
+    if provider in PROVIDERS:
+        return PROVIDERS[provider]["models"]
+    # Historical platform routes stay readable. New writes reject this provider.
+    if provider == "qianwen":
+        return LEGACY_MODELS
+    return None
+
+
 def _valid_model(slot, model, provider=DEFAULT_PROVIDER):
-    if provider not in PROVIDERS:
+    models = _models_of(provider)
+    if models is None:
         return False
-    models = PROVIDERS[provider]["models"]
     if slot not in SLOTS or (model is not None and (not isinstance(model, str) or model not in models)):
         return False
     required = "video" if slot == "videoToPrompt" else "tools" if slot == "conversation" else "image"
@@ -228,12 +237,12 @@ def _state():
     if revision is not None and re.fullmatch(rb"[0-9a-f]{32}\n?", revision) is None:
         raise StorageError()
     # No credential bytes or credential digest ever enter a public ETag.
-    key_identity = identities[0] if identities[1] is None else identities
+    key_identity = identities[0] if all(item is None for item in identities[1:]) else identities
     material = json.dumps([policy, (revision or b"").decode("ascii"), key_identity],
                           sort_keys=True, separators=(",", ":")).encode()
     etag = '"test-models-' + hashlib.sha256(material).hexdigest() + '"'
-    # Top-level endpoint/models/credentialConfigured describe the default provider for older clients.
-    payload = {"endpoint": ENDPOINT, "models": MODEL_CATALOG, "routes": routes,
+    # Top-level endpoint/models/credentialConfigured describe the only offered provider.
+    payload = {"endpoint": PLAN_ENDPOINT, "models": PLAN_MODEL_CATALOG, "routes": routes,
                "credentialConfigured": keys[DEFAULT_PROVIDER],
                "providers": [{"id": provider_id, "label": provider["label"], "endpoint": provider["endpoint"],
                               "models": provider["catalog"], "credentialConfigured": keys[provider_id]}

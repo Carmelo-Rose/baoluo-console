@@ -119,14 +119,13 @@ class TestIsolatedModels(unittest.TestCase):
             return [{"id": model_id, "capabilities": re.findall(r"'([^']+)'", capabilities)}
                     for model_id, capabilities in re.findall(
                         r"\{ id: '([^']+)', capabilities: \[([^\]]+)\] \}", block)]
-        self.assertEqual(result.json()["models"], parse_catalog("MODEL_CATALOG"))
-        # Both providers stay in step with the production gateway's catalogs.
-        providers = {entry["id"]: entry for entry in result.json()["providers"]}
-        self.assertEqual(list(providers), ["qianwen", "qianwen-plan"])
-        self.assertEqual(providers["qianwen"]["models"], parse_catalog("MODEL_CATALOG"))
-        self.assertEqual(providers["qianwen-plan"]["models"], parse_catalog("PLAN_MODEL_CATALOG"))
-        self.assertEqual(providers["qianwen-plan"]["endpoint"],
+        self.assertEqual(result.json()["models"], parse_catalog("PLAN_MODEL_CATALOG"))
+        self.assertEqual(result.json()["endpoint"],
                          re.search(r"QIANWEN_PLAN_ENDPOINT = '([^']+)'", source).group(1))
+        providers = {entry["id"]: entry for entry in result.json()["providers"]}
+        self.assertEqual(list(providers), ["qianwen-plan"])
+        self.assertEqual(providers["qianwen-plan"]["models"], parse_catalog("PLAN_MODEL_CATALOG"))
+        self.assertEqual(providers["qianwen-plan"]["endpoint"], result.json()["endpoint"])
         slots = re.search(r"MODEL_SLOTS = \[([^\]]+)\]", source).group(1)
         self.assertEqual(list(models.SLOTS), re.findall(r"'([^']+)'", slots))
         # Preprovisioned policy without marker is valid.
@@ -148,33 +147,39 @@ class TestIsolatedModels(unittest.TestCase):
         self.assertEqual(self.put("route", {"slot": "imageToPrompt", "model": "kimi-k3"}, tag).status_code, 422)
         saved = self.put("route", body, tag)
         self.assertEqual(saved.status_code, 200)
-        self.assertEqual(saved.json()["routes"]["conversation"], {"provider": "qianwen", "model": "qwen3.8-max"})
+        self.assertEqual(saved.json()["routes"]["conversation"], {"provider": "qianwen-plan", "model": "qwen3.8-max"})
         restored = self.put("route", {"slot": "conversation", "model": None}, saved.headers["etag"])
         self.assertEqual(restored.status_code, 200)
         self.assertIsNone(restored.json()["routes"]["conversation"])
         self.assertEqual(json.loads((self.path / models.POLICY_FILE).read_text())["version"], 1)
 
     def test_plan_provider_has_its_own_key_and_catalog(self):
-        tag = self.credential().headers["etag"]
+        tag = self.get().headers["etag"]
         plan = {"slot": "imageToPrompt", "model": "qwen3.8-flash", "provider": "qianwen-plan"}
-        # The platform key does not unlock the plan, and an unknown provider is refused.
         self.assertEqual(self.put("route", plan, tag).status_code, 409)
         self.assertEqual(self.put("route", {**plan, "provider": "other"}, tag).status_code, 422)
-        saved = self.put("credential", {"apiKey": "fixture-plan-key", "provider": "qianwen-plan"}, tag)
+        self.assertEqual(self.put("route", {**plan, "provider": "qianwen"}, tag).status_code, 422)
+        saved = self.put("credential", {"apiKey": "fixture-plan-key"}, tag)
         self.assertEqual(saved.status_code, 200)
         self.assertNotIn("fixture-plan-key", saved.text)
-        self.assertEqual((self.path / ".qianwen-plan-api-key").read_text(), "fixture-plan-key")
-        self.assertEqual((self.path / models.KEY_FILE).read_text(), "fixture-only-key")
+        self.assertEqual((self.path / models.KEY_FILE).read_text(), "fixture-plan-key")
         tag = saved.headers["etag"]
-        # qwen3.8-omni-flash is not offered by the plan; glm-5.3 cannot read images.
+        # Platform-only and text-only models cannot fill an image slot. qwen4-max can.
         self.assertEqual(self.put("route", {**plan, "model": "qwen3.8-omni-flash"}, tag).status_code, 422)
         self.assertEqual(self.put("route", {**plan, "model": "glm-5.3"}, tag).status_code, 422)
-        routed = self.put("route", plan, tag)
+        routed = self.put("route", {**plan, "model": "qwen4-max"}, tag)
         self.assertEqual(routed.status_code, 200)
-        self.assertEqual(routed.json()["routes"]["imageToPrompt"], {"provider": "qianwen-plan", "model": "qwen3.8-flash"})
-        # Omitting provider keeps the historical behaviour.
-        legacy = self.put("route", {"slot": "conversation", "model": "qwen3.8-max"}, routed.headers["etag"])
-        self.assertEqual(legacy.json()["routes"]["conversation"], {"provider": "qianwen", "model": "qwen3.8-max"})
+        self.assertEqual(routed.json()["routes"]["imageToPrompt"], {"provider": "qianwen-plan", "model": "qwen4-max"})
+        omitted = self.put("route", {"slot": "conversation", "model": "qwen3.8-max"}, routed.headers["etag"])
+        self.assertEqual(omitted.json()["routes"]["conversation"], {"provider": "qianwen-plan", "model": "qwen3.8-max"})
+
+    def test_removed_platform_route_stays_readable(self):
+        policy = {"version": 1, "routes": dict.fromkeys(models.SLOTS)}
+        policy["routes"]["conversation"] = {"provider": "qianwen", "model": "qwen3.8-max"}
+        (self.path / models.POLICY_FILE).write_text(json.dumps(policy), encoding="utf-8")
+        loaded = self.get()
+        self.assertEqual(loaded.json()["routes"]["conversation"], {"provider": "qianwen", "model": "qwen3.8-max"})
+        self.assertEqual([item["id"] for item in loaded.json()["providers"]], ["qianwen-plan"])
 
     def test_etag_missing_stale_and_concurrent_requests(self):
         current = self.credential().headers["etag"]
@@ -189,6 +194,7 @@ class TestIsolatedModels(unittest.TestCase):
     def test_cross_process_compare_and_swap(self):
         current = self.credential().headers["etag"]
         script = (
+            "import warnings; warnings.filterwarnings('ignore', category=UserWarning); "
             "import sys; from pathlib import Path; from fastapi import HTTPException; "
             "from app.routes import test_models as m; m.DATA_DIR=Path(sys.argv[1]); "
             "\ntry:\n r=m._operate(sys.argv[2],('route',{'slot':sys.argv[3],'model':'qwen3.8-max'})); print(r.status_code)"

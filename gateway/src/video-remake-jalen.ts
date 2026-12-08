@@ -1,8 +1,14 @@
 /** Date routing and published working files for an operator's daily remake session. */
 
-import { constants } from 'node:fs'
-import { copyFile, lstat, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { constants, createReadStream, realpath as callbackRealpath } from 'node:fs'
+import { copyFile, link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { extname, isAbsolute, join, relative, sep, win32 } from 'node:path'
+import { promisify } from 'node:util'
+
+// The native promises realpath fails on the production mapped drive; the callback API resolves it and links correctly.
+export const realpath = promisify(callbackRealpath)
 
 export const VIDEO_REMAKE_OPERATOR_EVENT_PATH = '/api/internal/video-remake/operator-events'
 const DAILY_PATH = /^\/video-remake\/daily\/(\d{4}-\d{2}-\d{2})$/
@@ -61,6 +67,7 @@ interface WorkInput {
   privateRoot: string
   inputPath: (index: number) => string
   check: () => void
+  tenantFolder?: string
 }
 
 function absent(error: unknown): boolean {
@@ -89,6 +96,10 @@ export async function publishWorkPackage(input: WorkInput): Promise<void> {
   const root = await realpath(input.root)
   if (overlappingRoots(await realpath(input.privateRoot), root) || !(await lstat(root)).isDirectory()) {
     throw new Error('invalid video remake work root')
+  }
+  if (input.tenantFolder !== undefined) {
+    await publishTenantWork(input, root, input.tenantFolder)
+    return
   }
   const serial = { source: 0, product: 0, person: 0 }
   const files = input.files.map(({ role, name, size, mediaType }): WorkFile => ({
@@ -121,5 +132,80 @@ export async function publishWorkPackage(input: WorkInput): Promise<void> {
     }
   } finally {
     await rm(temporary, { recursive: true, force: true })
+  }
+}
+
+async function publishTenantWork(input: WorkInput, root: string, folder: string): Promise<void> {
+  const target = join(root, folder)
+  await mkdir(target, { recursive: true })
+  const info = await lstat(target)
+  if (!info.isDirectory() || !within(root, await realpath(target))) throw new Error('invalid tenant work directory')
+  const serial = { source: 0, product: 0, person: 0 }
+  const files = input.files.map(({ role, name, size, mediaType }): WorkFile => ({
+    role, path: input.id + '-' + role + '-' + (++serial[role]) + extname(name).toLowerCase(), originalName: name, size, mediaType,
+  }))
+  const manifest = JSON.stringify({ version: 1, jobId: input.id, mode: input.mode, notes: input.notes, submittedAt: input.submittedAt, files }, null, 2) + '\n'
+  const manifestPath = join(target, input.id + '-request.json')
+  const previous = await exists(manifestPath)
+  if (previous !== undefined && (!previous.isFile() || await readFile(manifestPath, 'utf8') !== manifest)) {
+    throw new Error('video remake manifest differs')
+  }
+  const temporary = await mkdtemp(join(target, '.' + input.id + '-'))
+  try {
+    for (const [index, file] of files.entries()) {
+      input.check()
+      const dest = join(target, file.path)
+      const existing = await exists(dest)
+      const source = input.inputPath(index)
+      const stat = await lstat(source)
+      if (!stat.isFile() || stat.size !== file.size) throw new Error('video remake input no longer matches')
+      if (existing !== undefined) {
+        if (!existing.isFile() || existing.size !== file.size || await fileDigest(dest) !== await fileDigest(source)) {
+          throw new Error('video remake work file differs')
+        }
+        continue
+      }
+      const staged = join(temporary, file.path)
+      await copyFile(source, staged, constants.COPYFILE_EXCL)
+      input.check()
+      await publishExclusive(staged, dest)
+    }
+    if (previous === undefined) {
+      const stagedManifest = join(temporary, 'request.json')
+      await writeFile(stagedManifest, manifest, { flag: 'wx' })
+      input.check()
+      await publishExclusive(stagedManifest, manifestPath)
+    }
+  } finally {
+    await rm(temporary, { recursive: true, force: true })
+  }
+}
+
+async function fileDigest(path: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer)
+  return hash.digest('hex')
+}
+
+async function publishExclusive(source: string, destination: string): Promise<void> {
+  try {
+    await link(source, destination)
+    return
+  } catch (error) {
+    if (!(error instanceof Error) || !('code' in error) || !['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes(String(error.code))) throw error
+  }
+  if (process.platform !== 'win32') throw new Error('video remake share does not support exclusive publication')
+  const staged = await open(source, 'r+')
+  try { await staged.sync() } finally { await staged.close() }
+  const digest = await fileDigest(source)
+  const move = '[System.IO.File]::Move($env:VIDEO_REMAKE_MOVE_SOURCE, $env:VIDEO_REMAKE_MOVE_DESTINATION)'
+  const encoded = Buffer.from(move, 'utf16le').toString('base64')
+  try {
+    await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+      env: { ...process.env, VIDEO_REMAKE_MOVE_SOURCE: source, VIDEO_REMAKE_MOVE_DESTINATION: destination },
+    })
+  } catch (error) {
+    const existing = await exists(destination)
+    if (existing?.isFile() !== true || await fileDigest(destination) !== digest) throw error
   }
 }

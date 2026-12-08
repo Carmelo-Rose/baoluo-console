@@ -9,7 +9,7 @@ import { loadGatewayConfig, type GatewayConfig } from '../src/config.ts'
 import { InternalAdmin } from '../src/internal-admin.ts'
 import { Supervisor } from '../src/supervisor.ts'
 import { loadUsers, verifyPassword } from '../src/users.ts'
-import { initializeModelPolicy } from '../src/admin-models.ts'
+import { initializeModelPolicy, PLAN_MODEL_CATALOG } from '../src/admin-models.ts'
 
 let root: string, server: InternalAdmin, supervisor: Supervisor, base: string
 const key = 'service-test-key-that-is-long-enough-for-signing'
@@ -82,7 +82,7 @@ describe('signed independent management API', () => {
     const initial = await get()
     const initialRevision = initial.headers.get('etag')!
     const initialPayload = await initial.json() as { models: unknown[]; routes: Record<string, unknown>; credentialConfigured: boolean }
-    expect(initialPayload.models).toHaveLength(10)
+    expect(initialPayload.models).toHaveLength(PLAN_MODEL_CATALOG.length)
     expect(Object.values(initialPayload.routes)).toEqual(Array(6).fill(null))
     expect(initialPayload.credentialConfigured).toBe(false)
     const route = JSON.stringify({ slot:'imageToPrompt', model:'qwen3.8-flash' })
@@ -102,7 +102,7 @@ describe('signed independent management API', () => {
     const listing = await get()
     const serialized = await listing.text()
     expect(serialized).not.toContain(secret)
-    expect(JSON.parse(serialized)).toMatchObject({credentialConfigured:true,routes:{imageToPrompt:{provider:'qianwen',model:'qwen3.8-flash'},conversation:null}})
+    expect(JSON.parse(serialized)).toMatchObject({credentialConfigured:true,routes:{imageToPrompt:{provider:'qianwen-plan',model:'qwen3.8-flash'},conversation:null}})
     expect(readFileSync(join(root,'model-drafts','model-routing.json'),'utf8')).not.toContain(secret)
     expect(readFileSync(join(root,'audit.jsonl'),'utf8')).not.toContain(secret)
     const restore = JSON.stringify({slot:'imageToPrompt',model:null})

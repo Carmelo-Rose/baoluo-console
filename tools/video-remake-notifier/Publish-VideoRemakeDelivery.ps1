@@ -6,7 +6,8 @@ param(
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\z')]
     [string]$JobId,
     [Parameter(Mandatory)]
-    [string]$FileName
+    [string]$FileName,
+    [string]$DeliveryDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +27,25 @@ if ($FileName.Length -gt 255 -or $FileName.Trim() -cne $FileName -or
     throw '请填写交付目录中完整的 MP4 文件名。'
 }
 
-$deliveryDirectory = 'P:\团队空间\包罗\【Agent生成导出-待审】\视频复刻'
+$deliveryRoot = 'P:\团队空间\包罗\【Agent生成导出-待审】\视频复刻'
+$origin = $BaoluoUrl.GetLeftPart([UriPartial]::Authority)
+try {
+    $target = Invoke-RestMethod -Uri ([Uri]"$origin/api/video-remake/jobs/$JobId/delivery-target") `
+        -Headers @{ Authorization = "Bearer $token" } -Method Get -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 30
+} catch { throw '无法确认本任务的交付目录，请检查连接和任务状态。' }
+if ($null -eq $target -or $null -eq $target.PSObject.Properties['id'] -or
+    $null -eq $target.PSObject.Properties['directory'] -or $target.id -cne $JobId -or
+    $target.directory -isnot [string]) { throw '本任务的交付目录回执无效。' }
+$requestedDirectory = $DeliveryDirectory
+$deliveryDirectory = [IO.Path]::GetFullPath($target.directory).TrimEnd('\')
+if (![string]::IsNullOrWhiteSpace($requestedDirectory) -and
+    [IO.Path]::GetFullPath($requestedDirectory).TrimEnd('\') -ine $deliveryDirectory) {
+    throw '提供的交付目录与本任务记录不一致。'
+}
+if ($deliveryDirectory -ine $deliveryRoot -and
+    !$deliveryDirectory.StartsWith($deliveryRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw '交付目录必须位于视频复刻共享目录中。'
+}
 if (!(Test-Path -LiteralPath $deliveryDirectory -PathType Container)) {
     throw '无法打开 P 盘复刻交付目录。请检查盘符并重试。'
 }
@@ -37,7 +56,6 @@ if ($deliveryFile -isnot [IO.FileInfo] -or
     throw '未找到这一名称的有效成片文件。请确认终稿已完整复制到 P 盘并核对文件名。'
 }
 
-$origin = $BaoluoUrl.GetLeftPart([UriPartial]::Authority)
 $request = @{
     Uri = [Uri]"$origin/api/video-remake/jobs/$JobId/deliver"
     Headers = @{ Authorization = "Bearer $token" }

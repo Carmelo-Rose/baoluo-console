@@ -8,17 +8,23 @@ import type { GatewayConfig } from './config.ts'
 import { modelBaselines } from './admin-model-baselines.ts'
 import { withModelMutationLockSync } from './model-mutation-lock.ts'
 
-export const QIANWEN_ENDPOINT = 'https://maas.qianwenaiapi.com/compatible-mode/v1'
-/** The Token Plan is the same vendor behind a separate host and a separate key. */
+/** Token Plan host. Model management offers this provider only. */
 export const QIANWEN_PLAN_ENDPOINT = 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'
+/**
+ * `qianwen` remains readable so a policy saved against the removed platform
+ * still loads. New credentials and routes accept `qianwen-plan` only.
+ */
 export const MODEL_PROVIDERS = ['qianwen', 'qianwen-plan'] as const
 export type ModelProvider = typeof MODEL_PROVIDERS[number]
+export const OFFERED_MODEL_PROVIDERS = ['qianwen-plan'] as const
+export const DEFAULT_MODEL_PROVIDER: ModelProvider = 'qianwen-plan'
 export const MODEL_SLOTS = ['conversation', 'imageToPrompt', 'videoToPrompt', 'dewuJudge', 'complianceVision', 'productAngle'] as const
 export type ModelSlot = typeof MODEL_SLOTS[number]
 type Selection = { provider: ModelProvider; model: string }
 export type ModelPolicy = { version: 1; routes: Record<ModelSlot, Selection | null> }
 
-export const MODEL_CATALOG = [
+/** Models the removed platform could name. Used only to keep those saved routes readable. */
+const LEGACY_PLATFORM_CATALOG = [
   { id: 'qwen3.8-max', capabilities: ['text', 'image', 'video', 'tools'] },
   { id: 'qwen3.8-2.4t-a95b', capabilities: ['text', 'tools'] },
   { id: 'qwen3.8-omni-flash', capabilities: ['text', 'image', 'video', 'audio', 'tools'] },
@@ -32,14 +38,15 @@ export const MODEL_CATALOG = [
 ] as const
 
 /**
- * Capabilities below were measured against the Token Plan endpoint with one
- * tiny request per modality (text, tools, image, video). The DeepSeek rows
- * other than v4.1-flash and v4.1-flash-1017 accept an image but silently
- * ignore it, so they stay text-only. `auto`, `decision-model-preview` and
- * the generation models (wan, qwen-image, qwen-audio) are not offered for
- * these slots.
+ * Token Plan personal text models, synced to the vendor table on 2026-12-08.
+ * Image follows that table's 视觉理解 rows. Video stays only on the four Qwen
+ * rows measured earlier against the plan endpoint; new rows are not given
+ * video without that measurement. Every offered chat model declares tools.
+ * `auto`, `decision-model`, `decision-model-preview`, and the generation
+ * models (wan, qwen-image, qwen-audio, happyhorse) are not offered for these slots.
  */
 export const PLAN_MODEL_CATALOG = [
+  { id: 'qwen4-max', capabilities: ['text', 'image', 'tools'] },
   { id: 'qwen3.8-max', capabilities: ['text', 'image', 'video', 'tools'] },
   { id: 'qwen3.8-flash', capabilities: ['text', 'image', 'video', 'tools'] },
   { id: 'qwen3.7-plus', capabilities: ['text', 'image', 'video', 'tools'] },
@@ -47,15 +54,20 @@ export const PLAN_MODEL_CATALOG = [
   { id: 'qwen3.7-max', capabilities: ['text', 'tools'] },
   { id: 'deepseek-v4.1-flash', capabilities: ['text', 'image', 'tools'] },
   { id: 'deepseek-v4.1-flash-1017', capabilities: ['text', 'image', 'tools'] },
-  { id: 'deepseek-v4-pro-0813', capabilities: ['text', 'tools'] },
   { id: 'deepseek-v4-pro', capabilities: ['text', 'tools'] },
+  { id: 'deepseek-v4-pro-0813', capabilities: ['text', 'tools'] },
   { id: 'deepseek-v4-flash-0731', capabilities: ['text', 'tools'] },
+  { id: 'glm-5.4', capabilities: ['text', 'image', 'tools'] },
   { id: 'glm-5.3', capabilities: ['text', 'tools'] },
   { id: 'glm-5.2', capabilities: ['text', 'tools'] },
 ] as const
 
-export const PROVIDER_INFO: Record<ModelProvider, { label: string; endpoint: string; models: readonly { id: string; capabilities: readonly string[] }[] }> = {
-  qianwen: { label: '千问 AI 平台', endpoint: QIANWEN_ENDPOINT, models: MODEL_CATALOG },
+type CatalogModel = { id: string; capabilities: readonly string[] }
+function providerModels(provider: ModelProvider): readonly CatalogModel[] {
+  return provider === 'qianwen-plan' ? PLAN_MODEL_CATALOG : LEGACY_PLATFORM_CATALOG
+}
+
+export const PROVIDER_INFO: Record<typeof OFFERED_MODEL_PROVIDERS[number], { label: string; endpoint: string; models: readonly CatalogModel[] }> = {
   'qianwen-plan': { label: '千问 Plan', endpoint: QIANWEN_PLAN_ENDPOINT, models: PLAN_MODEL_CATALOG },
 }
 
@@ -63,12 +75,16 @@ function isProvider(value: unknown): value is ModelProvider {
   return typeof value === 'string' && (MODEL_PROVIDERS as readonly string[]).includes(value)
 }
 
+function isOfferedProvider(value: unknown): value is typeof OFFERED_MODEL_PROVIDERS[number] {
+  return typeof value === 'string' && (OFFERED_MODEL_PROVIDERS as readonly string[]).includes(value)
+}
+
 /** Draft model state is isolated from the legacy policy still used by unassigned tenants. */
 export function modelDraftDirectory(config: GatewayConfig): string { return join(dirname(config.consoleSettingsFile), 'model-drafts') }
 export function modelPolicyFile(config: GatewayConfig): string { return join(modelDraftDirectory(config), 'model-routing.json') }
 /**
  * The draft credential is protected and separate from the legacy tenant credential.
- * The default provider keeps the historical path; the plan key sits beside it.
+ * The historical platform key keeps the original path. The plan key sits beside it.
  */
 export function modelSecretFile(config: GatewayConfig, provider: ModelProvider = 'qianwen'): string {
   const primary = config.modelCredentialFile ?? join(dirname(config.consoleSettingsFile), 'model-credentials', 'draft.key')
@@ -91,7 +107,7 @@ function parseModelPolicy(text: string): ModelPolicy {
     if (selection === null) continue
     if (typeof selection !== 'object' || selection === null || !('provider' in selection) || !isProvider(selection.provider)
       || !('model' in selection) || typeof selection.model !== 'string'
-      || !PROVIDER_INFO[selection.provider].models.some(model => model.id === selection.model)) throw new Error('invalid model routing policy')
+      || !providerModels(selection.provider).some(model => model.id === selection.model)) throw new Error('invalid model routing policy')
     result.routes[slot] = { provider: selection.provider, model: selection.model }
   }
   return result
@@ -167,31 +183,30 @@ export function atomicWrite(path: string, value: string | Buffer): void {
 
 export function modelPayload(config: GatewayConfig): object {
   return {
-    // Top-level endpoint/models/credentialConfigured describe the default
-    // provider and stay for clients that predate multiple providers.
-    endpoint: QIANWEN_ENDPOINT, models: MODEL_CATALOG, routes: readModelPolicy(config).routes, baseline: modelBaselines(config),
-    credentialConfigured: existsSync(modelSecretFile(config)),
-    providers: MODEL_PROVIDERS.map(id => ({
+    // Top-level fields describe the only offered provider for older clients.
+    endpoint: QIANWEN_PLAN_ENDPOINT, models: PLAN_MODEL_CATALOG, routes: readModelPolicy(config).routes, baseline: modelBaselines(config),
+    credentialConfigured: existsSync(modelSecretFile(config, DEFAULT_MODEL_PROVIDER)),
+    providers: OFFERED_MODEL_PROVIDERS.map(id => ({
       id, label: PROVIDER_INFO[id].label, endpoint: PROVIDER_INFO[id].endpoint, models: PROVIDER_INFO[id].models,
       credentialConfigured: existsSync(modelSecretFile(config, id)),
     })),
   }
 }
 
-export function setModelCredential(config: GatewayConfig, actor: string, value: unknown, provider: unknown = 'qianwen'): void {
+export function setModelCredential(config: GatewayConfig, actor: string, value: unknown, provider: unknown = DEFAULT_MODEL_PROVIDER): void {
   assertAdmin(config, actor)
-  if (!isProvider(provider)) throw new Error('invalid model provider')
+  if (!isOfferedProvider(provider)) throw new Error('invalid model provider')
   if (typeof value !== 'string' || value.trim() === '' || value.length > 4096 || /[\r\n]/u.test(value)) throw new Error('invalid API key')
   atomicWrite(modelSecretFile(config, provider), value.trim())
   appendAudit(config, { actor, action: 'models.credential', target: provider, summary: 'credential updated' })
 }
 
-export function setModelRoute(config: GatewayConfig, actor: string, slot: unknown, model: unknown, provider: unknown = 'qianwen'): void {
+export function setModelRoute(config: GatewayConfig, actor: string, slot: unknown, model: unknown, provider: unknown = DEFAULT_MODEL_PROVIDER): void {
   assertAdmin(config, actor)
   if (typeof slot !== 'string' || !(MODEL_SLOTS as readonly string[]).includes(slot)) throw new Error('invalid model route')
-  if (!isProvider(provider)) throw new Error('invalid model provider')
+  if (!isOfferedProvider(provider)) throw new Error('invalid model provider')
   if (model !== null && typeof model !== 'string') throw new Error('invalid model')
-  const entry = PROVIDER_INFO[provider].models.find(item => item.id === model)
+  const entry = providerModels(provider).find(item => item.id === model)
   if (model !== null && entry === undefined) throw new Error('unknown model')
   const required = slot === 'videoToPrompt' ? 'video' : slot === 'conversation' ? 'tools' : 'image'
   if (entry !== undefined && !entry.capabilities.includes(required)) throw new Error('model does not support this feature')
@@ -199,5 +214,5 @@ export function setModelRoute(config: GatewayConfig, actor: string, slot: unknow
   const policy = readModelPolicy(config)
   policy.routes[slot as ModelSlot] = model === null ? null : { provider, model }
   atomicWrite(modelPolicyFile(config), JSON.stringify(policy) + '\n')
-  appendAudit(config, { actor, action: 'models.route', target: slot, summary: model === null ? 'restored inherited route' : provider === 'qianwen' ? `selected ${model}` : `selected ${provider}/${model}` })
+  appendAudit(config, { actor, action: 'models.route', target: slot, summary: model === null ? 'restored inherited route' : `selected ${provider}/${model}` })
 }

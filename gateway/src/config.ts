@@ -64,9 +64,10 @@ export interface VideoRemakeJalenConfig {
   deliveryClientDir: string
 }
 
-/** Optional manual video remake intake and delivery for an explicit account set. */
+/** Optional manual video remake intake and delivery for selected accounts and roles. */
 export interface VideoRemakeConfig {
   submitters: readonly string[]
+  submitterRoles: readonly string[]
   operators: readonly string[]
   stateDir: string
   deliveryDir: string
@@ -277,10 +278,12 @@ function readVideoRemake(parsed: Record<string, unknown>, configPath: string): V
   if (parsed.videoRemake === undefined) return undefined
   const raw = section(parsed, 'videoRemake')
   const submitters = readStringList(raw, 'submitters', [])
+  const submitterRoles = readStringList(raw, 'submitterRoles', [])
   const operators = readStringList(raw, 'operators', [])
-  if (submitters.length === 0 || operators.length === 0
-    || [...submitters, ...operators].some(name => !isValidUsername(name))) {
-    throw new Error('gateway config: videoRemake requires explicit submitter and operator accounts')
+  if ((submitters.length === 0 && submitterRoles.length === 0) || operators.length === 0
+    || [...submitters, ...operators].some(name => !isValidUsername(name))
+    || submitterRoles.some(role => !isValidRole(role))) {
+    throw new Error('gateway config: videoRemake requires submitter accounts or roles and explicit operator accounts')
   }
   const path = (key: string): string => {
     const value = readString(raw, key, '')
@@ -312,7 +315,7 @@ function readVideoRemake(parsed: Record<string, unknown>, configPath: string): V
     }
     jalen = { operator, operatorPrincipal, workspaceId, workDir: resolve(configPath, workSetting), workClientDir, deliveryClientDir }
   }
-  return { submitters, operators, stateDir, deliveryDir, notificationTokenFile,
+  return { submitters, submitterRoles, operators, stateDir, deliveryDir, notificationTokenFile,
     ...(deliveryTokenFile === undefined ? {} : { deliveryTokenFile, deliveryOperator }),
     ...(jalen === undefined ? {} : { jalen }),
     maxSourceBytes: readNumber(raw, 'maxSourceMiB', 512, 1, 2048) * 1024 * 1024,

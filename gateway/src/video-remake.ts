@@ -2,7 +2,7 @@
 
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, createWriteStream, mkdirSync, realpathSync } from 'node:fs'
-import { lstat, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { lstat, readFile, rename, rm, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, extname, join, win32 } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
@@ -14,10 +14,10 @@ import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { currentShareToken } from './share-token.ts'
 import type { Supervisor } from './supervisor.ts'
 import { isDeleting } from './tenant-lifecycle.ts'
-import { loadUsers } from './users.ts'
+import { loadUsers, type GatewayUser } from './users.ts'
 import { VIDEO_REMAKE_INBOX } from './video-remake-inbox.ts'
 import {
-  overlappingRoots, publishWorkPackage, VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyPath, videoRemakeLocalDate,
+  overlappingRoots, publishWorkPackage, realpath, VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyPath, videoRemakeLocalDate,
 } from './video-remake-jalen.ts'
 
 const API = '/api/video-remake'
@@ -33,7 +33,7 @@ const MAX_FILES = 16
 const NOTIFICATION_LIMIT = 200
 const OUTBOX_RETRY_MS = 15_000
 const OUTBOX_BATCH = 24
-const JOB_ROUTE = /^\/api\/video-remake\/jobs\/([^/]+)(?:\/(claim|submit|deliver|files\/([0-9]{1,2})))?$/
+const JOB_ROUTE = /^\/api\/video-remake\/jobs\/([^/]+)(?:\/(claim|submit|deliver|delivery-target|files\/([0-9]{1,2})))?$/
 const VIDEO_TYPES: Readonly<Record<string, string>> = {
   mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
 }
@@ -62,6 +62,10 @@ interface JobRow {
   directory: string | null
 }
 interface Account { name: string; principal: string }
+/** New or recreated gateway accounts have UUIDs; the reserved legacy value keeps old accounts' jobs distinct. */
+function accountPrincipal(user: GatewayUser | undefined): string | undefined {
+  return user === undefined ? undefined : user.sessionPrincipalId ?? `legacy:${user.name}`
+}
 interface DeliveryActor { account: Account; verifyOnGateway: boolean }
 type DatabaseRow = JobRow & Record<string, SQLOutputValue>
 interface JalenJob {
@@ -78,6 +82,8 @@ interface JalenJob {
   phase: 'waiting' | 'ready' | 'delivered'
   session_id: string | null
   attempts: number
+  tenant_folder: string | null
+  tenant_name: string | null
 }
 
 class VideoRemakeError extends Error {
@@ -248,7 +254,8 @@ export class VideoRemake {
   private outboxWake = false
   private closed = false
 
-  constructor(private readonly settings: VideoRemakeConfig, private readonly usersFile: string, private readonly supervisor: Supervisor) {
+  constructor(private readonly settings: VideoRemakeConfig, private readonly usersFile: string, private readonly supervisor: Supervisor,
+    private readonly defaultRole: string) {
     if (overlappingRoots(settings.stateDir, settings.deliveryDir)) throw new Error('video remake storage and delivery paths overlap')
     if (settings.jalen !== undefined && overlappingRoots(settings.stateDir, settings.jalen.workDir)) {
       throw new Error('video remake storage and work paths overlap')
@@ -276,6 +283,11 @@ export class VideoRemake {
       + 'retry_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0) STRICT; '
       + 'CREATE INDEX IF NOT EXISTS remake_jalen_retry ON jalen_jobs(retry_at); '
       + 'CREATE INDEX IF NOT EXISTS remake_jalen_daily ON jalen_jobs(operator, principal, date) WHERE session_id IS NOT NULL;')
+    const jalenColumns = this.db.prepare('PRAGMA table_info(jalen_jobs)').all()
+    if (!jalenColumns.some(column => column.name === 'tenant_folder')) this.db.exec('ALTER TABLE jalen_jobs ADD COLUMN tenant_folder TEXT')
+    if (!jalenColumns.some(column => column.name === 'tenant_name')) this.db.exec('ALTER TABLE jalen_jobs ADD COLUMN tenant_name TEXT')
+    this.db.exec('CREATE TABLE IF NOT EXISTS remake_tenant_folders (principal TEXT PRIMARY KEY, owner TEXT NOT NULL, '
+      + 'folder TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL) STRICT')
     this.scheduleOutbox(0)
   }
 
@@ -318,8 +330,8 @@ export class VideoRemake {
     const method = req.method ?? ''
     const path = url.pathname
     const actor = this.account(user)
-    const submits = actor !== undefined && this.settings.submitters.includes(actor.name)
-    const operates = actor !== undefined && this.settings.operators.includes(actor.name)
+    const submits = actor !== undefined && this.canSubmit(actor)
+    const operates = actor !== undefined && actor.principal !== `legacy:${actor.name}` && this.settings.operators.includes(actor.name)
     if (path === API + '/access' && method === 'GET') { sendJson(res, 200, { submit: submits, operator: operates }); return }
     if (path === API + '/notifications' && method === 'GET') {
       if (!bearerMatches(req.headers.authorization, await credential(this.settings.notificationTokenFile))) {
@@ -342,8 +354,10 @@ export class VideoRemake {
       assertSameOrigin(req.headers, method)
       const input = parseJob(await readJson(req), this.settings)
       this.assertCurrent(actor)
+      this.assertCanSubmit(actor)
       await this.reclaimStaging(actor)
       this.assertCurrent(actor)
+      this.assertCanSubmit(actor)
       sendJson(res, 200, this.startJob(actor, input))
       return
     }
@@ -351,6 +365,16 @@ export class VideoRemake {
     const id = match?.[1]
     if (id === undefined || !JOB_ID.test(id)) throw new VideoRemakeError(404, 'not found')
     const action = match?.[2]
+    if (action === 'delivery-target' && method === 'GET') {
+      const operator = await this.deliveryActor(req, actor, operates)
+      const job = this.operatorJob(id, operator.account)
+      if (job.stage !== 'claimed' && job.stage !== 'delivering' && job.stage !== 'delivered') {
+        throw new VideoRemakeError(409, '请先领取任务')
+      }
+      const target = this.jalenJob(id)
+      sendJson(res, 200, { id, directory: job.directory ?? target?.delivery_client_dir ?? this.settings.deliveryDir })
+      return
+    }
     if (action === 'deliver' && method === 'POST') {
       const operator = await this.deliveryActor(req, actor, operates)
       const body = await readJson(req)
@@ -392,7 +416,7 @@ export class VideoRemake {
 
   private account(name: string | undefined): Account | undefined {
     if (name === undefined || isDeleting(name)) return undefined
-    const principal = loadUsers(this.usersFile).get(name)?.sessionPrincipalId
+    const principal = accountPrincipal(loadUsers(this.usersFile).get(name))
     return principal === undefined ? undefined : { name, principal }
   }
 
@@ -400,6 +424,16 @@ export class VideoRemake {
 
   private assertCurrent(account: Account): void {
     if (!this.isCurrent(account)) throw new VideoRemakeError(409, '账号已变更')
+  }
+
+  private canSubmit(account: Account): boolean {
+    const user = loadUsers(this.usersFile).get(account.name)
+    return !isDeleting(account.name) && accountPrincipal(user) === account.principal && user !== undefined
+      && (this.settings.submitters.includes(account.name) || this.settings.submitterRoles.includes(user.role ?? this.defaultRole))
+  }
+
+  private assertCanSubmit(account: Account): void {
+    if (!this.canSubmit(account)) throw new VideoRemakeError(403, '当前账号没有视频复刻权限')
   }
 
   private job(id: string): JobRow {
@@ -442,7 +476,7 @@ export class VideoRemake {
     const target = this.jalenJob(job.id)
     return { id: job.id, submitter: job.owner, mode: job.mode, notes: job.notes, files: this.files(job),
       createdAt: target?.submitted_at ?? job.created_at, stage: job.stage, filename: job.filename, directory: job.directory,
-      ...(target === undefined ? {} : { workDirectory: win32.join(target.work_client_dir, job.id) }) }
+      ...(target === undefined ? {} : { workDirectory: win32.join(target.work_client_dir, target.tenant_folder ?? job.id) }) }
   }
 
   private files(job: JobRow): Material[] { return JSON.parse(job.files) as Material[] }
@@ -453,12 +487,12 @@ export class VideoRemake {
     const users = loadUsers(this.usersFile)
     const results: object[] = []
     for (const row of rows) {
-      if (isDeleting(row.owner) || users.get(row.owner)?.sessionPrincipalId !== row.principal) continue
+      if (isDeleting(row.owner) || accountPrincipal(users.get(row.owner)) !== row.principal) continue
       const target = this.jalenJob(row.id)
       if (target === undefined) results.push({ id: row.id, mode: row.mode, createdAt: row.created_at })
       else {
         const actor = this.account(target.operator)
-        if (actor === undefined || !this.routedTo(target, actor) || target.phase !== 'ready' || target.session_id === null) continue
+        if (actor === undefined || !this.routedTo(target, actor) || target.session_id === null) continue
         results.push({ id: row.id, mode: row.mode, createdAt: target.submitted_at, openPath: videoRemakeDailyPath(target.date) })
       }
       if (results.length >= NOTIFICATION_LIMIT) break
@@ -474,7 +508,7 @@ export class VideoRemake {
     const users = loadUsers(this.usersFile)
     const results: object[] = []
     for (const row of rows) {
-      if (isDeleting(row.owner) || users.get(row.owner)?.sessionPrincipalId !== row.principal) continue
+      if (isDeleting(row.owner) || accountPrincipal(users.get(row.owner)) !== row.principal) continue
       results.push(this.view(row))
       if (results.length >= NOTIFICATION_LIMIT) break
     }
@@ -545,6 +579,7 @@ export class VideoRemake {
     try {
       await pipeline(Readable.from(exactRequestBytes(req, file.size)), createWriteStream(temp, { flags: 'wx', mode: 0o600 }))
       this.assertCurrent(actor)
+      this.assertCanSubmit(actor)
       await rename(temp, target)
       this.touchStaging(id)
     } finally {
@@ -560,6 +595,8 @@ export class VideoRemake {
       const material = await stat(this.materialPath(job, i)).catch(() => undefined)
       if (material?.isFile() !== true || material.size !== files[i]?.size) throw new VideoRemakeError(409, '请先上传全部素材')
     }
+    this.assertCurrent(actor)
+    this.assertCanSubmit(actor)
     if (job.stage === 'staging') this.acceptSubmission(job)
     try { await this.finishSubmission(job) } finally { this.scheduleOutbox(0) }
     return { id, stage: 'pending' }
@@ -572,16 +609,41 @@ export class VideoRemake {
     try {
       this.db.prepare("UPDATE jobs SET stage = 'submitting' WHERE id = ?").run(job.id)
       if (target !== undefined) {
+        const tenant = this.tenantFolder(job)
         this.db.prepare('INSERT INTO jalen_jobs (job_id, operator, principal, workspace_id, work_dir, work_client_dir, '
-          + "delivery_dir, delivery_client_dir, date, submitted_at, phase) VALUES (?,?,?,?,?,?,?,?,?,?,'waiting')")
+          + "delivery_dir, delivery_client_dir, date, submitted_at, phase, tenant_folder, tenant_name) VALUES (?,?,?,?,?,?,?,?,?,?,'waiting',?,?)")
           .run(job.id, target.operator, target.operatorPrincipal, target.workspaceId, target.workDir, target.workClientDir,
-            this.settings.deliveryDir, target.deliveryClientDir, videoRemakeLocalDate(now), now.toISOString())
+            join(this.settings.deliveryDir, tenant.folder), win32.join(target.deliveryClientDir, tenant.folder),
+            videoRemakeLocalDate(now), now.toISOString(), tenant.folder, tenant.name)
       }
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
       throw error
     }
+  }
+
+  private tenantFolder(job: JobRow): { folder: string; name: string } {
+    const users = loadUsers(this.usersFile)
+    const currentName = users.get(job.owner)?.displayName?.trim() || job.owner
+    const matches = [...users.values()].filter(user => (user.displayName?.trim() || user.name) === currentName)
+    const keyLabel = matches.length === 1 ? currentName : job.owner
+    const previous = this.db.prepare('SELECT folder, display_name FROM remake_tenant_folders WHERE principal = ?').get(job.principal)
+    if (previous !== undefined && typeof previous.folder === 'string' && typeof previous.display_name === 'string') {
+      return { folder: previous.folder, name: keyLabel }
+    }
+    const name = currentName
+    const preferred = safeFileName(name) ? name : job.owner
+    const conflictsWithWork = this.settings.jalen !== undefined
+      && overlappingRoots(join(this.settings.deliveryDir, preferred), this.settings.jalen.workDir)
+    const collision = this.db.prepare('SELECT principal FROM remake_tenant_folders WHERE folder = ? COLLATE NOCASE').get(preferred)
+    const folder = collision === undefined && !conflictsWithWork ? preferred : `${preferred}（${job.owner}）`
+    if (!safeFileName(folder) || this.db.prepare('SELECT principal FROM remake_tenant_folders WHERE folder = ? COLLATE NOCASE').get(folder)) {
+      throw new Error('video remake tenant folder collision')
+    }
+    this.db.prepare('INSERT INTO remake_tenant_folders (principal, owner, folder, display_name) VALUES (?,?,?,?)')
+      .run(job.principal, job.owner, folder, name)
+    return { folder, name: keyLabel }
   }
 
   private async finishSubmission(job: JobRow): Promise<void> {
@@ -621,7 +683,7 @@ export class VideoRemake {
     }
     const target = this.jalenJob(id)
     const recordedFilename = job.stage === 'delivering' ? job.filename ?? undefined
-      : target === undefined ? undefined : await this.readDeliveryFilename(target.work_dir, id)
+      : target === undefined ? undefined : await this.readDeliveryFilename(target.work_dir, id, target.tenant_folder)
     if (target !== undefined && requestedFilename !== undefined && recordedFilename !== requestedFilename) {
       throw new VideoRemakeError(409, '终稿文件名与本任务的 delivery.json 不匹配')
     }
@@ -636,8 +698,8 @@ export class VideoRemake {
     return { id, stage: 'delivered', filename, directory }
   }
 
-  private async readDeliveryFilename(workDir: string, jobId: string): Promise<string> {
-    const manifest = join(workDir, jobId, 'delivery.json')
+  private async readDeliveryFilename(workDir: string, jobId: string, tenantFolder: string | null): Promise<string> {
+    const manifest = tenantFolder === null ? join(workDir, jobId, 'delivery.json') : join(workDir, tenantFolder, jobId + '-delivery.json')
     const file = await lstat(manifest).catch(() => undefined)
     if (file?.isFile() !== true || file.size === 0 || file.size > 4096) {
       throw new VideoRemakeError(409, '请先在交付目录中保存本任务的 delivery.json')
@@ -662,9 +724,10 @@ export class VideoRemake {
   }
 
   private async verifyDeliveryFile(directory: string, filename: string): Promise<void> {
+    const requested = await lstat(directory).catch(() => undefined)
     const root = await realpath(directory).catch(() => undefined)
     const folder = root === undefined ? undefined : await lstat(root).catch(() => undefined)
-    if (root === undefined || folder?.isDirectory() !== true) {
+    if (root === undefined || folder?.isDirectory() !== true || requested?.isDirectory() !== true) {
       throw new VideoRemakeError(409, '网关无法打开交付目录，请用本机发布终稿')
     }
     if (overlappingRoots(await realpath(this.settings.stateDir), root)) {
@@ -768,17 +831,29 @@ export class VideoRemake {
     }
     if (job.stage === 'pending' && target.phase === 'waiting') {
       const files = this.files(job)
-      await publishWorkPackage({
-        id, mode: job.mode, notes: job.notes, submittedAt: target.submitted_at, files,
-        root: target.work_dir, privateRoot: this.settings.stateDir,
-        inputPath: index => this.materialPath(job, index),
-        check: () => { this.assertOperatorDispatch(job, target, operator) },
-      })
-      this.assertOperatorDispatch(job, target, operator)
-      const sessionId = await this.postOperatorEvent(job, target, operator, {
-        stage: 'ready', workDirectory: win32.join(target.work_client_dir, id), deliveryDirectory: target.delivery_client_dir,
+      const task = {
+        workDirectory: win32.join(target.work_client_dir, target.tenant_folder ?? id), deliveryDirectory: target.delivery_client_dir,
+        ...(target.tenant_folder === null ? {} : { tenantName: target.tenant_name,
+          requestManifest: win32.join(target.work_client_dir, target.tenant_folder, id + '-request.json'),
+          deliveryManifest: win32.join(target.work_client_dir, target.tenant_folder, id + '-delivery.json') }),
         submittedAt: target.submitted_at, submitter: job.owner, notes: job.notes, files: files.map(({ name, role }) => ({ name, role })),
-      })
+      }
+      try {
+        await publishWorkPackage({
+          id, mode: job.mode, notes: job.notes, submittedAt: target.submitted_at, files,
+          root: target.work_dir, privateRoot: this.settings.stateDir,
+          inputPath: index => this.materialPath(job, index),
+          check: () => { this.assertOperatorDispatch(job, target, operator) },
+          ...(target.tenant_folder === null ? {} : { tenantFolder: target.tenant_folder }),
+        })
+      } catch (error) {
+        this.assertOperatorDispatch(job, target, operator)
+        const sessionId = await this.postOperatorEvent(job, target, operator, { stage: 'waiting', ...task })
+        this.db.prepare('UPDATE jalen_jobs SET session_id = ? WHERE job_id = ?').run(sessionId, id)
+        throw error
+      }
+      this.assertOperatorDispatch(job, target, operator)
+      const sessionId = await this.postOperatorEvent(job, target, operator, { stage: 'ready', ...task })
       this.db.prepare("UPDATE jalen_jobs SET phase = 'ready', session_id = ?, retry_at = 0, attempts = 0 WHERE job_id = ?").run(sessionId, id)
     }
     if (job.stage === 'delivered' && target.phase === 'ready') {
@@ -814,7 +889,7 @@ export class VideoRemake {
     }
     this.stopping.signal.throwIfAborted()
     check()
-    const token = currentShareToken(actor.name, actor.principal)
+    const token = currentShareToken(actor.name, actor.principal === `legacy:${actor.name}` ? undefined : actor.principal)
     if (token === undefined || !this.supervisor.beginShare(actor.name)) throw new VideoRemakeError(503, '原会话暂不可用，请重试')
     backend.activeSockets += 1
     try {

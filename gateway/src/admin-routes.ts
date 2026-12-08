@@ -920,13 +920,13 @@ async function dispatchAdminRequest(
     }
     if (path === `${ADMIN_PATH}/api/models/credential` && method === 'PUT') {
       const body = await readJson(req)
-      setModelCredential(config, context.user, body?.apiKey, body?.provider ?? 'qianwen')
+      setModelCredential(config, context.user, body?.apiKey, body?.provider ?? 'qianwen-plan')
       sendJson(res, 200, { ok: true })
       return
     }
     if (path === `${ADMIN_PATH}/api/models/route` && method === 'PUT') {
       const body = await readJson(req)
-      setModelRoute(config, context.user, body?.slot, body?.model, body?.provider ?? 'qianwen')
+      setModelRoute(config, context.user, body?.slot, body?.model, body?.provider ?? 'qianwen-plan')
       sendJson(res, 200, { ok: true })
       return
     }

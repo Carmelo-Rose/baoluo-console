@@ -142,7 +142,7 @@ export class Gateway {
   constructor(private readonly config: GatewayConfig, private readonly secret: Buffer) {
     this.supervisor = new Supervisor(config)
     if (config.internalAdmin !== undefined) this.internal = new InternalAdmin(config, this.supervisor)
-    if (config.videoRemake !== undefined) this.videoRemake = new VideoRemake(config.videoRemake, config.usersFile, this.supervisor)
+    if (config.videoRemake !== undefined) this.videoRemake = new VideoRemake(config.videoRemake, config.usersFile, this.supervisor, config.defaultRole)
     this.server = createServer((req, res) => {
       this.handle(req, res).catch((error: unknown) => {
         this.fail(res, error)
