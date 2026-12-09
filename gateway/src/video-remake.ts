@@ -17,7 +17,7 @@ import { isDeleting } from './tenant-lifecycle.ts'
 import { loadUsers, type GatewayUser } from './users.ts'
 import { VIDEO_REMAKE_INBOX } from './video-remake-inbox.ts'
 import {
-  overlappingRoots, publishWorkPackage, realpath, VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyPath, videoRemakeLocalDate,
+  cleanTenantWork, overlappingRoots, publishWorkPackage, realpath, VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyPath, videoRemakeLocalDate,
 } from './video-remake-jalen.ts'
 
 const API = '/api/video-remake'
@@ -288,6 +288,7 @@ export class VideoRemake {
     if (!jalenColumns.some(column => column.name === 'tenant_name')) this.db.exec('ALTER TABLE jalen_jobs ADD COLUMN tenant_name TEXT')
     this.db.exec('CREATE TABLE IF NOT EXISTS remake_tenant_folders (principal TEXT PRIMARY KEY, owner TEXT NOT NULL, '
       + 'folder TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL) STRICT')
+    this.db.exec('CREATE TABLE IF NOT EXISTS remake_cleanup (job_id TEXT PRIMARY KEY) STRICT')
     this.scheduleOutbox(0)
   }
 
@@ -719,8 +720,16 @@ export class VideoRemake {
     if (job.filename === null || job.directory === null) throw new Error('incomplete video remake delivery')
     await this.postEvent(job, 'delivered', { filename: job.filename, directory: job.directory }, operator)
     this.stopping.signal.throwIfAborted()
-    this.db.prepare("UPDATE jobs SET stage = 'delivered' WHERE id = ?").run(id)
-    this.db.prepare('UPDATE jalen_jobs SET retry_at = 0, attempts = 0 WHERE job_id = ?').run(id)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare("UPDATE jobs SET stage = 'delivered' WHERE id = ?").run(id)
+      this.db.prepare('UPDATE jalen_jobs SET retry_at = 0, attempts = 0 WHERE job_id = ?').run(id)
+      this.db.prepare('INSERT OR IGNORE INTO remake_cleanup (job_id) SELECT job_id FROM jalen_jobs WHERE job_id = ? AND tenant_folder IS NOT NULL').run(id)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   private async verifyDeliveryFile(directory: string, filename: string): Promise<void> {
@@ -785,7 +794,8 @@ export class VideoRemake {
     try {
       const due = this.db.prepare('SELECT r.job_id, r.attempts FROM jalen_jobs r JOIN jobs j ON j.id = r.job_id '
         + "WHERE r.retry_at <= ? AND (j.stage IN ('submitting','delivering') OR "
-        + "(j.stage = 'pending' AND r.phase = 'waiting') OR (j.stage = 'delivered' AND r.phase = 'ready')) "
+        + "(j.stage = 'pending' AND r.phase = 'waiting') OR (j.stage = 'delivered' AND (r.phase = 'ready' "
+        + 'OR EXISTS (SELECT 1 FROM remake_cleanup c WHERE c.job_id = j.id)))) '
         + 'ORDER BY r.retry_at, r.submitted_at, r.job_id LIMIT ?').all(Date.now(), OUTBOX_BATCH)
       for (const row of due) {
         if (this.closed) return
@@ -860,6 +870,21 @@ export class VideoRemake {
       if (job.filename === null || job.directory === null) throw new Error('incomplete video remake delivery')
       await this.postOperatorEvent(job, target, operator, { stage: 'delivered', filename: job.filename, directory: job.directory })
       this.db.prepare("UPDATE jalen_jobs SET phase = 'delivered', retry_at = 0, attempts = 0 WHERE job_id = ?").run(id)
+    }
+    if (job.stage === 'delivered' && target.tenant_folder !== null
+      && this.db.prepare('SELECT 1 FROM remake_cleanup WHERE job_id = ?').get(id) !== undefined) {
+      try {
+        await cleanTenantWork({
+          id, mode: job.mode, notes: job.notes, submittedAt: target.submitted_at, files: this.files(job),
+          root: target.work_dir, privateRoot: this.settings.stateDir, tenantFolder: target.tenant_folder,
+          inputPath: index => this.materialPath(job, index),
+          check: () => { this.assertOperatorDispatch(job, target, operator) },
+        })
+      } catch (error) {
+        console.warn('gateway: video remake work cleanup failed; will retry:', id, error instanceof Error ? error.message : 'unknown')
+        throw error
+      }
+      this.db.prepare('DELETE FROM remake_cleanup WHERE job_id = ?').run(id)
     }
   }
 
