@@ -58,6 +58,8 @@ workDir 是工作单根目录。预先创建目录并验证 Gateway 服务账号
 
 新任务的素材按租户保存在 workDir 下的固定目录，文件名带任务编号；任务清单和交付记录也用任务编号区分。成片目录按租户分组。租户显示名可变或重复，Gateway 保存租户身份与目录的对应关系。已接任务继续使用原有路径。工作目录不可用时，Gateway 先接收请求并在负责人会话中显示等待状态，工作目录恢复后自动重试。负责人打开 Codex 后亲自发起任务，在原 Baoluo 日会话确认交付；关闭的租户会话也会收到同一条交付信息。Windows 接收端可按 tools/video-remake-notifier/README.md 在负责人登录的服务机桌面配置自动运行。
 
+租户任务交付成功后，Gateway 在后台清理工作目录中属于该任务且与原始上传一致的素材，保留任务清单、交付记录和成片。清理失败会记录警告并自动重试；文件被修改时保留该文件，需管理员核对。原始上传副本保留在 Gateway 私有存储中。
+
 ## 商品模板统计
 
 签名管理接口 `GET /internal/admin/v1/product-template-usage` 汇总注册租户的 `<tenantRoot>/<登录名>/storages/product_template_usage.json`，可通过 `?tenant=<登录名>` 查询单个注册租户。租户身份取自 Gateway 登录名及目录，不以 Workbench `workspaceId` 区分 Baoluo 租户；同一租户、同一模板的多个 workspace 计数相加。读取不启动后端，不改写文件，离线租户也参与统计。

@@ -187,6 +187,32 @@ async function fileDigest(path: string): Promise<string> {
   return hash.digest('hex')
 }
 
+/** Remove only unchanged tenant work copies belonging to a delivered job. */
+export async function cleanTenantWork(input: WorkInput): Promise<void> {
+  if (input.tenantFolder === undefined) return
+  const root = await realpath(input.root)
+  if (overlappingRoots(await realpath(input.privateRoot), root) || !(await lstat(root)).isDirectory()) {
+    throw new Error('invalid video remake work root')
+  }
+  const target = join(root, input.tenantFolder)
+  const folder = await exists(target)
+  if (folder === undefined) return
+  if (!folder.isDirectory() || !within(root, await realpath(target))) throw new Error('invalid tenant work directory')
+  const serial = { source: 0, product: 0, person: 0 }
+  for (const [index, file] of input.files.entries()) {
+    const name = input.id + '-' + file.role + '-' + (++serial[file.role]) + extname(file.name).toLowerCase()
+    const path = join(target, name)
+    const existing = await exists(path)
+    if (existing === undefined) continue
+    const source = input.inputPath(index)
+    const original = await lstat(source)
+    if (!existing.isFile() || !original.isFile() || existing.size !== file.size || original.size !== file.size
+      || await fileDigest(path) !== await fileDigest(source)) throw new Error('video remake work file differs; cleanup stopped')
+    input.check()
+    await rm(path)
+  }
+}
+
 async function publishExclusive(source: string, destination: string): Promise<void> {
   try {
     await link(source, destination)
