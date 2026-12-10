@@ -38,6 +38,7 @@ _RAW: dict[str, tuple[str, str, float | None, bool]] = {
     "gpt-image-2.5-flare": ("image", "per-request", 2000, False),
     "gpt-image-2-vip": ("image", "per-request", 2000, False),
     "gpt-image-2": ("image", "per-request", 600, False),
+    "nano-banana-3": ("image", "per-request", 1400, False),
     "nano-banana-2.1": ("image", "per-request", 1200, False),
     "nano-banana-2": ("image", "per-request", None, False),
     "nano-banana-pro": ("image", "per-request", None, False),

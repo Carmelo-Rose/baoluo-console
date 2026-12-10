@@ -105,11 +105,15 @@ it('prices each image job by the call rate and leaves unknown models unpriced', 
     tenants: [{ ...report.tenants[0]!, days: [day('2026-10-21', { features: [
       ['image2Model', 'gpt-image-2.5', 1, 0], ['image2ModelImages', 'gpt-image-2.5', 1, 0],
       ['image2Model', 'nano-banana-2-lite', 3, 0], ['image2Model', 'custom', 2, 0],
+      ['image2Model', 'nano-banana-3', 2, 0], ['image2ModelImages', 'nano-banana-3', 4, 0],
     ] })] }],
   };
   const usage = imageModelUsage(tenantRows(priced, dates(7), members).find(row => row.user === 'alice')!);
   expect(usage.find(item => item.model === 'gpt-image-2.5')?.amount).toBe(30);
   expect(usage.find(item => item.model === 'nano-banana-2-lite')?.amount).toBe(66);
+  expect(usage.find(item => item.model === 'nano-banana-3')).toEqual({
+    model: 'nano-banana-3', jobs: 2, images: 4, amount: 140,
+  });
   expect(usage.find(item => item.model === 'custom')?.amount).toBeNull();
   expect(formatYuan(30)).toBe('¥0.03');
   expect(formatYuan(22)).toBe('¥0.022');

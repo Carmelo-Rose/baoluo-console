@@ -114,17 +114,18 @@ describe('the admin role overlay', () => {
     expect(rows.some(row => row.disabled === true)).toBe(false)
   })
 
-  it('opens gpt-image-2.6 and 1K on the admin Image2 allow list', async () => {
+  it('opens Nano Banana 3 and all HD sizes on the admin Image2 allow list', async () => {
     const rows = await rowsOf('roles/admin.cordis.patch.yml')
     const allow = rows.find(row => row.id === 'entitlement-policy')?.config?.allow as { 'image2.model': string[]; 'image2.hdSize': string[] }
     expect(allow['image2.model']).toEqual([
       'gpt-image-2.5', 'gpt-image-2.5-sunburst', 'gpt-image-2.6', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst',
+      'nano-banana-3',
     ])
     expect(allow['image2.hdSize']).toEqual(['1K', '2K', '4K'])
     const catalog = JSON.parse(await readFile(fileURLToPath(new URL('../catalog/entitlement-catalog.json', import.meta.url)), 'utf8')) as { keys: { key: string; values: string[] }[] }
     expect(catalog.keys.find(entry => entry.key === 'image2.model')?.values).toEqual([
       'gpt-image-2', 'gpt-image-2.5', 'gpt-image-2.5-sunburst', 'gpt-image-2.6',
-      'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'nano-banana-2.1',
+      'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'nano-banana-2.1', 'nano-banana-3',
     ])
     expect(catalog.keys.find(entry => entry.key === 'image2.referenceModel')?.values).toContain('gpt-image-2.6')
     expect(catalog.keys.find(entry => entry.key === 'image2.hdSize')?.values).toEqual(['1K', '2K', '4K'])
