@@ -591,13 +591,13 @@ async function importDialog() {
 }
 
 function linkMessage(link) {
-  return (link.displayName || link.name) + '，你的 Baoluo 登录信息：'
-    + '\n登录首页：' + new URL('/', link.url).href
+  const password = link.initialPassword === undefined ? '未提供，请联系管理员设置。' : link.initialPassword === null ? '保留原密码，请使用已有密码。' : link.initialPassword
+  return '【快捷登录链接：' + link.url
+    + '\n\n备用：'
     + '\n账户名：' + link.name
-    + (link.displayName ? '\n姓名：' + link.displayName + '（不重名时也可作为用户名）' : '')
-    + (link.initialPassword === null ? '\n密码：保留原密码，请使用已有密码。' : '\n初始密码：' + link.initialPassword)
-    + '\n一次性登录链接（' + new Date(link.expiresAt).toLocaleString() + ' 前有效，请在自己的电脑上打开）：' + link.url
-    + '\n下次在同一浏览器打开登录首页即可。'
+    + '\n姓名：' + (link.displayName || link.name) + '（可以用账户名登录）'
+    + '\n密码：' + password
+    + '\n登录首页：' + new URL('/', link.url).href + '】'
 }
 
 // The LAN gateway is plain HTTP, which is not a secure context, so
@@ -632,7 +632,7 @@ async function makeLinks(names) {
   }
   let links
   try { links = (await send('POST', '/__gw/admin/api/login-links', { names })).links } catch (error) { fail(error); return }
-  const all = links.map(linkMessage).join('\n')
+  const all = links.map(linkMessage).join('\n\n')
   const copied = await copyText(all)
   await dialog({
     title: '登录链接',
