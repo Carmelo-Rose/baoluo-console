@@ -199,7 +199,7 @@ it('shows initial credentials after generating a member link and refreshes passw
     await wrapper.findAll('button').find(button=>button.text()==='登录链接')!.trigger('click');
     await flushPromises();
     expect(document.body.textContent).toContain('账户名：member');
-    expect(document.body.textContent).toContain('初始密码：11111111');
+    expect(document.body.textContent).toContain('密码：11111111');
     expect(refresh).toHaveBeenCalledOnce();
   } finally { wrapper.unmount(); }
 });

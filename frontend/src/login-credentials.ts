@@ -7,11 +7,21 @@ export interface LoginCredentials {
   initialPassword?: string | null;
 }
 
+/** Default member password. Existing accounts keep their password; the shared text still shows this value. */
+export const DEFAULT_LOGIN_PASSWORD = '111111';
+
+/** Password line for the message an administrator pastes to a member. */
+export function displayedLoginPassword(link: Pick<LoginCredentials, 'initialPassword'>): string {
+  return link.initialPassword || DEFAULT_LOGIN_PASSWORD;
+}
+
 /** Format the information an administrator shares with one member. */
 export function loginCredentialsMessage(link: LoginCredentials): string {
-  const password = link.initialPassword === undefined ? '未提供，请联系管理员设置。' : link.initialPassword === null ? '保留原密码，请使用已有密码。' : link.initialPassword;
+  const password = displayedLoginPassword(link);
   return [
     `快捷登录链接：${link.url}`,
+    '',
+    '备用：',
     `账户名：${link.name}`,
     `姓名：${link.displayName || link.name}（可以用账户名登录）`,
     `密码：${password}`,
