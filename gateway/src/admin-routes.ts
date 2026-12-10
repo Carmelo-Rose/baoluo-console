@@ -154,7 +154,13 @@ function rolesPayload(context: AdminContext): Record<string, unknown> {
   return {
     writable: config.consoleOverlayDir !== '',
     catalogReady: entitlementCatalog !== undefined,
-    catalog: entitlementCatalog ?? { keys: [] },
+    catalog: {
+      // The runtime catalog still decodes roles that granted this retired reference.
+      keys: (entitlementCatalog?.keys ?? []).map(entry =>
+        entry.key === 'image2.referenceModel'
+          ? { ...entry, values: entry.values.filter(value => value !== 'nano-banana-2') }
+          : entry),
+    },
     features: features.features,
     adminRoles: config.adminRoles,
     defaultRole: config.defaultRole,

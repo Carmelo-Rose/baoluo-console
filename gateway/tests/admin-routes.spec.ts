@@ -388,6 +388,21 @@ describe('GET /api/roles', () => {
     expect(payload.writable).toBe(true)
   })
 
+  it('omits the retired Nano Banana 2 reference from role options', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const referenceEntry = {
+      ...CATALOG.keys[0],
+      key: 'image2.referenceModel',
+      values: ['nano-banana-2-lite', 'nano-banana-2', 'nano-banana-2.1'],
+    }
+    writeFileSync(config.entitlementCatalogFile, JSON.stringify({ keys: [...CATALOG.keys, referenceEntry] }))
+
+    const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()
+    expect(payload.catalog).toEqual({
+      keys: [...CATALOG.keys, { ...referenceEntry, values: ['nano-banana-2-lite', 'nano-banana-2.1'] }],
+    })
+  })
+
   it('includes the shared tenant overlay in the per-key sources, not only the role layers', async () => {
     const config = deployment(ADMIN_AND_MEMBER)
     const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()
