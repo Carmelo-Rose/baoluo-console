@@ -112,13 +112,13 @@ function deployment(over: Partial<GatewayConfig> = {}): GatewayConfig {
 }
 
 describe('migrating retired Image2 grants on gateway startup', () => {
-  it('moves managed roles to active models without duplicating capped Sunburst budgets', () => {
+  it('moves retired grants while keeping existing replacement caps and HD permissions', () => {
     const config = deployment()
     const primary = {
       ...CATALOG.keys[0],
-      values: ['gpt-image-2', 'gpt-image-2.5', 'gpt-image-2.5-sunburst', 'gpt-image-2.6', 'gpt-image-2.6-sunburst'],
+      values: ['gpt-image-2', 'gpt-image-2.5', 'gpt-image-2.5-sunburst', 'gpt-image-2.6', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'],
     }
-    const reference = { ...primary, key: 'image2.referenceModel', values: ['gpt-image-2.5', 'gpt-image-2.6', 'nano-banana-2'] }
+    const reference = { ...primary, key: 'image2.referenceModel', values: ['gpt-image-2', 'gpt-image-2.5', 'gpt-image-2.6', 'nano-banana-2'] }
     const sizes = { ...primary, key: 'image2.hdSize', values: ['1K', '4K'] }
     writeFileSync(config.entitlementCatalogFile, JSON.stringify({ keys: [primary, reference, sizes] }))
     saveConsoleState(config, { roles: [
@@ -127,21 +127,28 @@ describe('migrating retired Image2 grants on gateway startup', () => {
         entitlements: {
           resetTimezone: 'Asia/Shanghai',
           allow: {
-            'image2.model': ['gpt-image-2.5', 'gpt-image-2.5-sunburst', 'gpt-image-2.6'],
-            'image2.referenceModel': ['gpt-image-2.5', 'nano-banana-2'],
+            'image2.model': ['gpt-image-2', 'gpt-image-2.5', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'],
+            'image2.referenceModel': ['gpt-image-2', 'nano-banana-2'],
             'image2.hdSize': ['4K'],
           },
           dailyLimits: {
-            'image2.model': { 'gpt-image-2.5': 40, 'gpt-image-2.6': 20, 'gpt-image-2.5-sunburst': 11 },
-            'image2.referenceModel': { 'gpt-image-2.5': 6 },
+            'image2.model': { 'gpt-image-2': 40, 'gpt-image-2.5': 10, 'gpt-image-2.6-flare': 11, 'gpt-image-2.6-sunburst': 20 },
+            'image2.referenceModel': { 'gpt-image-2': 6 },
           },
         },
       },
       {
         name: 'design', base: 'member', isProtected: false,
         entitlements: {
-          allow: { 'image2.model': ['gpt-image-2.5-sunburst'], 'image2.hdSize': ['4K'] },
+          allow: { 'image2.model': ['gpt-image-2', 'gpt-image-2.6'], 'image2.hdSize': ['4K'] },
           dailyLimits: {},
+        },
+      },
+      {
+        name: 'standard', base: 'member', isProtected: false,
+        entitlements: {
+          allow: { 'image2.model': ['gpt-image-2'], 'image2.hdSize': [] },
+          dailyLimits: { 'image2.model': { 'gpt-image-2': 10 } },
         },
       },
     ] })
@@ -154,16 +161,20 @@ describe('migrating retired Image2 grants on gateway startup', () => {
     expect(effective('member')).toEqual({
       resetTimezone: 'Asia/Shanghai',
       allow: {
-        'image2.model': ['gpt-image-2.6', 'gpt-image-2.6-sunburst'],
-        'image2.referenceModel': ['gpt-image-2.6'],
-        'image2.hdSize': ['1K', '4K'],
+        'image2.model': ['gpt-image-2.5', 'gpt-image-2.6-sunburst', 'gpt-image-2.5-sunburst'],
+        'image2.referenceModel': ['gpt-image-2.5'],
+        'image2.hdSize': ['4K'],
       },
       dailyLimits: {
-        'image2.model': { 'gpt-image-2.6': 20, 'gpt-image-2.6-sunburst': 11 },
-        'image2.referenceModel': { 'gpt-image-2.6': 6 },
+        'image2.model': { 'gpt-image-2.5': 10, 'gpt-image-2.5-sunburst': 40, 'gpt-image-2.6-sunburst': 20 },
+        'image2.referenceModel': { 'gpt-image-2.5': 6 },
       },
     })
-    expect(effective('design').allow['image2.model']).toEqual(['gpt-image-2.6-sunburst', 'gpt-image-2'])
+    expect(effective('design').allow['image2.model']).toEqual(['gpt-image-2.6', 'gpt-image-2.5', 'gpt-image-2.5-sunburst'])
+    expect(effective('standard')).toEqual({
+      allow: { 'image2.model': ['gpt-image-2.5'], 'image2.hdSize': [] },
+      dailyLimits: { 'image2.model': { 'gpt-image-2.5': 10 } },
+    })
     expect(state.roles.find(role => role.name === 'member')?.entitlements).toEqual(effective('member'))
     syncGeneratedOverlays(config, { features: [] })
     expect(loadConsoleState(config)).toEqual(state)

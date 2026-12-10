@@ -190,8 +190,8 @@ export function loadEntitlementCatalog(config: GatewayConfig): EntitlementCatalo
 }
 
 const RETIRED_IMAGE2_OPTIONS: Readonly<Record<string, Readonly<Record<string, string | null>>>> = {
-  'image2.model': { 'gpt-image-2.5': 'gpt-image-2.6', 'gpt-image-2.5-sunburst': 'gpt-image-2.6-sunburst' },
-  'image2.referenceModel': { 'gpt-image-2.5': 'gpt-image-2.6', 'nano-banana-2': null },
+  'image2.model': { 'gpt-image-2': 'gpt-image-2.5', 'gpt-image-2.6-flare': 'gpt-image-2.6-sunburst' },
+  'image2.referenceModel': { 'gpt-image-2': 'gpt-image-2.5', 'nano-banana-2': null },
 }
 
 /** Options shown and reviewed by administrators. Runtime validation still accepts older saved roles. */
@@ -209,35 +209,35 @@ export function migrateImage2Entitlements(catalog: EntitlementCatalog, draft: En
   const allow = { ...draft.allow }
   const dailyLimits = { ...draft.dailyLimits }
   const sizes = catalog.keys.find(entry => entry.key === 'image2.hdSize')?.values
+  const allows4K = sizes?.includes('4K') === true && (allow['image2.hdSize']?.includes('4K') ?? true)
   let changed = false
   for (const [key, retired] of Object.entries(RETIRED_IMAGE2_OPTIONS)) {
     const available = catalog.keys.find(entry => entry.key === key)?.values
     if (available === undefined) continue
     for (const [model, replacement] of Object.entries(retired)) {
-      if (replacement !== null && !available.includes(replacement)) continue
-      if (replacement === 'gpt-image-2.6' && sizes?.includes('1K') !== true) continue
       const allowed = allow[key]
       const limits = dailyLimits[key]
+      let replacements = replacement === null ? [] : [replacement]
+      if (key === 'image2.model' && model === 'gpt-image-2' && allows4K && available.includes('gpt-image-2.5-sunburst')) {
+        // Keep the 4K and transparent paths. A capped grant has one replacement budget.
+        replacements = limits?.[model] === undefined
+          ? ['gpt-image-2.5', 'gpt-image-2.5-sunburst']
+          : ['gpt-image-2.5-sunburst']
+      }
+      replacements = replacements.filter(value => available.includes(value))
+      if (replacement !== null && replacements.length === 0) continue
       if (allowed?.includes(model)) {
         const next = allowed.filter(value => value !== model)
-        if (replacement !== null && !next.includes(replacement)) next.push(replacement)
-        const allowedSizes = allow['image2.hdSize']
-        if (replacement === 'gpt-image-2.6' && allowedSizes !== undefined && !allowedSizes.includes('1K')) {
-          allow['image2.hdSize'] = ['1K', ...allowedSizes]
-        }
-        // A capped Sunburst grant must not become two independent budgets.
-        if (model === 'gpt-image-2.5-sunburst' && limits?.[model] === undefined
-          && (allowedSizes?.includes('4K') ?? true) && available.includes('gpt-image-2') && !next.includes('gpt-image-2')) {
-          next.push('gpt-image-2')
-        }
+        next.push(...replacements.filter(value => !next.includes(value)))
         allow[key] = next
         changed = true
       }
       if (limits !== undefined && Object.hasOwn(limits, model)) {
         const { [model]: count, ...remaining } = limits
         const retained: Record<string, number> = remaining
-        if (replacement !== null && count !== undefined && !Object.hasOwn(retained, replacement)) {
-          retained[replacement] = count
+        const [budgetModel] = replacements
+        if (budgetModel !== undefined && count !== undefined && !Object.hasOwn(retained, budgetModel)) {
+          retained[budgetModel] = count
         }
         dailyLimits[key] = retained
         changed = true

@@ -69,13 +69,13 @@
         # the deployment names the zone whose midnight ends it.
         resetTimezone: Asia/Shanghai
         allow:
-          image2.model: ['gpt-image-2.6']
-          # GPT Image 2.6 uses 1K for its standard tier.
-          image2.hdSize: ['1K']
+          image2.model: ['gpt-image-2.5']
+          # High-definition sizes come from the role overlay.
+          image2.hdSize: []
           image2.variants: [1, 2]
         dailyLimits:
           image2.model:
-            gpt-image-2.6: 100
+            gpt-image-2.5: 100
           # The model-driven tool takes no model argument, so it is metered
           # rather than narrowed: without this row the agent loop would spend
           # the same vendor budget through a channel no limit counts.

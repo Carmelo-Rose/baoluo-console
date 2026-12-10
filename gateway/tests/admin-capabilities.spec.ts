@@ -173,25 +173,25 @@ describe('reconciling a role that is unrestricted on an axis', () => {
     // value it does not declare, which empties every axis of the module.
     const config = deployment(catalogOf(['gpt-image-2.5']))
     writeRoleEntitlements(config, 'ann', 'member', ALL_AVAILABLE)
-    publishCatalog(config, catalogOf(['gpt-image-2.5', 'gpt-image-2.6-flare']))
+    publishCatalog(config, catalogOf(['gpt-image-2.5', 'gpt-image-2.6-sunburst']))
     reconcileCapabilities(config)
     const allow = effectiveOf(config, 'member').allow
-    expect(JSON.stringify(allow)).not.toContain('gpt-image-2.6-flare')
+    expect(JSON.stringify(allow)).not.toContain('gpt-image-2.6-sunburst')
   })
 })
 
 describe('reconciling a role that chose explicit values', () => {
   it('keeps the grant, withholds values added later, and drops values the catalog retired', () => {
-    const config = deployment(catalogOf(['gpt-image-2', 'gpt-image-2.6']))
+    const config = deployment(catalogOf(['gpt-image-2.5', 'gpt-image-2.6']))
     writeRoleEntitlements(config, 'ann', 'member', {
-      allow: { 'image2.model': ['gpt-image-2', 'gpt-image-2.6'] },
+      allow: { 'image2.model': ['gpt-image-2.5', 'gpt-image-2.6'] },
       dailyLimits: {},
       resetTimezone: 'Asia/Shanghai',
     })
     reconcileCapabilities(config)
-    publishCatalog(config, catalogOf(['gpt-image-2', 'gpt-image-2.6-flare']))
+    publishCatalog(config, catalogOf(['gpt-image-2.5', 'gpt-image-2.6-sunburst']))
     reconcileCapabilities(config)
-    expect(effectiveOf(config, 'member').allow['image2.model']).toEqual(['gpt-image-2'])
+    expect(effectiveOf(config, 'member').allow['image2.model']).toEqual(['gpt-image-2.5'])
   })
 
   it('keeps an explicit empty list as a denial', () => {

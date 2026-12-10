@@ -392,20 +392,20 @@ describe('GET /api/roles', () => {
     const config = deployment(ADMIN_AND_MEMBER)
     const primaryEntry = {
       ...CATALOG.keys[0],
-      values: ['gpt-image-2', 'gpt-image-2.5', 'gpt-image-2.5-sunburst', 'gpt-image-2.6'],
+      values: ['gpt-image-2', 'gpt-image-2.5', 'gpt-image-2.5-sunburst', 'gpt-image-2.6', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'],
     }
     const referenceEntry = {
       ...primaryEntry,
       key: 'image2.referenceModel',
-      values: ['gpt-image-2.5', 'gpt-image-2.6', 'nano-banana-2-lite', 'nano-banana-2', 'nano-banana-2.1'],
+      values: ['gpt-image-2', 'gpt-image-2.5', 'gpt-image-2.6', 'nano-banana-2-lite', 'nano-banana-2', 'nano-banana-2.1', 'nano-banana-3'],
     }
     writeFileSync(config.entitlementCatalogFile, JSON.stringify({ keys: [primaryEntry, referenceEntry] }))
 
     const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()
     expect(payload.catalog).toEqual({
       keys: [
-        { ...primaryEntry, values: ['gpt-image-2', 'gpt-image-2.6'] },
-        { ...referenceEntry, values: ['gpt-image-2.6', 'nano-banana-2-lite', 'nano-banana-2.1'] },
+        { ...primaryEntry, values: ['gpt-image-2.5', 'gpt-image-2.5-sunburst', 'gpt-image-2.6', 'gpt-image-2.6-sunburst'] },
+        { ...referenceEntry, values: ['gpt-image-2.5', 'gpt-image-2.6', 'nano-banana-2-lite', 'nano-banana-2.1', 'nano-banana-3'] },
       ],
     })
   })
@@ -1024,7 +1024,7 @@ describe('reviewing a role capability release', () => {
     const reviewed = state.roles.find(role => role.name === 'member')?.reviewedCapabilities
     expect(reviewed?.features.image2).toEqual(['row-image2'])
     expect(reviewed?.features.search).toEqual(['row-search'])
-    expect(reviewed?.entitlements['image2.model']).toEqual(['gpt-image-2.6'])
+    expect(reviewed?.entitlements['image2.model']).toEqual(['gpt-image-2.5', 'gpt-image-2.6'])
     expect(state.roles.find(role => role.name === 'admin')?.reviewedCapabilities?.features.image2).toBeUndefined()
     expect(readFileSync(config.auditFile, 'utf8')).toMatch(/role\.capabilities-review/u)
 
