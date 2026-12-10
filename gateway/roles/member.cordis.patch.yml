@@ -20,11 +20,11 @@
   config:
     resetTimezone: Asia/Shanghai
     allow:
-      image2.model: ['gpt-image-2.6']
-      image2.hdSize: ['1K']
+      image2.model: ['gpt-image-2.5']
+      image2.hdSize: []
       image2.variants: [1, 2]
     dailyLimits:
       image2.model:
-        gpt-image-2.6: 40
+        gpt-image-2.5: 40
       generateImage.images:
         default: 20

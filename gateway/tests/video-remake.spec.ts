@@ -129,6 +129,19 @@ async function deployment(jalen = false) {
 }
 
 describe('manual video remake', () => {
+  it('accepts a person-only request and rejects missing or extra image roles', async () => {
+    const { call, upload, received } = await deployment(true)
+    const person = { role: 'person', name: '人物.png', size: 4, mediaType: 'image/png' }
+    const personRequest = { ...request, mode: 'person', files: [source, person] }
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', { ...personRequest, files: [source, product] })).ok).toBe(false)
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', { ...personRequest, files: [source, product, person] })).ok).toBe(false)
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', personRequest)).ok).toBe(true)
+    expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
+    expect((await upload(1, Buffer.from('4567'))).ok).toBe(true)
+    expect((await call(prefix + '/jobs/' + jobId + '/submit', 'POST', 'submitter')).ok).toBe(true)
+    expect(received.some(item => (item.body as { mode?: string }).mode === 'person')).toBe(true)
+    await vi.waitFor(() => expect(received.some(item => (item.body as { record?: { mode?: string } }).record?.mode === 'person')).toBe(true))
+  })
   it('tracks the current submitter role without changing legacy login identities', async () => {
     const { call, upload, settings, usersFile, received } = await deployment()
     settings.submitters = []
