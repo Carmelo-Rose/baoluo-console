@@ -59,7 +59,7 @@ interface WorkFile {
 
 interface WorkInput {
   id: string
-  mode: 'product' | 'both'
+  mode: 'product' | 'person' | 'both'
   notes: string
   submittedAt: string
   files: WorkMaterial[]

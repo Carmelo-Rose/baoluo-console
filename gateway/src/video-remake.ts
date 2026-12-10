@@ -42,7 +42,7 @@ const IMAGE_TYPES: Readonly<Record<string, string>> = {
 }
 
 type Stage = 'staging' | 'submitting' | 'pending' | 'claimed' | 'delivering' | 'delivered' | 'rejected'
-type Mode = 'product' | 'both'
+type Mode = 'product' | 'person' | 'both'
 type Role = 'source' | 'product' | 'person'
 interface Material { role: Role; name: string; size: number; mediaType: string }
 interface JobInput { jobId: string; sessionId: string; mode: Mode; notes: string; files: Material[] }
@@ -153,15 +153,16 @@ function parseJob(raw: unknown, settings: VideoRemakeConfig): JobInput {
   if (!isRecord(raw)) throw new VideoRemakeError(400, '任务信息不完整')
   const { jobId, sessionId, mode, notes, files } = raw
   if (typeof jobId !== 'string' || !JOB_ID.test(jobId) || typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)
-    || (mode !== 'product' && mode !== 'both') || typeof notes !== 'string' || notes.length > 4000
+    || (mode !== 'product' && mode !== 'person' && mode !== 'both') || typeof notes !== 'string' || notes.length > 4000
     || !Array.isArray(files) || files.length > MAX_FILES) {
     throw new VideoRemakeError(400, '任务信息不正确')
   }
   const materials = files.map(file => parseMaterial(file, settings))
   const sourceCount = materials.filter(file => file.role === 'source').length
   const personCount = materials.filter(file => file.role === 'person').length
-  if (sourceCount !== 1 || !materials.some(file => file.role === 'product')
-    || (mode === 'both' ? personCount === 0 : personCount !== 0)) {
+  const productCount = materials.filter(file => file.role === 'product').length
+  if (sourceCount !== 1 || (mode === 'person' ? productCount !== 0 : productCount === 0)
+    || (mode === 'product' ? personCount !== 0 : personCount === 0)) {
     throw new VideoRemakeError(400, '请提供一个原视频、商品图和所选做法需要的人物图')
   }
   if (materials.reduce((total, file) => total + file.size, 0) > settings.maxJobBytes) {
