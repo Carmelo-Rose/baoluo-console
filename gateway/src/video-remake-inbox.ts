@@ -89,7 +89,7 @@ function draw(job, configuredDirectory) {
   const row = el('article', '', jobs);
   const heading = el('div', '', row);
   heading.className = 'row-head';
-  const mode = job.mode === 'product' ? '换产品' : '换人、换产品';
+  const mode = job.mode === 'product' ? '换产品' : job.mode === 'person' ? '换人' : '换人、换产品';
   const directory = job.directory ?? configuredDirectory;
   el('h2', mode, heading);
   el('span', stages[job.stage], heading);

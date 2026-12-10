@@ -234,7 +234,8 @@ export function migrateImage2Entitlements(catalog: EntitlementCatalog, draft: En
         changed = true
       }
       if (limits !== undefined && Object.hasOwn(limits, model)) {
-        const { [model]: count, ...retained } = limits
+        const { [model]: count, ...remaining } = limits
+        const retained: Record<string, number> = remaining
         if (replacement !== null && count !== undefined && !Object.hasOwn(retained, replacement)) {
           retained[replacement] = count
         }
