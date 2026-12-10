@@ -592,12 +592,12 @@ async function importDialog() {
 
 function linkMessage(link) {
   const password = link.initialPassword || '111111'
-  return '【快捷登录链接：' + link.url
+  return '快捷登录链接：' + link.url
     + '\n\n备用：'
     + '\n账户名：' + link.name
     + '\n姓名：' + (link.displayName || link.name) + '（可以用账户名登录）'
     + '\n密码：' + password
-    + '\n登录首页：' + new URL('/', link.url).href + '】'
+    + '\n登录首页：' + new URL('/', link.url).href
 }
 
 // The LAN gateway is plain HTTP, which is not a secure context, so

@@ -7,13 +7,13 @@ describe('shared login information', () => {
   it('includes both names, initial password, one-time link and reusable home address', () => {
     const message = loginCredentialsMessage(link);
     expect(message).toBe([
-      '【快捷登录链接：http://lan.example:9090/__gw/link?t=token',
+      '快捷登录链接：http://lan.example:9090/__gw/link?t=token',
       '',
       '备用：',
       '账户名：linchenggou',
       '姓名：林成钩（可以用账户名登录）',
       '密码：11111111',
-      '登录首页：http://lan.example:9090/】',
+      '登录首页：http://lan.example:9090/',
     ].join('\n'));
   });
   it('shows the default password when an existing password is kept', () => {

@@ -19,12 +19,12 @@ export function displayedLoginPassword(link: Pick<LoginCredentials, 'initialPass
 export function loginCredentialsMessage(link: LoginCredentials): string {
   const password = displayedLoginPassword(link);
   return [
-    `【快捷登录链接：${link.url}`,
+    `快捷登录链接：${link.url}`,
     '',
     '备用：',
     `账户名：${link.name}`,
     `姓名：${link.displayName || link.name}（可以用账户名登录）`,
     `密码：${password}`,
-    `登录首页：${new URL('/', link.url).href}】`,
+    `登录首页：${new URL('/', link.url).href}`,
   ].join('\n');
 }
