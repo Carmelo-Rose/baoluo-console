@@ -307,7 +307,7 @@ describe('manual video remake', () => {
   it('pins an accepted request to the local day, publishes complete work, and waits for the operator receipt', async () => {
     const beforeMidnight = new Date(2026, 11, 4, 23, 59, 59)
     vi.setSystemTime(beforeMidnight)
-    const { call, upload, received, settings, operatorToken, setOperatorReply, restart, operatorSession } = await deployment(true)
+    const { call, upload, received, settings, usersFile, operatorToken, setOperatorReply, restart, operatorSession } = await deployment(true)
     setOperatorReply(false)
     expect((await call(prefix + '/jobs', 'POST', 'submitter', request)).ok).toBe(true)
     expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
@@ -352,7 +352,13 @@ describe('manual video remake', () => {
     expect(readFileSync(join(material, `${jobId}-request.json`), 'utf8')).toBe(manifest)
     expect(operatorSession('operator', date)).toBe('video-remake-' + date)
     expect(operatorSession('other', date)).toBeUndefined()
+    writeFileSync(usersFile, users(ownerId).replace('name: submitter\n', 'name: submitter\n    displayName: 测试租户\n'))
+    const operatorDetails = await call(prefix + '/jobs/' + jobId, 'GET', 'operator')
+    expect(await operatorDetails.json()).toMatchObject({ submitter: 'submitter', tenantDisplayName: '测试租户' })
+    expect((await call(prefix + '/jobs/' + jobId, 'GET', 'other')).status).toBe(404)
     expect((await call(prefix + '/jobs/' + jobId + '/files/1', 'GET', 'other')).status).toBe(404)
+    const previewPath = prefix + '/jobs/' + jobId + '/preview'
+    expect((await call(previewPath, 'GET', 'submitter')).status).toBe(404)
     expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'other')).status).toBe(404)
     expect((await call(prefix + '/jobs/' + jobId + '/claim', 'POST', 'operator')).ok).toBe(true)
     expect((await call(prefix + '/jobs/' + jobId + '/delivery-target', 'GET', undefined, undefined, bearer(notifyToken))).status).toBe(401)
@@ -373,6 +379,14 @@ describe('manual video remake', () => {
     expect((await call(deliverPath, 'POST', 'operator', { filename: 'other.mp4' })).status).toBe(409)
     expect(await (await call(deliverPath, 'POST', 'operator', {})).json())
       .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter' })
+    expect((await call(previewPath, 'GET')).status).toBe(401)
+    expect((await call(previewPath, 'GET', 'other')).status).toBe(404)
+    const preview = await call(previewPath, 'GET', 'submitter', undefined, { range: 'bytes=5-' })
+    expect(preview.status).toBe(206)
+    expect(preview.headers.get('content-range')).toBe('bytes 5-9/10')
+    expect(preview.headers.get('content-type')).toBe('video/mp4')
+    expect(await preview.text()).toBe('final')
+    expect((await call(previewPath, 'GET', 'submitter', undefined, { range: 'bytes=10-' })).status).toBe(416)
     expect(existsSync(join(material, `${jobId}-source-1.mp4`))).toBe(true)
     await vi.waitFor(() => expect(received).toHaveLength(5))
     expect(received[3]?.body).toEqual({ jobId, sessionId: request.sessionId, mode: 'product',
@@ -393,6 +407,39 @@ describe('manual video remake', () => {
     expect(await notify()).toEqual({ jobs: [] })
     expect(await (await call(deliverPath, 'POST', 'operator', {})).json())
       .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter' })
+  })
+
+  it('stops work on a declined job and retries the Session updates after restart', async () => {
+    const { call, upload, received, setReply, restart } = await deployment(true)
+    const jobPath = prefix + '/jobs/' + jobId
+    const notify = async () => (await call(prefix + '/notifications', 'GET', undefined, undefined, bearer(notifyToken))).json()
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', request)).ok).toBe(true)
+    expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
+    expect((await upload(1, Buffer.from('4567'))).ok).toBe(true)
+    expect((await call(jobPath + '/submit', 'POST', 'submitter')).ok).toBe(true)
+    await vi.waitFor(async () => expect(await notify()).toMatchObject({ jobs: [{ id: jobId }] }))
+
+    expect((await call(jobPath + '/reject', 'POST', 'other')).status).toBe(404)
+    expect((await call(jobPath + '/reject', 'POST', 'submitter')).status).toBe(404)
+    expect((await call(jobPath + '/reject', 'POST', 'operator', undefined, { origin: 'https://other.example' })).status).toBe(403)
+    setReply({ ok: false })
+    expect((await call(jobPath + '/reject', 'POST', 'operator')).status).toBe(202)
+    expect(await notify()).toEqual({ jobs: [] })
+    await vi.waitFor(() => expect(received).toHaveLength(4))
+    const rejection = { jobId, mode: 'product', stage: 'rejected' }
+    expect(received[2]).toMatchObject({ url: VIDEO_REMAKE_OPERATOR_EVENT_PATH, body: { record: rejection } })
+    expect(received[3]?.body).toEqual({ ...rejection, sessionId: request.sessionId })
+    await vi.waitFor(async () => {
+      expect(await (await call(jobPath + '/claim', 'POST', 'operator')).json()).toEqual({ error: '任务已拒接' })
+    })
+    expect(await (await call(jobPath + '/deliver', 'POST', 'operator', {})).json()).toEqual({ error: '任务已拒接' })
+    setReply({ ok: true })
+    vi.setSystemTime(Date.now() + 60_000)
+    restart()
+    await vi.waitFor(() => expect(received).toHaveLength(6))
+    expect(received.slice(4)).toEqual(received.slice(2, 4))
+    await vi.waitFor(async () => expect((await call(jobPath + '/reject', 'POST', 'operator')).status).toBe(202))
+    expect(await notify()).toEqual({ jobs: [] })
   })
 
   it('keeps tenants with the same display name in separate work folders', async () => {
