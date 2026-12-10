@@ -286,6 +286,15 @@ class TestBindingsAndStats(unittest.TestCase):
         self.assertEqual(by_model["wan-3.0"]["category"], "video")
         self.assertAlmostEqual(sum(row["sharePct"] for row in stats["byModel"]), 100.0, places=1)
 
+    def test_nano_banana_3_is_a_per_request_image_model(self):
+        info = gc.model_info("nano-banana-3")
+        self.assertEqual((info.category, info.billing, info.unit_credits), ("image", "per-request", 1400))
+        self._seed([{
+            "date": "2026-11-10", "model": info.name, "apikey": "sk-c********3267", "consumedCredits": 1400,
+        }])
+        row, = self._stats()["byModel"]
+        self.assertEqual((row["model"], row["category"], row["yuan"]), ("nano-banana-3", "image", 0.07))
+
     def test_local_video_binding_keeps_mask_and_counts_calls(self):
         full = "sk-deadbeefdeadbeefdeadbeefdeadbeef"
         saved = gc.save_binding(self.db_path, full, "yangyuqin", "A组", "本地关联", "op")

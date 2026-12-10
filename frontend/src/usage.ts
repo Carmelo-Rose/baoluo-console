@@ -272,6 +272,7 @@ export const IMAGE_CALL_PRICE_MILLI: Record<string, number> = {
   'gpt-image-2.6-sunburst': 120,
   'nano-banana-2': 60,
   'nano-banana-2.1': 60,
+  'nano-banana-3': 70,
   'nano-banana-2-lite': 22,
   'nano-banana-fast': 22,
   'nano-banana-pro': 90,

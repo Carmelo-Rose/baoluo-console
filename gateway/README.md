@@ -26,6 +26,8 @@
 
 `harness.repoRoot` 指向独立 DSH 安装目录，`harness.cli` 默认为 `node_modules/@deepseek-ai/dsh/lib/bin.js`。租户以固定版本安装产物启动 `dsh web` profile，传入本项目维护的 `bundle/product-pipeline.cordis.yml`、`bundle/product-compliance.cordis.yml`、`tenant.cordis.patch.yml` 和角色 overlay。商品违禁检测单独通过商品违禁检测 feature 开关；来源目录、DeepSeek endpoint/model/key 引用可由 `PRODUCT_COMPLIANCE_*` 环境变量覆盖，DeepSeek 检测关闭思考以保留正文输出额度；浏览器使用公司以太网 DNS `192.168.1.1`（可用逗号分隔的 `PRODUCT_COMPLIANCE_DNS_SERVERS` 覆盖），解析结果仍须为公网地址。浏览器配置保存在每个租户的 `DSH_HOME` 下。Gateway 无 DSH 工作区模块依赖；运行时不使用 tsx 或 DSH 源码路径。`dist/tenant-runner.js` 使用 IPC 监视 Gateway，Gateway 意外退出时结束其 DSH 子进程树。
 
+Image2 普通成员和共享策略使用 GPT Image 2.6 的 1K 档，分别保留每天 40 和 100 张的额度。升级后，Gateway 启动时将管理台保存的 GPT Image 2.5 权限和额度转到 GPT Image 2.6，将 2.5 Sunburst 转到 2.6 Sunburst。目标已有明确额度时沿用它。原来可用 4K 且没有 Sunburst 额度限制的角色同时获得透明底图所需的 GPT Image 2。手写角色补丁由部署方更新。
+
 管理台「系统设置 → 模型供应商」支持 OpenAI 兼容的 Chat Completions 与 Responses 地址。供应商及密钥保存在 Gateway 状态目录的 `model-providers.yaml`（POSIX 上以 0600 权限创建，Windows 沿用状态目录的访问控制）；管理接口只返回 `hasKey`。Gateway 在成员后端启动时合并该成员现有模型路由，为 DSH 适配器生成补丁，并将密钥同步到该成员的 DSH 凭据文件，保留原有引用与记录。新增、编辑、删除或换密钥后，新启动的后端立即使用新配置；已在线的成员须重启后端。使用管理台供应商时，成员自行修改其他模型路由后也需重启后端以重新合并。模型选择权限沿用现有策略，成员原有模型设置文件不被改写。配置过程不会探测供应商接口或发起模型请求。
 
 管理请求使用 Bearer 服务凭据以及 HMAC-SHA256 签名。签名按行覆盖 method、完整 URI、已验证管理员名、毫秒时间戳、随机 nonce、请求体 SHA256 和 If-Match。请求有效时间为 60 秒，nonce 不允许重放。写操作在 Gateway 内串行执行，并使用 ETag/If-Match 拒绝过期配置；浏览器直接提供的身份和凭据不会被 Console 转发。旧 `/__gw/admin` 入口重定向到 `internalAdmin.consoleUrl`，旧公开管理 API 关闭。
@@ -43,6 +45,12 @@
 启用示例配置中的 videoRemake，并使用包含 @deepseek-ai/dsh-video-remake 的配套 DSH 运行时。submitterRoles 按用户当前有效角色授权，submitters 可额外指定登录名；角色变更后，提交接口立即按新角色判断，已运行的租户后端须重启后显示新角色的入口。旧账号无需更换登录标识。operators 填写负责人登录名；Jalen 工作区投递仍须填写负责人的 sessionPrincipalId。提交账号只能写入自己的任务。负责人登录后打开 /video-remake/inbox，核对材料、领取任务、下载素材并复制任务说明，再到本机 Codex 手动启动。
 
 下次登记任务时，网关会清理该提交账号超过 24 小时未更新的上传草稿和已上传的草稿素材。正在上传或等待原会话确认的任务保留供重试。
+
+指定负责人可以在每日工作台拒接尚未开始交付的任务。网关记录拒接后停止该任务的待办提醒，并重试同步到负责人和提交者的会话，直到两端确认。提交者会看到「已拒接」。拒接保留任务素材。
+
+负责人读取 `GET /api/video-remake/jobs/:jobId` 的任务详情时，响应会在租户配置了显示名的情况下包含 `tenantDisplayName`，供工作台显示。
+
+提交者可在原会话内观看成片。预览接口只读取该提交账号名下已交付任务的成片，支持按字节范围读取以便拖动进度。网关无法访问交付文件时，提交者仍可从交付卡复制路径。
 
 stateDir 用于 SQLite 任务记录和已提交的原始素材。将它放在受限目录，避免与面向租户的 deliveryDir 重叠。deliveryDir 是租户和负责人的共享目录。提交与交付需要原会话确认，任务 ID 用于重试去重。替换账号后，旧任务不会投递到新账号。Web 入口按已鉴权账号限制访问；部署仍受单一 Windows 服务账户的文件隔离限制。
 

@@ -2,8 +2,8 @@
 import { appendAudit } from './admin-audit.ts'
 import { assertAdmin } from './admin-authorization.ts'
 import {
-  consoleRoleBases, listRoles, loadConsoleState, loadEntitlementCatalog, resolveEntitlementSources,
-  resolveFeatureStates, saveConsoleState, syncGeneratedOverlays,
+  activeEntitlementCatalog, consoleRoleBases, listRoles, loadConsoleState, loadEntitlementCatalog,
+  migrateImage2Entitlements, resolveEntitlementSources, resolveFeatureStates, saveConsoleState, syncGeneratedOverlays,
   type ConsoleRole, type EntitlementCatalog, type EntitlementValue,
 } from './admin-entitlements.ts'
 import { loadFeatureCatalog, type FeatureCatalog } from './admin-features.ts'
@@ -137,13 +137,14 @@ function retainLimits(
  */
 export function reconcileCapabilities(config: GatewayConfig): void {
   if (config.consoleOverlayDir === '') throw new Error('capability reconciliation requires admin.overlayDir')
-  const catalog = loadEntitlementCatalog(config)
-  if (catalog === undefined) throw new Error('capability reconciliation requires an entitlement catalog')
+  const vocabulary = loadEntitlementCatalog(config)
+  if (vocabulary === undefined) throw new Error('capability reconciliation requires an entitlement catalog')
+  const catalog = activeEntitlementCatalog(vocabulary)
   const features = loadFeatureCatalog(config), state = loadConsoleState(config), bases = consoleRoleBases(state)
   const snapshot = capabilitySnapshot(features, catalog)
   const roles = listRoles(config, state).map(role => {
     const patches = [...config.patches, ...resolveRolePatches(config, `role:${role.name}`, role.name, bases)]
-    const effective = resolveEntitlementSources(config, patches).effective
+    const effective = migrateImage2Entitlements(vocabulary, resolveEntitlementSources(config, patches).effective)
     const featureStates = resolveFeatureStates(config, patches, features)
     const previous = role.reviewedCapabilities ?? snapshot, admin = config.adminRoles.includes(role.name)
     const allow: Record<string, EntitlementValue[]> = {}, dailyLimits: Record<string, Record<string, number>> = {}
@@ -188,7 +189,7 @@ export function reviewRoleCapabilities(config: GatewayConfig, actor: string, nam
   if (role === undefined) throw new Error(`gateway admin: no role named ${name}`)
   const catalog = loadEntitlementCatalog(config)
   if (catalog === undefined) throw new Error('gateway admin: entitlement catalog is missing')
-  const reviewedCapabilities = capabilitySnapshot(loadFeatureCatalog(config), catalog)
+  const reviewedCapabilities = capabilitySnapshot(loadFeatureCatalog(config), activeEntitlementCatalog(catalog))
   const roles = state.roles.some(role => role.name === name)
     ? state.roles.map(role => role.name === name ? { ...role, reviewedCapabilities } : role)
     : [...state.roles, { ...role, reviewedCapabilities }]

@@ -2,7 +2,7 @@
 
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, createWriteStream, mkdirSync, realpathSync } from 'node:fs'
-import { lstat, readFile, rename, rm, stat } from 'node:fs/promises'
+import { lstat, open, readFile, rename, rm, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, extname, join, win32 } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
@@ -33,7 +33,7 @@ const MAX_FILES = 16
 const NOTIFICATION_LIMIT = 200
 const OUTBOX_RETRY_MS = 15_000
 const OUTBOX_BATCH = 24
-const JOB_ROUTE = /^\/api\/video-remake\/jobs\/([^/]+)(?:\/(claim|submit|deliver|delivery-target|files\/([0-9]{1,2})))?$/
+const JOB_ROUTE = /^\/api\/video-remake\/jobs\/([^/]+)(?:\/(claim|submit|deliver|reject|preview|delivery-target|files\/([0-9]{1,2})))?$/
 const VIDEO_TYPES: Readonly<Record<string, string>> = {
   mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
 }
@@ -41,7 +41,7 @@ const IMAGE_TYPES: Readonly<Record<string, string>> = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', avif: 'image/avif',
 }
 
-type Stage = 'staging' | 'submitting' | 'pending' | 'claimed' | 'delivering' | 'delivered'
+type Stage = 'staging' | 'submitting' | 'pending' | 'claimed' | 'delivering' | 'delivered' | 'rejected'
 type Mode = 'product' | 'both'
 type Role = 'source' | 'product' | 'person'
 interface Material { role: Role; name: string; size: number; mediaType: string }
@@ -79,7 +79,7 @@ interface JalenJob {
   delivery_client_dir: string
   date: string
   submitted_at: string
-  phase: 'waiting' | 'ready' | 'delivered'
+  phase: 'waiting' | 'ready' | 'delivered' | 'rejected'
   session_id: string | null
   attempts: number
   tenant_folder: string | null
@@ -233,7 +233,9 @@ async function* exactRequestBytes(req: IncomingMessage, expected: number): Async
   if (received !== expected) throw new VideoRemakeError(400, '素材上传不完整')
 }
 
-function byteRange(header: string, size: number): { start: number; end: number } | undefined {
+interface ByteRange { start: number; end: number }
+
+function byteRange(header: string, size: number): ByteRange | undefined {
   const parts = /^bytes=(\d*)-(\d*)$/.exec(header)
   if (parts === null || (parts[1] === '' && parts[2] === '')) return undefined
   const first = Number(parts[1])
@@ -242,6 +244,25 @@ function byteRange(header: string, size: number): { start: number; end: number }
   if (parts[1] === '') return last === 0 ? undefined : { start: Math.max(0, size - last), end: size - 1 }
   if (first >= size || (parts[2] !== '' && last < first)) return undefined
   return { start: first, end: parts[2] === '' ? size - 1 : Math.min(size - 1, last) }
+}
+
+async function streamMedia(req: IncomingMessage, res: ServerResponse,
+  file: Pick<Material, 'name' | 'size' | 'mediaType'>, inline: boolean, read: (range: ByteRange | undefined) => Readable): Promise<void> {
+  const name = encodeURIComponent(file.name).replace(/[!'()*]/g, symbol => '%' + symbol.charCodeAt(0).toString(16))
+  const requested = req.headers.range
+  const range = requested === undefined ? undefined : byteRange(requested, file.size)
+  if (requested !== undefined && range === undefined) {
+    res.writeHead(416, { 'content-range': 'bytes */' + file.size, 'cache-control': 'no-store' })
+    res.end()
+    return
+  }
+  res.writeHead(range === undefined ? 200 : 206, { 'content-type': file.mediaType, 'cache-control': 'private, no-store',
+    'content-length': range === undefined ? file.size : range.end - range.start + 1,
+    'accept-ranges': 'bytes',
+    ...(range === undefined ? {} : { 'content-range': 'bytes ' + range.start + '-' + range.end + '/' + file.size }),
+    'content-disposition': (inline ? 'inline' : 'attachment') + "; filename*=UTF-8''" + name,
+    'content-security-policy': "default-src 'none'; sandbox", 'x-content-type-options': 'nosniff' })
+  await pipeline(read(range), res)
 }
 
 /** Single Gateway owner for job transitions and private materials. */
@@ -366,6 +387,10 @@ export class VideoRemake {
     const id = match?.[1]
     if (id === undefined || !JOB_ID.test(id)) throw new VideoRemakeError(404, 'not found')
     const action = match?.[2]
+    if (action === 'preview' && method === 'GET' && actor !== undefined) {
+      await this.preview(req, res, actor, id)
+      return
+    }
     if (action === 'delivery-target' && method === 'GET') {
       const operator = await this.deliveryActor(req, actor, operates)
       const job = this.operatorJob(id, operator.account)
@@ -404,12 +429,20 @@ export class VideoRemake {
       sendJson(res, 200, await this.exclusive(id, () => this.claim(id, actor)))
       return
     }
+    if (action === 'reject' && method === 'POST' && operates && actor !== undefined) {
+      assertSameOrigin(req.headers, method)
+      await this.exclusive(id, async () => { this.reject(id, actor) })
+      sendJson(res, 202, { id, stage: 'rejected' })
+      return
+    }
     if (match?.[3] !== undefined && method === 'GET' && operates && actor !== undefined) {
       await this.download(req, res, this.operatorJob(id, actor), actor, Number(match[3]), url.searchParams.get('inline') === '1')
       return
     }
     if (action === undefined && method === 'GET' && operates && actor !== undefined) {
-      sendJson(res, 200, this.view(this.operatorJob(id, actor))); return
+      const job = this.operatorJob(id, actor)
+      const tenantDisplayName = loadUsers(this.usersFile).get(job.owner)?.displayName?.trim()
+      sendJson(res, 200, { ...this.view(job), tenantDisplayName }); return
     }
     if (actor === undefined) throw new VideoRemakeError(401, '请先登录')
     throw new VideoRemakeError(404, 'not found')
@@ -655,10 +688,33 @@ export class VideoRemake {
 
   private async claim(id: string, actor: Account): Promise<object> {
     const job = this.operatorJob(id, actor)
+    if (job.stage === 'rejected') throw new VideoRemakeError(409, '任务已拒接')
     if (job.stage !== 'pending') return { id, stage: job.stage }
     this.db.prepare("UPDATE jobs SET stage = 'claimed', operator = ?, operator_principal = ? WHERE id = ?")
       .run(actor.name, actor.principal, id)
     return { id, stage: 'claimed' }
+  }
+
+  private reject(id: string, operator: Account): void {
+    const job = this.job(id)
+    const target = this.jalenJob(id)
+    if (target === undefined || !this.routedTo(target, operator) || target.session_id === null
+      || (job.operator !== null && (job.operator !== operator.name || job.operator_principal !== operator.principal))) {
+      throw new VideoRemakeError(404, '任务不存在')
+    }
+    this.assertOperatorDispatch(job, target, operator)
+    if (job.stage === 'rejected') return
+    if (job.stage !== 'pending' && job.stage !== 'claimed') throw new VideoRemakeError(409, '当前任务无法拒接')
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare("UPDATE jobs SET stage = 'rejected' WHERE id = ?").run(id)
+      this.db.prepare('UPDATE jalen_jobs SET retry_at = 0, attempts = 0 WHERE job_id = ?').run(id)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    this.scheduleOutbox(0)
   }
 
   private async deliveryActor(req: IncomingMessage, actor: Account | undefined, operates: boolean): Promise<DeliveryActor> {
@@ -677,6 +733,7 @@ export class VideoRemake {
 
   private async deliver(id: string, { account: operator, verifyOnGateway }: DeliveryActor, requestedFilename?: string): Promise<object> {
     const job = this.operatorJob(id, operator)
+    if (job.stage === 'rejected') throw new VideoRemakeError(409, '任务已拒接')
     if (job.stage === 'pending') throw new VideoRemakeError(409, '请先领取任务')
     if (job.stage === 'delivered') {
       if (requestedFilename !== undefined && job.filename !== requestedFilename) throw new VideoRemakeError(409, '任务已交付其他文件')
@@ -692,7 +749,7 @@ export class VideoRemake {
     if (filename === undefined) throw new VideoRemakeError(400, '请提供此任务的终稿文件名')
     if (job.stage === 'delivering' && job.filename !== filename) throw new VideoRemakeError(409, '请用同一个终稿重试交付')
     const directory = job.directory ?? target?.delivery_client_dir ?? this.settings.deliveryDir
-    if (verifyOnGateway) await this.verifyDeliveryFile(target?.delivery_dir ?? directory, filename)
+    if (verifyOnGateway) await this.deliveryFile(target?.delivery_dir ?? directory, filename)
     this.assertCurrent(operator)
     this.db.prepare("UPDATE jobs SET stage = 'delivering', filename = ?, directory = ? WHERE id = ?").run(filename, directory, id)
     try { await this.finishDelivery(id, operator) } finally { this.scheduleOutbox(0) }
@@ -732,7 +789,7 @@ export class VideoRemake {
     }
   }
 
-  private async verifyDeliveryFile(directory: string, filename: string): Promise<void> {
+  private async deliveryFile(directory: string, filename: string) {
     const requested = await lstat(directory).catch(() => undefined)
     const root = await realpath(directory).catch(() => undefined)
     const folder = root === undefined ? undefined : await lstat(root).catch(() => undefined)
@@ -742,9 +799,34 @@ export class VideoRemake {
     if (overlappingRoots(await realpath(this.settings.stateDir), root)) {
       throw new VideoRemakeError(409, '交付目录与素材存储重叠')
     }
-    const entry = await lstat(join(root, filename)).catch(() => undefined)
+    const path = join(root, filename)
+    const entry = await lstat(path).catch(() => undefined)
     if (entry?.isFile() !== true || entry.size === 0) {
       throw new VideoRemakeError(409, '请确认终稿已放入交付目录，且文件名和 .mp4 扩展名完整')
+    }
+    return { path, entry }
+  }
+
+  private async preview(req: IncomingMessage, res: ServerResponse, actor: Account, id: string): Promise<void> {
+    const job = this.ownedJob(id, actor)
+    const filename = job.filename
+    if (job.stage !== 'delivered' || job.directory === null || filename === null || !safeFileName(filename) || !/\.mp4$/iu.test(filename)) {
+      throw new VideoRemakeError(404, '成片暂不可用')
+    }
+    const directory = this.jalenJob(id)?.delivery_dir ?? job.directory
+    const { path, entry } = await this.deliveryFile(directory, filename)
+    const file = await open(path, 'r').catch(() => undefined)
+    if (file === undefined) throw new VideoRemakeError(404, '成片暂不可用')
+    try {
+      const opened = await file.stat()
+      if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino || opened.size !== entry.size) {
+        throw new VideoRemakeError(404, '成片暂不可用')
+      }
+      this.assertCurrent(actor)
+      await streamMedia(req, res, { name: filename, size: opened.size, mediaType: 'video/mp4' }, true,
+        range => file.createReadStream(range))
+    } finally {
+      await file.close()
     }
   }
 
@@ -756,21 +838,7 @@ export class VideoRemake {
     if (file?.isFile() !== true || file.size !== item.size) throw new VideoRemakeError(404, '素材不存在')
     this.assertCurrent({ name: job.owner, principal: job.principal })
     this.assertCurrent(operator)
-    const name = encodeURIComponent(item.name).replace(/[!'()*]/g, symbol => '%' + symbol.charCodeAt(0).toString(16))
-    const requested = req.headers.range
-    const range = requested === undefined ? undefined : byteRange(requested, item.size)
-    if (requested !== undefined && range === undefined) {
-      res.writeHead(416, { 'content-range': 'bytes */' + item.size, 'cache-control': 'no-store' })
-      res.end()
-      return
-    }
-    res.writeHead(range === undefined ? 200 : 206, { 'content-type': item.mediaType, 'cache-control': 'no-store',
-      'content-length': range === undefined ? item.size : range.end - range.start + 1,
-      'accept-ranges': 'bytes',
-      ...(range === undefined ? {} : { 'content-range': 'bytes ' + range.start + '-' + range.end + '/' + item.size }),
-      'content-disposition': (inline ? 'inline' : 'attachment') + "; filename*=UTF-8''" + name,
-      'content-security-policy': "default-src 'none'; sandbox", 'x-content-type-options': 'nosniff' })
-    await pipeline(createReadStream(target, range), res)
+    await streamMedia(req, res, item, inline, range => createReadStream(target, range))
   }
 
   private scheduleOutbox(delay: number): void {
@@ -794,6 +862,7 @@ export class VideoRemake {
     try {
       const due = this.db.prepare('SELECT r.job_id, r.attempts FROM jalen_jobs r JOIN jobs j ON j.id = r.job_id '
         + "WHERE r.retry_at <= ? AND (j.stage IN ('submitting','delivering') OR "
+        + "(j.stage = 'rejected' AND r.phase <> 'rejected') OR "
         + "(j.stage = 'pending' AND r.phase = 'waiting') OR (j.stage = 'delivered' AND (r.phase = 'ready' "
         + 'OR EXISTS (SELECT 1 FROM remake_cleanup c WHERE c.job_id = j.id)))) '
         + 'ORDER BY r.retry_at, r.submitted_at, r.job_id LIMIT ?').all(Date.now(), OUTBOX_BATCH)
@@ -835,6 +904,14 @@ export class VideoRemake {
     }
     const operator = { name: target.operator, principal: target.principal }
     this.assertOperatorDispatch(job, target, operator)
+    if (job.stage === 'rejected') {
+      if (target.phase !== 'rejected') {
+        await this.postOperatorEvent(job, target, operator, { stage: 'rejected' })
+        await this.postEvent(job, 'rejected', undefined, operator)
+        this.db.prepare("UPDATE jalen_jobs SET phase = 'rejected', retry_at = 0, attempts = 0 WHERE job_id = ?").run(id)
+      }
+      return
+    }
     if (job.stage === 'delivering') {
       await this.finishDelivery(job.id, operator)
       job = this.job(id)
@@ -896,7 +973,7 @@ export class VideoRemake {
     return receipt.sessionId
   }
 
-  private async postEvent(job: JobRow, stage: 'submitted' | 'delivered', extras?: { filename: string; directory: string }, operator?: Account): Promise<void> {
+  private async postEvent(job: JobRow, stage: 'submitted' | 'delivered' | 'rejected', extras?: { filename: string; directory: string }, operator?: Account): Promise<void> {
     const actor = { name: job.owner, principal: job.principal }
     await this.postCallback(actor, VIDEO_REMAKE_EVENT_PATH, { jobId: job.id, sessionId: job.session_id, mode: job.mode, stage, ...extras }, () => {
       this.assertCurrent(actor)

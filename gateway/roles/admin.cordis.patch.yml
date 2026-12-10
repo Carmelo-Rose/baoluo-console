@@ -45,10 +45,10 @@
     resetTimezone: Asia/Shanghai
     allow:
       image2.model:
-        - gpt-image-2.5
-        - gpt-image-2.5-sunburst
+        - gpt-image-2
         - gpt-image-2.6
         - gpt-image-2.6-flare
         - gpt-image-2.6-sunburst
+        - nano-banana-3
       image2.hdSize: ['1K', '2K', '4K']
       image2.variants: [1, 2, 4, 6, 8]

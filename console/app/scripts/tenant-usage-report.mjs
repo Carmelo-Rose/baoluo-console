@@ -309,6 +309,17 @@ function countSession(tenant, file, version, args, warnings) {
           markActive(tenant, event.time)
         }
         break
+      case 'image2/layers': {
+        if (!Array.isArray(data.layers) || data.layers.length < 2) break
+        const provider = data.provider === 'google' ? 'Google' : data.provider === 'grsai' ? 'Grsai' : '未知渠道'
+        const operation = 'nano-banana-3 图层拆分 · ' + provider
+        add(tenant, event.time, 'image2Jobs')
+        add(tenant, event.time, 'image2Images', data.layers.length)
+        bump(tenant, event.time, 'image2Model', operation)
+        bump(tenant, event.time, 'image2ModelImages', operation, data.layers.length)
+        markActive(tenant, event.time)
+        break
+      }
       case 'tool/call': {
         const [category, feature] = toolFeature(data)
         callFeature.set(data.callId, [category, feature])
@@ -355,8 +366,11 @@ function countImage2(tenant, args, warnings) {
     add(tenant, time, 'image2Jobs')
     add(tenant, time, 'image2Images', succeeded)
     add(tenant, time, 'image2Failed', job.snapshot?.failed ?? 0)
-    bump(tenant, time, 'image2Model', model, 1, succeeded === 0 ? 1 : 0)
-    bump(tenant, time, 'image2ModelImages', model, succeeded)
+    const usageModel = model === 'nano-banana-3' && job.model?.background === 'transparent'
+      ? 'nano-banana-3 透明背景'
+      : model
+    bump(tenant, time, 'image2Model', usageModel, 1, succeeded === 0 ? 1 : 0)
+    bump(tenant, time, 'image2ModelImages', usageModel, succeeded)
     if (job.aspectRatio) bump(tenant, time, 'image2Ratio', job.aspectRatio)
     markActive(tenant, time)
   }

@@ -189,6 +189,63 @@ export function loadEntitlementCatalog(config: GatewayConfig): EntitlementCatalo
   return { keys: keys as CatalogEntry[] }
 }
 
+const RETIRED_IMAGE2_OPTIONS: Readonly<Record<string, Readonly<Record<string, string | null>>>> = {
+  'image2.model': { 'gpt-image-2.5': 'gpt-image-2.6', 'gpt-image-2.5-sunburst': 'gpt-image-2.6-sunburst' },
+  'image2.referenceModel': { 'gpt-image-2.5': 'gpt-image-2.6', 'nano-banana-2': null },
+}
+
+/** Options shown and reviewed by administrators. Runtime validation still accepts older saved roles. */
+export function activeEntitlementCatalog(catalog: EntitlementCatalog): EntitlementCatalog {
+  return {
+    keys: catalog.keys.map(entry => {
+      const retired = RETIRED_IMAGE2_OPTIONS[entry.key]
+      return retired === undefined ? entry : { ...entry, values: entry.values.filter(value => !Object.hasOwn(retired, value)) }
+    }),
+  }
+}
+
+/** Move saved Image2 grants to supported routes, keeping explicit replacement quotas. */
+export function migrateImage2Entitlements(catalog: EntitlementCatalog, draft: EntitlementDraft): EntitlementDraft {
+  const allow = { ...draft.allow }
+  const dailyLimits = { ...draft.dailyLimits }
+  const sizes = catalog.keys.find(entry => entry.key === 'image2.hdSize')?.values
+  let changed = false
+  for (const [key, retired] of Object.entries(RETIRED_IMAGE2_OPTIONS)) {
+    const available = catalog.keys.find(entry => entry.key === key)?.values
+    if (available === undefined) continue
+    for (const [model, replacement] of Object.entries(retired)) {
+      if (replacement !== null && !available.includes(replacement)) continue
+      if (replacement === 'gpt-image-2.6' && sizes?.includes('1K') !== true) continue
+      const allowed = allow[key]
+      const limits = dailyLimits[key]
+      if (allowed?.includes(model)) {
+        const next = allowed.filter(value => value !== model)
+        if (replacement !== null && !next.includes(replacement)) next.push(replacement)
+        const allowedSizes = allow['image2.hdSize']
+        if (replacement === 'gpt-image-2.6' && allowedSizes !== undefined && !allowedSizes.includes('1K')) {
+          allow['image2.hdSize'] = ['1K', ...allowedSizes]
+        }
+        // A capped Sunburst grant must not become two independent budgets.
+        if (model === 'gpt-image-2.5-sunburst' && limits?.[model] === undefined
+          && (allowedSizes?.includes('4K') ?? true) && available.includes('gpt-image-2') && !next.includes('gpt-image-2')) {
+          next.push('gpt-image-2')
+        }
+        allow[key] = next
+        changed = true
+      }
+      if (limits !== undefined && Object.hasOwn(limits, model)) {
+        const { [model]: count, ...retained } = limits
+        if (replacement !== null && count !== undefined && !Object.hasOwn(retained, replacement)) {
+          retained[replacement] = count
+        }
+        dailyLimits[key] = retained
+        changed = true
+      }
+    }
+  }
+  return changed ? { ...draft, allow, dailyLimits } : draft
+}
+
 /** One reason a draft was refused, addressed at the field that caused it. */
 export interface DraftProblem {
   /** Dotted path of the offending field, e.g. `allow.image2.model`. */
@@ -638,7 +695,7 @@ export function writeRoleEntitlements(
   // legal, not that they will still match at runtime. Writing the raw string
   // would round-trip into the generated overlay looking correct and then fail
   // `entitlementPolicy.declare()`'s `===` check on the next tenant spawn.
-  const normalized = normalizeEntitlementDraft(catalog, draft)
+  const normalized = migrateImage2Entitlements(catalog, normalizeEntitlementDraft(catalog, draft))
 
   const roles = upsertRole(config, state, role, { entitlements: normalized })
   const file = writeGeneratedOverlay(config, roles.find(entry => entry.name === role) ?? { name: role, isProtected: false })
@@ -696,10 +753,18 @@ function writeGeneratedOverlay(config: GatewayConfig, entry: ConsoleRole, catalo
  */
 export function syncGeneratedOverlays(config: GatewayConfig, catalog: FeatureCatalog): void {
   if (config.consoleOverlayDir === '') return
-  for (const entry of loadConsoleState(config).roles) {
+  const state = loadConsoleState(config)
+  const vocabulary = loadEntitlementCatalog(config)
+  const roles = state.roles.map(entry => {
+    if (entry.entitlements === undefined || vocabulary === undefined) return entry
+    const entitlements = migrateImage2Entitlements(vocabulary, entry.entitlements)
+    return entitlements === entry.entitlements ? entry : { ...entry, entitlements }
+  })
+  for (const entry of roles) {
     if (entry.entitlements === undefined && entry.features === undefined) continue
     writeGeneratedOverlay(config, entry, catalog)
   }
+  if (roles.some((entry, index) => entry !== state.roles[index])) saveConsoleState(config, { roles })
 }
 
 /**
