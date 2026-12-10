@@ -26,6 +26,8 @@
 
 `harness.repoRoot` 指向独立 DSH 安装目录，`harness.cli` 默认为 `node_modules/@deepseek-ai/dsh/lib/bin.js`。租户以固定版本安装产物启动 `dsh web` profile，传入本项目维护的 `bundle/product-pipeline.cordis.yml`、`bundle/product-compliance.cordis.yml`、`tenant.cordis.patch.yml` 和角色 overlay。商品违禁检测单独通过商品违禁检测 feature 开关；来源目录、DeepSeek endpoint/model/key 引用可由 `PRODUCT_COMPLIANCE_*` 环境变量覆盖，DeepSeek 检测关闭思考以保留正文输出额度；浏览器使用公司以太网 DNS `192.168.1.1`（可用逗号分隔的 `PRODUCT_COMPLIANCE_DNS_SERVERS` 覆盖），解析结果仍须为公网地址。浏览器配置保存在每个租户的 `DSH_HOME` 下。Gateway 无 DSH 工作区模块依赖；运行时不使用 tsx 或 DSH 源码路径。`dist/tenant-runner.js` 使用 IPC 监视 Gateway，Gateway 意外退出时结束其 DSH 子进程树。
 
+Image2 普通成员和共享策略使用 GPT Image 2.6 的 1K 档，分别保留每天 40 和 100 张的额度。升级后，Gateway 启动时将管理台保存的 GPT Image 2.5 权限和额度转到 GPT Image 2.6，将 2.5 Sunburst 转到 2.6 Sunburst。目标已有明确额度时沿用它。原来可用 4K 且没有 Sunburst 额度限制的角色同时获得透明底图所需的 GPT Image 2。手写角色补丁由部署方更新。
+
 管理台「系统设置 → 模型供应商」支持 OpenAI 兼容的 Chat Completions 与 Responses 地址。供应商及密钥保存在 Gateway 状态目录的 `model-providers.yaml`（POSIX 上以 0600 权限创建，Windows 沿用状态目录的访问控制）；管理接口只返回 `hasKey`。Gateway 在成员后端启动时合并该成员现有模型路由，为 DSH 适配器生成补丁，并将密钥同步到该成员的 DSH 凭据文件，保留原有引用与记录。新增、编辑、删除或换密钥后，新启动的后端立即使用新配置；已在线的成员须重启后端。使用管理台供应商时，成员自行修改其他模型路由后也需重启后端以重新合并。模型选择权限沿用现有策略，成员原有模型设置文件不被改写。配置过程不会探测供应商接口或发起模型请求。
 
 管理请求使用 Bearer 服务凭据以及 HMAC-SHA256 签名。签名按行覆盖 method、完整 URI、已验证管理员名、毫秒时间戳、随机 nonce、请求体 SHA256 和 If-Match。请求有效时间为 60 秒，nonce 不允许重放。写操作在 Gateway 内串行执行，并使用 ETag/If-Match 拒绝过期配置；浏览器直接提供的身份和凭据不会被 Console 转发。旧 `/__gw/admin` 入口重定向到 `internalAdmin.consoleUrl`，旧公开管理 API 关闭。

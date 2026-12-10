@@ -18,7 +18,7 @@ import { AdminAuthorizationError } from '../src/admin-authorization.ts'
 import {
   consoleRoleBases, createRole, deleteRole, type EntitlementCatalog, type EntitlementDraft,
   listRoles, loadConsoleState, loadEntitlementCatalog, renderRoleOverlay, resolveEntitlementSources,
-  toEntitlementDraft, validateEntitlements, writeRoleEntitlements,
+  saveConsoleState, syncGeneratedOverlays, toEntitlementDraft, validateEntitlements, writeRoleEntitlements,
 } from '../src/admin-entitlements.ts'
 import type { GatewayConfig } from '../src/config.ts'
 import { resolveRolePatches } from '../src/supervisor.ts'
@@ -110,6 +110,65 @@ function deployment(over: Partial<GatewayConfig> = {}): GatewayConfig {
     ...over,
   } as GatewayConfig
 }
+
+describe('migrating retired Image2 grants on gateway startup', () => {
+  it('moves managed roles to active models without duplicating capped Sunburst budgets', () => {
+    const config = deployment()
+    const primary = {
+      ...CATALOG.keys[0],
+      values: ['gpt-image-2', 'gpt-image-2.5', 'gpt-image-2.5-sunburst', 'gpt-image-2.6', 'gpt-image-2.6-sunburst'],
+    }
+    const reference = { ...primary, key: 'image2.referenceModel', values: ['gpt-image-2.5', 'gpt-image-2.6', 'nano-banana-2'] }
+    const sizes = { ...primary, key: 'image2.hdSize', values: ['1K', '4K'] }
+    writeFileSync(config.entitlementCatalogFile, JSON.stringify({ keys: [primary, reference, sizes] }))
+    saveConsoleState(config, { roles: [
+      {
+        name: 'member', isProtected: true,
+        entitlements: {
+          resetTimezone: 'Asia/Shanghai',
+          allow: {
+            'image2.model': ['gpt-image-2.5', 'gpt-image-2.5-sunburst', 'gpt-image-2.6'],
+            'image2.referenceModel': ['gpt-image-2.5', 'nano-banana-2'],
+            'image2.hdSize': ['4K'],
+          },
+          dailyLimits: {
+            'image2.model': { 'gpt-image-2.5': 40, 'gpt-image-2.6': 20, 'gpt-image-2.5-sunburst': 11 },
+            'image2.referenceModel': { 'gpt-image-2.5': 6 },
+          },
+        },
+      },
+      {
+        name: 'design', base: 'member', isProtected: false,
+        entitlements: {
+          allow: { 'image2.model': ['gpt-image-2.5-sunburst'], 'image2.hdSize': ['4K'] },
+          dailyLimits: {},
+        },
+      },
+    ] })
+
+    syncGeneratedOverlays(config, { features: [] })
+    const state = loadConsoleState(config)
+    const bases = consoleRoleBases(state)
+    const effective = (role: string) =>
+      resolveEntitlementSources(config, [...config.patches, ...resolveRolePatches(config, `role:${role}`, role, bases)]).effective
+    expect(effective('member')).toEqual({
+      resetTimezone: 'Asia/Shanghai',
+      allow: {
+        'image2.model': ['gpt-image-2.6', 'gpt-image-2.6-sunburst'],
+        'image2.referenceModel': ['gpt-image-2.6'],
+        'image2.hdSize': ['1K', '4K'],
+      },
+      dailyLimits: {
+        'image2.model': { 'gpt-image-2.6': 20, 'gpt-image-2.6-sunburst': 11 },
+        'image2.referenceModel': { 'gpt-image-2.6': 6 },
+      },
+    })
+    expect(effective('design').allow['image2.model']).toEqual(['gpt-image-2.6-sunburst', 'gpt-image-2'])
+    expect(state.roles.find(role => role.name === 'member')?.entitlements).toEqual(effective('member'))
+    syncGeneratedOverlays(config, { features: [] })
+    expect(loadConsoleState(config)).toEqual(state)
+  })
+})
 
 const DRAFT: EntitlementDraft = {
   allow: { 'image2.model': ['gpt-image-2.5'], 'image2.variants': [1] },

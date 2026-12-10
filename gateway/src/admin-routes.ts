@@ -23,7 +23,7 @@ import { modelPayload, setModelCredential, setModelRoute } from './admin-models.
 import { deploymentPayload, publishModelPolicy, publishAllModelPolicy, withTenantModelAssignmentRemoved } from './admin-model-deployments.ts'
 import { adminRevision, registerRevisionResponse, sendRevision } from './admin-revision.ts'
 import {
-  consoleRoleBases, createRole, deleteRole, listRoles, loadConsoleState, loadEntitlementCatalog,
+  activeEntitlementCatalog, consoleRoleBases, createRole, deleteRole, listRoles, loadConsoleState, loadEntitlementCatalog,
   resolveEntitlementSources, resolveFeatureStates, toEntitlementDraft, writeRoleEntitlements, writeRoleFeatures,
 } from './admin-entitlements.ts'
 import { capabilityReviewChanges, reviewRoleCapabilities } from './admin-capabilities.ts'
@@ -154,13 +154,7 @@ function rolesPayload(context: AdminContext): Record<string, unknown> {
   return {
     writable: config.consoleOverlayDir !== '',
     catalogReady: entitlementCatalog !== undefined,
-    catalog: {
-      // The runtime catalog still decodes roles that granted this retired reference.
-      keys: (entitlementCatalog?.keys ?? []).map(entry =>
-        entry.key === 'image2.referenceModel'
-          ? { ...entry, values: entry.values.filter(value => value !== 'nano-banana-2') }
-          : entry),
-    },
+    catalog: activeEntitlementCatalog(entitlementCatalog ?? { keys: [] }),
     features: features.features,
     adminRoles: config.adminRoles,
     defaultRole: config.defaultRole,
@@ -197,8 +191,9 @@ function rolesPayload(context: AdminContext): Record<string, unknown> {
 /** Roles whose reviewed snapshot is behind the current feature and entitlement catalogs. */
 function capabilityReviewPayload(context: AdminContext): { roles: { name: string; isAdmin: boolean; changes: ReturnType<typeof capabilityReviewChanges> }[] } {
   const { config } = context
-  const catalog = loadEntitlementCatalog(config)
-  if (catalog === undefined) return { roles: [] }
+  const vocabulary = loadEntitlementCatalog(config)
+  if (vocabulary === undefined) return { roles: [] }
+  const catalog = activeEntitlementCatalog(vocabulary)
   const state = loadConsoleState(config)
   const features = loadFeatureCatalog(config)
   const bases = consoleRoleBases(state)
