@@ -16,14 +16,14 @@ describe('shared login information', () => {
       '登录首页：http://lan.example:9090/】',
     ].join('\n'));
   });
-  it('does not tell an existing-password user to use the initial password', () => {
+  it('shows the default password when an existing password is kept', () => {
     const message = loginCredentialsMessage({ ...link, initialPassword: null });
-    expect(message).toContain('密码：保留原密码，请使用已有密码。');
-    expect(message).not.toContain('11111111');
+    expect(message).toContain('密码：111111');
+    expect(message).not.toContain('保留原密码');
   });
-  it('asks the user to contact an administrator when no password is provided', () => {
+  it('shows the default password when the link response omits one', () => {
     const message = loginCredentialsMessage({ ...link, initialPassword: undefined });
-    expect(message).toContain('密码：未提供，请联系管理员设置。');
-    expect(message).not.toContain('11111111');
+    expect(message).toContain('密码：111111');
+    expect(message).not.toContain('未提供');
   });
 });

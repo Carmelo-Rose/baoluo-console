@@ -9,7 +9,7 @@ import { useConsole } from '../store';
 import { send } from '../api';
 import { parseRoster, memberStatus, copyText, formatTime } from '../domain';
 import type { Member } from '../types';
-import { loginCredentialsMessage, type LoginCredentials } from '../login-credentials';
+import { displayedLoginPassword, loginCredentialsMessage, type LoginCredentials } from '../login-credentials';
 const store = useConsole();
 const route = useRoute();
 function roleFromQuery(value: unknown) { return typeof value === 'string' ? value : ''; }
@@ -135,7 +135,7 @@ async function copy(text: string) { if (await copyText(text)) Message.success('�
   </a-modal>
   <a-modal v-model:visible="linksVisible" title="登录链接与账号" :width="linksWidth" :footer="false" @close="links=[]">
     <a-alert type="info" class="section-alert">无密码账号已设置初始密码 111111，已有密码保留。复制内容包含账户信息和首页地址；每条链接只能使用一次。</a-alert>
-    <div v-for="link in links" :key="link.name" class="login-link-row"><strong>{{ link.displayName || link.name }}</strong><a-input :model-value="link.url" readonly :input-attrs="{'aria-label':link.name + ' 的登录链接'}" /><a-button @click="copy(message(link))">复制</a-button><span class="secondary small">账户名：{{ link.name }} · {{ link.initialPassword === null ? '已有密码保留' : link.initialPassword === undefined ? '密码未提供' : '初始密码：' + link.initialPassword }} · 有效至 {{ new Date(link.expiresAt).toLocaleString('zh-CN') }}</span></div>
+    <div v-for="link in links" :key="link.name" class="login-link-row"><strong>{{ link.displayName || link.name }}</strong><a-input :model-value="link.url" readonly :input-attrs="{'aria-label':link.name + ' 的登录链接'}" /><a-button @click="copy(message(link))">复制</a-button><span class="secondary small">账户名：{{ link.name }} · 密码：{{ displayedLoginPassword(link) }} · 有效至 {{ new Date(link.expiresAt).toLocaleString('zh-CN') }}</span></div>
     <a-space><a-button type="primary" @click="copy(links.map(message).join('\n\n'))">复制全部</a-button><a-button @click="linksVisible=false">完成</a-button></a-space>
   </a-modal>
 </template>

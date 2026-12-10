@@ -591,7 +591,7 @@ async function importDialog() {
 }
 
 function linkMessage(link) {
-  const password = link.initialPassword === undefined ? '未提供，请联系管理员设置。' : link.initialPassword === null ? '保留原密码，请使用已有密码。' : link.initialPassword
+  const password = link.initialPassword || '111111'
   return '【快捷登录链接：' + link.url
     + '\n\n备用：'
     + '\n账户名：' + link.name
