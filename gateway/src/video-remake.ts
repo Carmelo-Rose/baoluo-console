@@ -33,7 +33,7 @@ const MAX_FILES = 16
 const NOTIFICATION_LIMIT = 200
 const OUTBOX_RETRY_MS = 15_000
 const OUTBOX_BATCH = 24
-const JOB_ROUTE = /^\/api\/video-remake\/jobs\/([^/]+)(?:\/(claim|submit|deliver|reject|preview|delivery-target|files\/([0-9]{1,2})))?$/
+const JOB_ROUTE = /^\/api\/video-remake\/jobs\/([^/]+)(?:\/(claim|submit|deliver|reject|reply|preview|delivery-target|files\/([0-9]{1,2})))?$/
 const VIDEO_TYPES: Readonly<Record<string, string>> = {
   mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
 }
@@ -147,6 +147,15 @@ function parseMaterial(raw: unknown, settings: VideoRemakeConfig): Material {
     throw new VideoRemakeError(413, '单个素材超过大小限制')
   }
   return { role, name, size, mediaType: expectedType }
+}
+
+function parseReplyMessage(raw: unknown): string {
+  if (!isRecord(raw) || typeof raw.message !== 'string') throw new VideoRemakeError(400, '请填写 1 到 2000 字的回复')
+  const message = raw.message.trim()
+  if (message.length < 1 || message.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(message)) {
+    throw new VideoRemakeError(400, '请填写 1 到 2000 字的回复')
+  }
+  return message
 }
 
 function parseJob(raw: unknown, settings: VideoRemakeConfig): JobInput {
@@ -311,6 +320,10 @@ export class VideoRemake {
     this.db.exec('CREATE TABLE IF NOT EXISTS remake_tenant_folders (principal TEXT PRIMARY KEY, owner TEXT NOT NULL, '
       + 'folder TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL) STRICT')
     this.db.exec('CREATE TABLE IF NOT EXISTS remake_cleanup (job_id TEXT PRIMARY KEY) STRICT')
+    this.db.exec('CREATE TABLE IF NOT EXISTS remake_replies ('
+      + 'reply_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, message TEXT NOT NULL, replied_at TEXT NOT NULL, '
+      + 'sender TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL) STRICT; '
+      + 'CREATE INDEX IF NOT EXISTS remake_replies_pending ON remake_replies(job_id) WHERE synced = 0')
     this.scheduleOutbox(0)
   }
 
@@ -434,6 +447,13 @@ export class VideoRemake {
       assertSameOrigin(req.headers, method)
       await this.exclusive(id, async () => { this.reject(id, actor) })
       sendJson(res, 202, { id, stage: 'rejected' })
+      return
+    }
+    if (action === 'reply' && method === 'POST' && operates && actor !== undefined) {
+      assertSameOrigin(req.headers, method)
+      const message = parseReplyMessage(await readJson(req))
+      const replyId = await this.exclusive(id, async () => this.enqueueReply(id, actor, message))
+      sendJson(res, 200, { id, replyId })
       return
     }
     if (match?.[3] !== undefined && method === 'GET' && operates && actor !== undefined) {
@@ -721,6 +741,23 @@ export class VideoRemake {
     this.scheduleOutbox(0)
   }
 
+  private enqueueReply(id: string, actor: Account, message: string): string {
+    const job = this.operatorJob(id, actor)
+    if (job.stage === 'rejected') throw new VideoRemakeError(409, '任务已拒接')
+    const target = this.jalenJob(id)
+    if (target === undefined || target.session_id === null || !this.routedTo(target, actor)) {
+      throw new VideoRemakeError(404, '任务不存在')
+    }
+    this.assertOperatorDispatch(job, target, actor)
+    const replyId = randomUUID()
+    const repliedAt = new Date().toISOString()
+    this.db.prepare('INSERT INTO remake_replies (reply_id, job_id, message, replied_at, sender, synced, created_at) VALUES (?,?,?,?,?,0,?)')
+      .run(replyId, id, message, repliedAt, actor.name, repliedAt)
+    this.db.prepare('UPDATE jalen_jobs SET retry_at = 0, attempts = 0 WHERE job_id = ?').run(id)
+    this.scheduleOutbox(0)
+    return replyId
+  }
+
   private async deliveryActor(req: IncomingMessage, actor: Account | undefined, operates: boolean): Promise<DeliveryActor> {
     if (req.headers.authorization === undefined && actor !== undefined && operates) {
       assertSameOrigin(req.headers, req.method ?? '')
@@ -883,7 +920,8 @@ export class VideoRemake {
         + "WHERE r.retry_at <= ? AND (j.stage IN ('submitting','delivering') OR "
         + "(j.stage = 'rejected' AND r.phase <> 'rejected') OR "
         + "(j.stage = 'pending' AND r.phase = 'waiting') OR (j.stage = 'delivered' AND (r.phase = 'ready' "
-        + 'OR EXISTS (SELECT 1 FROM remake_cleanup c WHERE c.job_id = j.id)))) '
+        + 'OR EXISTS (SELECT 1 FROM remake_cleanup c WHERE c.job_id = j.id))) OR '
+        + 'EXISTS (SELECT 1 FROM remake_replies q WHERE q.job_id = j.id AND q.synced = 0)) '
         + 'ORDER BY r.retry_at, r.submitted_at, r.job_id LIMIT ?').all(Date.now(), OUTBOX_BATCH)
       for (const row of due) {
         if (this.closed) return
@@ -929,6 +967,7 @@ export class VideoRemake {
         await this.postEvent(job, 'rejected', undefined, operator)
         this.db.prepare("UPDATE jalen_jobs SET phase = 'rejected', retry_at = 0, attempts = 0 WHERE job_id = ?").run(id)
       }
+      await this.flushReplies(job, this.jalenJob(id) ?? target, operator)
       return
     }
     if (job.stage === 'delivering') {
@@ -982,6 +1021,25 @@ export class VideoRemake {
       }
       this.db.prepare('DELETE FROM remake_cleanup WHERE job_id = ?').run(id)
     }
+    const current = this.jalenJob(id)
+    if (current !== undefined) await this.flushReplies(job, current, operator)
+  }
+
+  private async flushReplies(job: JobRow, target: JalenJob, operator: Account): Promise<void> {
+    if (target.phase === 'waiting' || target.session_id === null) return
+    const pending = this.db.prepare('SELECT reply_id, message, replied_at, sender FROM remake_replies '
+      + 'WHERE job_id = ? AND synced = 0 ORDER BY created_at, reply_id').all(job.id) as Array<{
+      reply_id: string
+      message: string
+      replied_at: string
+      sender: string
+    }>
+    for (const row of pending) {
+      const reply = { replyId: row.reply_id, message: row.message, repliedAt: row.replied_at, sender: row.sender }
+      await this.postOperatorEvent(job, target, operator, { stage: 'reply', ...reply })
+      await this.postEvent(job, 'reply', reply, operator)
+      this.db.prepare('UPDATE remake_replies SET synced = 1 WHERE reply_id = ?').run(row.reply_id)
+    }
   }
 
   private async postOperatorEvent(job: JobRow, target: JalenJob, operator: Account, data: object): Promise<string> {
@@ -992,7 +1050,7 @@ export class VideoRemake {
     return receipt.sessionId
   }
 
-  private async postEvent(job: JobRow, stage: 'submitted' | 'delivered' | 'rejected', extras?: { filename: string; directory: string }, operator?: Account): Promise<void> {
+  private async postEvent(job: JobRow, stage: 'submitted' | 'delivered' | 'rejected' | 'reply', extras?: { filename: string; directory: string } | { replyId: string; message: string; repliedAt: string; sender: string }, operator?: Account): Promise<void> {
     const actor = { name: job.owner, principal: job.principal }
     await this.postCallback(actor, VIDEO_REMAKE_EVENT_PATH, { jobId: job.id, sessionId: job.session_id, mode: job.mode, stage, ...extras }, () => {
       this.assertCurrent(actor)

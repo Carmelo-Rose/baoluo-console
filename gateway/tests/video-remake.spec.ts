@@ -426,6 +426,49 @@ describe('manual video remake', () => {
       .toEqual({ id: jobId, stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter' })
   })
 
+  it('sends an operator reply to both sessions and retries the same message', async () => {
+    const { call, upload, received, setReply, restart } = await deployment(true)
+    const jobPath = prefix + '/jobs/' + jobId
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', request)).ok).toBe(true)
+    expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
+    expect((await upload(1, Buffer.from('4567'))).ok).toBe(true)
+    expect((await call(jobPath + '/submit', 'POST', 'submitter')).ok).toBe(true)
+    const notify = async () => (await call(prefix + '/notifications', 'GET', undefined, undefined, bearer(notifyToken))).json()
+    await vi.waitFor(async () => expect(await notify()).toMatchObject({ jobs: [{ id: jobId }] }))
+
+    expect((await call(jobPath + '/reply', 'POST', 'other', { message: 'hello' })).status).toBe(404)
+    expect((await call(jobPath + '/reply', 'POST', 'submitter', { message: 'hello' })).status).toBe(404)
+    expect((await call(jobPath + '/reply', 'POST', 'operator', { message: 'hello' }, { origin: 'https://other.example' })).status).toBe(403)
+    expect((await call(jobPath + '/reply', 'POST', 'operator', { message: '   ' })).status).toBe(400)
+    expect((await call(jobPath + '/reply', 'POST', 'operator', { message: 'x'.repeat(2001) })).status).toBe(400)
+
+    setReply({ ok: false })
+    const sent = await call(jobPath + '/reply', 'POST', 'operator', { message: '  先看灯光  ' })
+    expect(sent.status).toBe(200)
+    const body = await sent.json() as { id: string; replyId: string }
+    expect(body).toMatchObject({ id: jobId })
+    expect(body.replyId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu)
+    const replyRecord = { jobId, mode: 'product', stage: 'reply', replyId: body.replyId, message: '先看灯光', sender: 'operator' }
+    const replies = () => received.filter(item => JSON.stringify(item.body).includes(body.replyId))
+    await vi.waitFor(() => expect(replies().length).toBeGreaterThanOrEqual(2))
+    expect(replies()[0]).toMatchObject({ url: VIDEO_REMAKE_OPERATOR_EVENT_PATH, body: { record: { ...replyRecord, repliedAt: expect.any(String) } } })
+    expect(replies()[1]?.body).toMatchObject({ ...replyRecord, sessionId: request.sessionId, repliedAt: expect.any(String) })
+    const firstOperator = replies()[0]
+    const firstTenant = replies()[1]
+
+    setReply({ ok: true })
+    vi.setSystemTime(Date.now() + 60_000)
+    restart()
+    await vi.waitFor(() => expect(replies()).toHaveLength(4))
+    expect(replies()[2]).toEqual(firstOperator)
+    expect(replies()[3]).toEqual(firstTenant)
+
+    expect((await call(jobPath + '/reject', 'POST', 'operator')).status).toBe(202)
+    await vi.waitFor(async () => {
+      expect(await (await call(jobPath + '/reply', 'POST', 'operator', { message: 'too late' })).json()).toEqual({ error: '任务已拒接' })
+    })
+  })
+
   it('stops work on a declined job and retries the Session updates after restart', async () => {
     const { call, upload, received, setReply, restart } = await deployment(true)
     const jobPath = prefix + '/jobs/' + jobId
