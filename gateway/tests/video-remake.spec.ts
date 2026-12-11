@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -117,10 +117,12 @@ async function deployment(jalen = false) {
       ...(actor === undefined ? {} : { 'x-test-identity': actor }),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-  const upload = (index: number, body: Buffer, actor = 'submitter', id = jobId) => fetch(origin + prefix + '/jobs/' + id + '/files/' + index, {
+  const uploadAt = (path: string, body: Buffer, actor = 'submitter') => fetch(origin + path, {
     method: 'PUT', headers: { origin, 'x-test-identity': actor, 'content-type': 'application/octet-stream' }, body,
   })
-  return { call, upload, settings, received, usersFile, token, operatorToken,
+  const upload = (index: number, body: Buffer, actor = 'submitter', id = jobId) =>
+    uploadAt(prefix + '/jobs/' + id + '/files/' + index, body, actor)
+  return { call, upload, uploadAt, settings, received, usersFile, token, operatorToken,
     setReply: (reply: object) => { ack = reply },
     setOperatorReply: (reply: boolean) => { operatorAck = reply },
     operatorSession: (actor: string, date: string) => store.operatorDailySession(actor, date),
@@ -142,6 +144,100 @@ describe('manual video remake', () => {
     expect(received.some(item => (item.body as { mode?: string }).mode === 'person')).toBe(true)
     await vi.waitFor(() => expect(received.some(item => (item.body as { record?: { mode?: string } }).record?.mode === 'person')).toBe(true))
   })
+  it('commits mixed material edits once and starts production from the exact current revision', async () => {
+    const { call, upload, uploadAt, settings, received } = await deployment(true)
+    const jobPath = prefix + '/jobs/' + jobId
+    const editPath = jobPath + '/edit'
+    const editId = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'
+    const blockedId = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc3'
+    const person = { role: 'person', name: '人物.png', size: 4, mediaType: 'image/png' }
+    const newSource = { ...source, name: '新版视频.mp4' }
+    const draft = { editId, revision: 1, mode: 'both', notes: '换人并换产品',
+      files: [newSource, { ...product, previousIndex: 1 }, person] }
+
+    expect((await call(prefix + '/jobs', 'POST', 'submitter', { ...request, revision: 1 })).status).toBe(200)
+    expect((await upload(0, Buffer.from('123'))).status).toBe(200)
+    expect((await upload(1, Buffer.from('4567'))).status).toBe(200)
+    expect((await call(jobPath + '/submit', 'POST', 'submitter')).status).toBe(200)
+    await vi.waitFor(async () => expect((await call(jobPath, 'GET', 'operator')).status).toBe(200))
+    expect((await call(editPath, 'GET', 'operator')).status).toBe(404)
+    expect((await call(editPath, 'POST', 'other', draft)).status).toBe(404)
+    expect((await call(jobPath + '/claim', 'POST', 'operator')).status).toBe(409)
+    expect(await (await call(editPath, 'POST', 'submitter', draft)).json()).toEqual({ editId, committed: false })
+    expect((await uploadAt(editPath + '/' + editId + '/files/0', Buffer.from('789'))).status).toBe(200)
+    expect((await uploadAt(editPath + '/' + editId + '/files/2', Buffer.from('9876'))).status).toBe(200)
+    expect(await (await call(jobPath + '/files/0?revision=1', 'GET', 'submitter')).text()).toBe('123')
+
+    let view: unknown
+    await vi.waitFor(async () => {
+      const committed = await call(editPath + '/' + editId + '/commit', 'POST', 'submitter')
+      expect(committed.status).toBe(200)
+      view = await committed.json()
+    })
+    expect(view).toEqual({ jobId, revision: 2, stage: 'pending', editable: true, mode: 'both', notes: draft.notes,
+      files: [newSource, product, person] })
+    expect(await (await call(editPath, 'POST', 'submitter', draft)).json()).toEqual({ editId, committed: true, view })
+    expect((await call(jobPath + '/files/0?revision=1', 'GET', 'submitter')).status).toBe(404)
+    expect(await (await call(jobPath + '/files/0?revision=2', 'GET', 'submitter')).text()).toBe('789')
+    expect(await (await call(jobPath + '/files/1?revision=2', 'GET', 'operator')).text()).toBe('4567')
+    expect((await call(jobPath + '/files/0?revision=2', 'GET', 'other')).status).toBe(404)
+    expect((await call(jobPath + '/claim', 'POST', 'operator', { revision: 1 })).status).toBe(409)
+
+    const nextDraft = { editId: blockedId, revision: 2, mode: 'person', notes: '',
+      files: [{ ...newSource, previousIndex: 0 }, { ...person, previousIndex: 2 }] }
+    expect((await call(editPath, 'POST', 'submitter', nextDraft)).status).toBe(200)
+    const work = join(settings.jalen!.workDir, 'submitter', jobId + '-r2')
+    const manifest = join(work, jobId + '-request.json')
+    await vi.waitFor(async () => {
+      expect((await call(jobPath + '/directory-open', 'POST', 'operator', { kind: 'materials', revision: 2 })).status).toBe(200)
+    })
+    expect((await call(jobPath + '/reject', 'POST', 'operator', { revision: 1 })).status).toBe(409)
+    renameSync(manifest, manifest + '.unavailable')
+    try {
+      expect((await call(jobPath + '/claim', 'POST', 'operator', { revision: 2 })).status).toBe(409)
+      expect(await (await call(editPath, 'GET', 'submitter')).json()).toMatchObject({ stage: 'pending', editable: true })
+    } finally {
+      renameSync(manifest + '.unavailable', manifest)
+    }
+    await vi.waitFor(async () => {
+      const started = await call(jobPath + '/claim', 'POST', 'operator', { revision: 2 })
+      expect(started.status).toBe(200)
+      expect(await started.json()).toEqual({ id: jobId, stage: 'claimed', revision: 2 })
+    })
+    expect((await call(editPath + '/' + blockedId + '/commit', 'POST', 'submitter')).status).toBe(409)
+    expect(await (await call(editPath, 'GET', 'submitter')).json()).toMatchObject({ revision: 2, stage: 'claimed', editable: false })
+    const pathAction = jobPath + '/directory-open'
+    expect((await call(pathAction, 'POST', 'submitter', { kind: 'materials', revision: 2 })).status).toBe(404)
+    expect((await call(pathAction, 'POST', 'operator', { kind: 'materials', revision: 1 })).status).toBe(409)
+    const opened = await call(pathAction, 'POST', 'operator', { kind: 'materials', revision: 2 })
+    expect(opened.status).toBe(200)
+    const { ticket } = await opened.json() as { ticket: string }
+    const statusPath = pathAction + '?ticket=' + ticket
+    const redeemPath = prefix + '/directory-open/' + ticket
+    expect((await call(statusPath, 'GET', 'other')).status).toBe(404)
+    expect(await (await call(statusPath, 'GET', 'operator')).json()).toEqual({ status: 'pending' })
+    expect(await (await call(redeemPath, 'POST')).json()).toEqual({
+      directory: 'Q:\\成片\\工作单\\submitter\\' + jobId + '-r2', createDirectory: false,
+    })
+    expect((await call(redeemPath, 'POST')).status).toBe(404)
+    expect((await call(redeemPath, 'PUT', undefined, { opened: true })).status).toBe(200)
+    expect(await (await call(statusPath, 'GET', 'operator')).json()).toEqual({ status: 'opened' })
+    expect(JSON.parse(readFileSync(join(work, jobId + '-request.json'), 'utf8'))).toMatchObject({
+      jobId, mode: 'both', notes: draft.notes,
+    })
+    expect(readFileSync(join(work, jobId + '-source-1.mp4'), 'utf8')).toBe('789')
+    await vi.waitFor(() => expect(received.filter(item => item.url === VIDEO_REMAKE_EVENT_PATH).map(item => item.body))
+      .toEqual([
+        expect.objectContaining({ jobId, stage: 'submitted', revision: 1, mode: 'product' }),
+        expect.objectContaining({ jobId, stage: 'updated', revision: 2, mode: 'both' }),
+        expect.objectContaining({ jobId, stage: 'started', revision: 2, mode: 'both' }),
+      ]))
+    await vi.waitFor(() => expect(received).toContainEqual(expect.objectContaining({
+      url: VIDEO_REMAKE_OPERATOR_EVENT_PATH,
+      body: expect.objectContaining({ record: expect.objectContaining({ jobId, mode: 'both', revision: 2, stage: 'ready', started: true }) }),
+    })))
+  })
+
   it('tracks the current submitter role without changing legacy login identities', async () => {
     const { call, upload, settings, usersFile, received } = await deployment()
     settings.submitters = []

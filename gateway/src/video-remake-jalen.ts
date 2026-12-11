@@ -68,6 +68,7 @@ interface WorkInput {
   inputPath: (index: number) => string
   check: () => void
   tenantFolder?: string
+  revision?: number
 }
 
 function absent(error: unknown): boolean {
@@ -135,11 +136,28 @@ export async function publishWorkPackage(input: WorkInput): Promise<void> {
   }
 }
 
+/** Relative parts shared by the service path and the operator's mapped drive. */
+export function workDirectoryParts(id: string, tenantFolder: string | null, revision: number | null): string[] {
+  if (tenantFolder === null) return [id]
+  return revision === null ? [tenantFolder] : [tenantFolder, id + '-r' + revision]
+}
+
+async function tenantWorkDirectory(root: string, id: string, folder: string, revision: number | undefined,
+  create: boolean): Promise<string | undefined> {
+  let current = root
+  for (const part of workDirectoryParts(id, folder, revision ?? null)) {
+    current = join(current, part)
+    if (create) await mkdir(current, { recursive: true })
+    const info = await exists(current)
+    if (info === undefined) return undefined
+    if (!info.isDirectory() || !within(root, await realpath(current))) throw new Error('invalid tenant work directory')
+  }
+  return current
+}
+
 async function publishTenantWork(input: WorkInput, root: string, folder: string): Promise<void> {
-  const target = join(root, folder)
-  await mkdir(target, { recursive: true })
-  const info = await lstat(target)
-  if (!info.isDirectory() || !within(root, await realpath(target))) throw new Error('invalid tenant work directory')
+  const target = await tenantWorkDirectory(root, input.id, folder, input.revision, true)
+  if (target === undefined) throw new Error('video remake work directory unavailable')
   const serial = { source: 0, product: 0, person: 0 }
   const files = input.files.map(({ role, name, size, mediaType }): WorkFile => ({
     role, path: input.id + '-' + role + '-' + (++serial[role]) + extname(name).toLowerCase(), originalName: name, size, mediaType,
@@ -194,10 +212,8 @@ export async function cleanTenantWork(input: WorkInput): Promise<void> {
   if (overlappingRoots(await realpath(input.privateRoot), root) || !(await lstat(root)).isDirectory()) {
     throw new Error('invalid video remake work root')
   }
-  const target = join(root, input.tenantFolder)
-  const folder = await exists(target)
-  if (folder === undefined) return
-  if (!folder.isDirectory() || !within(root, await realpath(target))) throw new Error('invalid tenant work directory')
+  const target = await tenantWorkDirectory(root, input.id, input.tenantFolder, input.revision, false)
+  if (target === undefined) return
   const serial = { source: 0, product: 0, person: 0 }
   for (const [index, file] of input.files.entries()) {
     const name = input.id + '-' + file.role + '-' + (++serial[file.role]) + extname(file.name).toLowerCase()
