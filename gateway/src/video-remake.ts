@@ -443,7 +443,10 @@ export class VideoRemake {
     if (action === undefined && method === 'GET' && operates && actor !== undefined) {
       const job = this.operatorJob(id, actor)
       const tenantDisplayName = loadUsers(this.usersFile).get(job.owner)?.displayName?.trim()
-      sendJson(res, 200, { ...this.view(job), tenantDisplayName }); return
+      const deliveryPrepared = await this.deliveryPrepared(job)
+      const current = this.operatorJob(id, actor)
+      sendJson(res, 200, { ...this.view(current), tenantDisplayName,
+        deliveryPrepared: current.stage === job.stage && deliveryPrepared }); return
     }
     if (actor === undefined) throw new VideoRemakeError(401, '请先登录')
     throw new VideoRemakeError(404, 'not found')
@@ -771,6 +774,21 @@ export class VideoRemake {
       throw new VideoRemakeError(409, '本任务的 delivery.json 与交付文件名不匹配')
     }
     return value.filename
+  }
+
+  private async deliveryPrepared(job: JobRow): Promise<boolean> {
+    if (job.stage !== 'pending' && job.stage !== 'claimed' && job.stage !== 'delivering') return false
+    const target = this.jalenJob(job.id)
+    if (target === undefined) return false
+    try {
+      const filename = job.stage === 'delivering' && job.filename !== null
+        ? job.filename : await this.readDeliveryFilename(target.work_dir, job.id, target.tenant_folder)
+      await this.deliveryFile(target.delivery_dir, filename)
+      return true
+    } catch (error) {
+      if (error instanceof VideoRemakeError) return false
+      throw error
+    }
   }
 
   private async finishDelivery(id: string, operator: Account): Promise<void> {
