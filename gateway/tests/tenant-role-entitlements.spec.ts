@@ -212,10 +212,10 @@ describe('resolveRolePatches', () => {
 })
 
 describe('the model-selection policy overlay', () => {
-  it('keys the model picker off the gateway administrator flag alone', async () => {
+  it('keeps the picker for admins and mounts it for tenants with a selection file', async () => {
     const rows = await rowsOf('model-selection-policy.cordis.patch.yml')
     expect(rows).toEqual([
-      { id: 'ui-model-selection', disabled: { __jsExpr: "process.env.DSH_GATEWAY_ADMIN !== 'true'" } },
+      { id: 'ui-model-selection', disabled: { __jsExpr: "process.env.DSH_GATEWAY_ADMIN !== 'true' && !process.env.DSH_CONVERSATION_SELECTION_FILE" } },
     ])
   })
 })
@@ -271,6 +271,7 @@ describe('the tenant launch plan', () => {
     expect(member.env.DSH_GATEWAY_ADMIN).toBe('false')
     expect(admin.env.DSH_TENANT_ROOT).toBe(managed.workspacesRoot)
     expect(member.env.DSH_MODEL_ROUTING_FILE).toBe(join('/state', 'model-routing.json'))
+    expect(member.env.DSH_CONVERSATION_SELECTION_FILE).toBe(join('/state', 'conversation-model-selection.json'))
     expect(member.env.DSH_QIANWEN_KEY_FILE).toBe(join('/state', '.qianwen-api-key'))
   })
 

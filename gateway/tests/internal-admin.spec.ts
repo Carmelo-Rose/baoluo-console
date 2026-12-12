@@ -10,8 +10,9 @@ import { InternalAdmin } from '../src/internal-admin.ts'
 import { Supervisor } from '../src/supervisor.ts'
 import { loadUsers, verifyPassword } from '../src/users.ts'
 import { initializeModelPolicy, PLAN_MODEL_CATALOG } from '../src/admin-models.ts'
+import { withConversationSelectionRemoved } from '../src/admin-model-selection.ts'
 
-let root: string, server: InternalAdmin, supervisor: Supervisor, base: string
+let root: string, server: InternalAdmin, supervisor: Supervisor, config: GatewayConfig, base: string
 const key = 'service-test-key-that-is-long-enough-for-signing'
 function signed(method: string, path: string, body = '', revision = '', actor = 'operator') {
   const timestamp = String(Date.now()), nonce = randomBytes(16).toString('hex')
@@ -25,26 +26,26 @@ beforeEach(async () => {
   const file = join(root,'config.yaml'), token = join(root,'key')
   writeFileSync(token,key)
   writeFileSync(file, `tenants:\n  root: '${root.replaceAll('\\','/')}/tenants'\ninternalAdmin:\n  credentialFile: '${token.replaceAll('\\','/')}'\n`)
-  const cfg = loadGatewayConfig(file)
-  cfg.usersFile = join(root,'users.yaml'); cfg.consoleStateFile = join(root,'state.yaml')
-  cfg.consoleSettingsFile = join(root,'settings.yaml'); cfg.loginLinksFile = join(root,'links.json')
-  cfg.auditFile = join(root,'audit.jsonl'); cfg.consoleOverlayDir = ''
-  cfg.feedbackTriageFile = join(root,'feedback-triage.json')
-  cfg.publishedDir = join(root,'published'); cfg.productTemplatesDir = join(root,'templates')
-  mkdirSync(join(cfg.productTemplatesDir,'cap-v1'),{recursive:true})
-  writeFileSync(join(cfg.productTemplatesDir,'cap-v1','template.json'), JSON.stringify({version:'cap-v1',detail:{name:{zh:'棒球帽'},taxonomy:{brand:{id:'acme',zh:'甲'},category:{id:'cap',zh:'帽'}}}}))
-  cfg.internalAdmin!.port = 0
-  writeFileSync(cfg.usersFile,'users:\n  - name: member\n    role: member\n')
-  mkdirSync(cfg.tenantRoot,{recursive:true})
-  supervisor = new Supervisor(cfg)
-  server = new InternalAdmin(cfg,supervisor)
+  config = loadGatewayConfig(file)
+  config.usersFile = join(root,'users.yaml'); config.consoleStateFile = join(root,'state.yaml')
+  config.consoleSettingsFile = join(root,'settings.yaml'); config.loginLinksFile = join(root,'links.json')
+  config.auditFile = join(root,'audit.jsonl'); config.consoleOverlayDir = ''
+  config.feedbackTriageFile = join(root,'feedback-triage.json')
+  config.publishedDir = join(root,'published'); config.productTemplatesDir = join(root,'templates')
+  mkdirSync(join(config.productTemplatesDir,'cap-v1'),{recursive:true})
+  writeFileSync(join(config.productTemplatesDir,'cap-v1','template.json'), JSON.stringify({version:'cap-v1',detail:{name:{zh:'棒球帽'},taxonomy:{brand:{id:'acme',zh:'甲'},category:{id:'cap',zh:'帽'}}}}))
+  config.internalAdmin!.port = 0
+  writeFileSync(config.usersFile,'users:\n  - name: member\n    role: member\n')
+  mkdirSync(config.tenantRoot,{recursive:true})
+  supervisor = new Supervisor(config)
+  server = new InternalAdmin(config,supervisor)
   await server.listen()
   base = `http://127.0.0.1:${(server.server.address() as AddressInfo).port}/internal/admin/v1`
 })
 afterEach(() => {server.close();supervisor.shutdown();rmSync(root,{recursive:true,force:true})})
 describe('signed independent management API', () => {
   it('protects preview and targeted backfill behind signed management requests and revision checks', async () => {
-    const cfg = (server as unknown as { config: GatewayConfig }).config
+    const cfg = config
     const dbPath = join(root, 'compass.db'), token = join(root, 'luopan-token')
     writeFileSync(token, 'test-token')
     const db = new DatabaseSync(dbPath)
@@ -109,6 +110,62 @@ describe('signed independent management API', () => {
     const restored = await fetch(base+'/models/route', {method:'PUT', body:restore, headers:signed('PUT','/models/route',restore,listing.headers.get('etag')!)})
     expect(restored.status).toBe(200)
     expect((await (await get()).json() as {routes:{imageToPrompt:unknown}}).routes.imageToPrompt).toBeNull()
+  })
+  it('saves per-tenant conversation permissions immediately with the shared admin revision', async () => {
+    const publishedDefault = { provider: 'qianwen', model: 'qwen3.8-max' }
+    writeFileSync(join(root, '.qianwen-api-key'), 'published-qianwen-key')
+    writeFileSync(join(root, 'model-routing.json'), JSON.stringify({ version: 1, routes: { conversation: publishedDefault } }))
+    const publishedPolicy = readFileSync(join(root, 'model-routing.json'), 'utf8')
+    const path = '/models/selection'
+    const initial = await fetch(base + path, { headers: signed('GET', path) })
+    expect(initial.status).toBe(200)
+    expect(await initial.json()).toMatchObject({ users: [{ name: 'member', displayName: '' }], publishedDefault })
+    expect((await fetch(base + path, { method: 'PUT', body: JSON.stringify({ version: 1, global: [], tenants: {} }), headers: signed('PUT', path, JSON.stringify({ version: 1, global: [], tenants: {} })) })).status).toBe(428)
+
+    const body = JSON.stringify({ version: 1, global: [publishedDefault],
+      tenants: { member: { models: null, defaultModel: null } } })
+    const saved = await fetch(base + path, { method: 'PUT', body, headers: signed('PUT', path, body, initial.headers.get('etag')!) })
+    expect(saved.status).toBe(200)
+    expect(saved.headers.get('etag')).not.toBe(initial.headers.get('etag'))
+    expect(await saved.json()).toMatchObject({ version: 1, global: [publishedDefault],
+      tenants: { member: { models: null, defaultModel: null } }, publishedDefault })
+    const draftBody = JSON.stringify({ slot: 'conversation', model: 'qwen3.8-flash' })
+    const staleDraft = await fetch(base + '/models/route', { method: 'PUT', body: draftBody,
+      headers: signed('PUT', '/models/route', draftBody, initial.headers.get('etag')!) })
+    expect(staleDraft.status).toBe(409)
+    expect(JSON.parse(readFileSync(join(root, 'conversation-model-selection.json'), 'utf8'))).toEqual({ version: 1, global: [publishedDefault],
+      tenants: { member: { models: null, defaultModel: null } } })
+    expect(readFileSync(join(root, 'model-routing.json'), 'utf8')).toBe(publishedPolicy)
+    expect(readFileSync(join(root, 'audit.jsonl'), 'utf8')).toContain('models.selection')
+    const stale = await fetch(base + path, { method: 'PUT', body, headers: signed('PUT', path, body, initial.headers.get('etag')!) })
+    expect(stale.status).toBe(409)
+  })
+  it('preserves the previous permission when a global edit empties an inherited list', async () => {
+    const path = '/models/selection'
+    const route = { provider: 'qianwen-plan', model: 'qwen3.8-max' }
+    const file = join(root, 'conversation-model-selection.json')
+    const tenants = { member: { models: null, defaultModel: null } }
+    const previous = JSON.stringify({ version: 1, global: [route], tenants })
+    writeFileSync(file, previous)
+    const revision = (await fetch(base + path, { headers: signed('GET', path) })).headers.get('etag')!
+    const body = JSON.stringify({ version: 1, global: [], tenants })
+    const rejected = await fetch(base + path, { method: 'PUT', body, headers: signed('PUT', path, body, revision) })
+    expect(rejected.status).toBe(400)
+    expect(readFileSync(file, 'utf8')).toBe(previous)
+    expect(() => withConversationSelectionRemoved(config, 'member', () => { throw new Error('delete failed') }))
+      .toThrow('delete failed')
+    expect(readFileSync(file, 'utf8')).toBe(previous)
+  })
+  it('removes an account permission override before deleting its account', async () => {
+    const route = { provider: 'qianwen-plan', model: 'qwen3.8-max' }
+    const selectionFile = join(root, 'conversation-model-selection.json')
+    writeFileSync(selectionFile, JSON.stringify({ version: 1, global: [route],
+      tenants: { member: { models: [route], defaultModel: route } } }))
+    const revision = (await fetch(base + '/models/selection', { headers: signed('GET', '/models/selection') })).headers.get('etag')!
+    const response = await fetch(base + '/users/member', { method: 'DELETE', headers: signed('DELETE', '/users/member', '', revision) })
+    expect(response.status).toBe(200)
+    expect(JSON.parse(readFileSync(selectionFile, 'utf8')).tenants).toEqual({})
+    expect(loadUsers(config.usersFile).has('member')).toBe(false)
   })
   it('serves tenant feedback and records triage only through signed administrator requests', async () => {
     mkdirSync(join(root,'tenants','member','storages'),{recursive:true})

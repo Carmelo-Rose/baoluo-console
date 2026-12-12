@@ -67,6 +67,12 @@ function providerModels(provider: ModelProvider): readonly CatalogModel[] {
   return provider === 'qianwen-plan' ? PLAN_MODEL_CATALOG : LEGACY_PLATFORM_CATALOG
 }
 
+/** Whether a catalogued model can run a tool-capable conversation route. */
+export function isConfiguredConversationModel(provider: unknown, model: unknown): provider is ModelProvider {
+  return isProvider(provider) && typeof model === 'string'
+    && providerModels(provider).some(item => item.id === model && item.capabilities.includes('tools'))
+}
+
 export const PROVIDER_INFO: Record<typeof OFFERED_MODEL_PROVIDERS[number], { label: string; endpoint: string; models: readonly CatalogModel[] }> = {
   'qianwen-plan': { label: '千问 Plan', endpoint: QIANWEN_PLAN_ENDPOINT, models: PLAN_MODEL_CATALOG },
 }

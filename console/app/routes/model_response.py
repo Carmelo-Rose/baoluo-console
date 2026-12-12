@@ -17,10 +17,12 @@ def normalize_model_response(
     if not model_api or "json" in (content_type or "").lower():
         return status_code, content, dict(headers)
 
-    body = json.dumps(
-        {"detail": "模型管理上游返回了非 JSON 响应，请检查 BC 当前进程加载的模型控制服务配置。"},
-        ensure_ascii=False,
-    ).encode("utf-8")
+    detail = (
+        "Gateway 管理上游返回了非 JSON 响应，请检查 Gateway 管理服务配置。"
+        if path == "models/selection"
+        else "模型管理上游返回了非 JSON 响应，请检查 BC 当前进程加载的模型控制服务配置。"
+    )
+    body = json.dumps({"detail": detail}, ensure_ascii=False).encode("utf-8")
     return 502, body, {
         "content-type": "application/json; charset=utf-8",
         "cache-control": "no-store",

@@ -4,6 +4,8 @@
 
 `GET /internal/admin/v1/models` 返回候选模型、路由草稿和配置线索；`PUT /internal/admin/v1/models/credential` 与 `PUT /internal/admin/v1/models/route` 保存草稿，`POST /internal/admin/v1/models/publish-all` 发布已保存的草稿。写入要求已认证的签名请求和最新 ETag。管理台的 `baoluo.model_admin_url` 可以将模型请求转发到独立的 loopback 模型控制服务；批量发布使用 `DSH_MODEL_DEFAULT_RELEASE` 指定已登记的新租户默认版本，并检查该版本是否接受当前网关入口。
 
+`GET /internal/admin/v1/models/selection` 与 `PUT /internal/admin/v1/models/selection` 管理每个租户可自选的对话模型。全局与租户允许列表按提交顺序回退；`models: null` 继承全局列表，移除租户条目即撤销自选权限。非空 `defaultModel` 必须属于租户有效列表；未指定默认时，当前发布默认不在列表内就回退到列表首项。每个条目都校验现有账号、已发布凭据和租户运行版本公布的对话模型能力。写入使用同一管理 ETag 与模型变更锁，原子保存到 `<state>/conversation-model-selection.json` 并记录审计；不发布模型草稿，也不重启正在运行的租户。Supervisor 向所有租户注入绝对路径 `DSH_CONVERSATION_SELECTION_FILE`，缺少此文件时 DSH 保留既有行为。删除账号时同步移除其权限条目，避免同名账号重建后继承旧权限。
+
 版本部署注册表保存在 Gateway 状态目录的 `tenant-deployments.json`。首次升级时须先停止旧版 Gateway 和模型控制服务，再启动新版，避免旧进程在草稿迁移期间修改原配置。若独立草稿不存在，初始化会校验并保留已有旧路由与密钥；已有草稿不会被旧文件覆盖。初始化发现数据损坏、必需凭据缺失或配置冲突时会报错，旧文件和已发布快照不会被删除。每次切换网关入口或版本时，部署流程仍须检查所有已分配版本及新租户默认版本的 CLI 与补丁映射；模型发布预检不代替切换前检查。
 
 管理台测试环境的数据目录默认沿用现有部署路径，可通过 `BAOLUO_TEST_MODELS_DIR` 指定另一个预先创建并限制访问的绝对目录。该环境不使用正式租户的模型草稿或密钥。模型及供应商使用、可用额度和计费以千问平台为准。

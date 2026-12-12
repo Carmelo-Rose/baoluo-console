@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { Message, Modal } from '@arco-design/web-vue';
 import PageHead from '../components/PageHead.vue';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 
 type Slot = 'conversation' | 'imageToPrompt' | 'videoToPrompt' | 'dewuJudge' | 'complianceVision' | 'productAngle';
 interface Model { id: string; capabilities: string[] }
@@ -20,6 +20,17 @@ interface ModelConfig {
   credentialConfigured: boolean;
   baseline?: Record<Slot, Baseline>;
 }
+type SelectionProvider = 'qianwen' | 'qianwen-plan';
+interface SelectionRoute { provider: SelectionProvider; model: string }
+interface TenantModelSelection { models: SelectionRoute[] | null; defaultModel: SelectionRoute | null }
+interface ModelSelectionResponse {
+  version: 1;
+  global: SelectionRoute[];
+  tenants: Record<string, TenantModelSelection>;
+  users: { name: string; displayName: string }[];
+  publishedDefault: SelectionRoute | null;
+}
+interface ModelSelectionDraft { global: SelectionRoute[]; tenants: Record<string, TenantModelSelection> }
 const slots: { id: Slot; title: string; capability: string; note?: string }[] = [
   { id: 'conversation', title: '全局对话', capability: 'text' },
   { id: 'imageToPrompt', title: '图片反推', capability: 'image' },
@@ -32,7 +43,7 @@ const INHERIT = '__inherit__';
 const environment = ref<'production' | 'test'>('production');
 let testRevision = '';
 const modelRevision = ref('');
-const switchingDisabled = computed(() => loading.value || keyBusy.value || publishBusy.value || Object.values(busy).some(Boolean));
+const switchingDisabled = computed(() => loading.value || keyBusy.value || publishBusy.value || selectionLoading.value || selectionSaving.value || Object.values(busy).some(Boolean));
 const editingDisabled = computed(() => switchingDisabled.value || (environment.value === 'production' && !modelRevision.value));
 const config = ref<ModelConfig | null>(null);
 const error = ref('');
@@ -43,6 +54,16 @@ const apiKeys = reactive<Record<string, string>>({});
 const keyBusyProvider = ref('');
 const drafts = reactive<Record<Slot, string>>({ conversation: '', imageToPrompt: '', videoToPrompt: '', dewuJudge: '', complianceVision: '', productAngle: '' });
 const busy = reactive<Record<Slot, boolean>>({ conversation: false, imageToPrompt: false, videoToPrompt: false, dewuJudge: false, complianceVision: false, productAngle: false });
+const selectionData = ref<ModelSelectionResponse | null>(null);
+const selectionDraft = ref<ModelSelectionDraft | null>(null);
+const selectionOriginal = ref('');
+const selectionRevision = ref('');
+const selectionLoading = ref(false);
+const selectionSaving = ref(false);
+const selectionError = ref('');
+const tenantQuery = ref('');
+const showAuthorizedOnly = ref(false);
+const selectedTenant = ref('');
 
 /** A route is one select value: `<provider>::<model>`. A bare id means Qianwen Plan. */
 const DEFAULT_PROVIDER = 'qianwen-plan';
@@ -57,6 +78,12 @@ const providers = computed<Provider[]>(() => {
   if (saved === null) return [];
   return saved.providers ?? [{ id: DEFAULT_PROVIDER, label: '千问 Plan', models: saved.models, credentialConfigured: saved.credentialConfigured }];
 });
+const modelsFor = (provider: Provider, slot: { id: Slot; capability: string }) =>
+  provider.models.filter(m => m.capabilities.includes(slot.capability) && (slot.id !== 'conversation' || m.capabilities.includes('tools')));
+const selectionModels = computed<SelectionRoute[]>(() => providers.value
+  .filter(provider => provider.credentialConfigured)
+  .flatMap(provider => modelsFor(provider, { id: 'conversation', capability: 'text' })
+    .map(model => ({ provider: provider.id as SelectionProvider, model: model.id }))));
 const providerLabel = (id: string) => providers.value.find(provider => provider.id === id)?.label ?? LEGACY_PROVIDER_LABELS[id] ?? id;
 function routeText(route: Route): string {
   const only = providers.value.length === 1 ? providers.value[0] : undefined;
@@ -68,14 +95,209 @@ const selectedModel = (value: string) => {
 };
 const canUse = (value: string) => !!providers.value.find(provider => provider.id === decodeRoute(value).provider)?.credentialConfigured;
 const anyKeyConfigured = computed(() => providers.value.some(provider => provider.credentialConfigured));
-const modelsFor = (provider: Provider, slot: { id: Slot; capability: string }) =>
-  provider.models.filter(m => m.capabilities.includes(slot.capability) && (slot.id !== 'conversation' || m.capabilities.includes('tools')));
 
 const hasUnsavedChanges = computed(() => {
   const saved = config.value;
   return Object.values(apiKeys).some(value => !!value.trim()) || (saved !== null && slots.some(slot => drafts[slot.id] !== encodeRoute(saved.routes[slot.id])));
 });
 const publishDisabled = computed(() => editingDisabled.value || hasUnsavedChanges.value);
+
+function routeKey(route: SelectionRoute): string { return `${route.provider}::${route.model}`; }
+function selectionRouteText(route: SelectionRoute): string { return routeText(route); }
+function sameRoute(left: SelectionRoute | null | undefined, right: SelectionRoute | null | undefined): boolean {
+  return !!left && !!right && left.provider === right.provider && left.model === right.model;
+}
+function containsRoute(routes: SelectionRoute[], route: SelectionRoute | null): boolean {
+  return !!route && routes.some(item => sameRoute(item, route));
+}
+function cloneSelectionDraft(value: ModelSelectionResponse): ModelSelectionDraft {
+  const tenants = Object.create(null) as Record<string, TenantModelSelection>;
+  for (const [name, entry] of Object.entries(value.tenants)) tenants[name] = {
+    models: entry.models === null ? null : entry.models.map(route => ({ ...route })),
+    defaultModel: entry.defaultModel ? { ...entry.defaultModel } : null,
+  };
+  return { global: value.global.map(route => ({ ...route })), tenants };
+}
+function selectionPayload(value: ModelSelectionDraft): { version: 1; global: SelectionRoute[]; tenants: Record<string, TenantModelSelection> } {
+  const tenants = Object.create(null) as Record<string, TenantModelSelection>;
+  for (const [name, entry] of Object.entries(value.tenants)) tenants[name] = {
+    models: entry.models === null ? null : entry.models.map(route => ({ ...route })),
+    defaultModel: entry.defaultModel ? { ...entry.defaultModel } : null,
+  };
+  return { version: 1, global: value.global.map(route => ({ ...route })), tenants };
+}
+const selectionDirty = computed(() => !!selectionDraft.value && JSON.stringify(selectionPayload(selectionDraft.value)) !== selectionOriginal.value);
+const selectionCandidates = computed(() => {
+  const routes = new Map<string, SelectionRoute>();
+  for (const route of selectionModels.value) routes.set(routeKey(route), route);
+  const draft = selectionDraft.value;
+  if (draft) {
+    const existing = [...draft.global, ...Object.values(draft.tenants).flatMap(entry => [...(entry.models ?? []), ...(entry.defaultModel ? [entry.defaultModel] : [])])];
+    for (const route of existing) if (!routes.has(routeKey(route))) routes.set(routeKey(route), route);
+  }
+  return [...routes.values()];
+});
+function routeIsConfigured(route: SelectionRoute): boolean { return selectionModels.value.some(item => sameRoute(item, route)); }
+function routeOptionsFor(routes: SelectionRoute[]): SelectionRoute[] {
+  const options = new Map(selectionCandidates.value.map(route => [routeKey(route), route]));
+  for (const route of routes) options.set(routeKey(route), route);
+  return [...options.values()];
+}
+function routesFromSelection(previous: SelectionRoute[], value: unknown): SelectionRoute[] {
+  const keys = Array.isArray(value) ? value.map(String) : [];
+  const old = new Map(previous.map(route => [routeKey(route), route]));
+  const requested = new Set(keys);
+  const ordered = previous.filter(route => requested.has(routeKey(route))).map(routeKey);
+  for (const key of keys) if (!ordered.includes(key)) ordered.push(key);
+  return ordered.flatMap(key => {
+    const existing = old.get(key) ?? selectionCandidates.value.find(route => routeKey(route) === key);
+    if (existing) return [{ ...existing }];
+    const decoded = decodeRoute(key);
+    if (decoded.provider === 'qianwen' || decoded.provider === 'qianwen-plan') return [{ provider: decoded.provider, model: decoded.model }];
+    return [];
+  });
+}
+function reorderRoute(routes: SelectionRoute[], index: number, offset: -1 | 1): SelectionRoute[] {
+  const next = [...routes];
+  const target = index + offset;
+  if (index < 0 || target < 0 || target >= next.length) return next;
+  [next[index], next[target]] = [next[target]!, next[index]!];
+  return next;
+}
+function changeGlobalModels(value: unknown) {
+  if (!selectionDraft.value || selectionEditingDisabled.value) return;
+  selectionDraft.value.global = routesFromSelection(selectionDraft.value.global, value);
+  for (const entry of Object.values(selectionDraft.value.tenants)) {
+    if (entry.models === null && entry.defaultModel && !containsRoute(selectionDraft.value.global, entry.defaultModel)) entry.defaultModel = null;
+  }
+}
+function changeTenantModels(name: string, value: unknown) {
+  const entry = selectionDraft.value?.tenants[name];
+  if (selectionDraft.value && !selectionEditingDisabled.value && entry?.models !== null && entry) {
+    entry.models = routesFromSelection(entry.models ?? [], value);
+    if (entry.defaultModel && !containsRoute(entry.models, entry.defaultModel)) entry.defaultModel = null;
+  }
+}
+function changeTenantMode(name: string, value: string | number | boolean) {
+  const draft = selectionDraft.value;
+  const entry = draft?.tenants[name];
+  if (!draft || !entry || selectionEditingDisabled.value) return;
+  if (value === 'custom') entry.models = (entry.models ?? draft.global).map(route => ({ ...route }));
+  else {
+    entry.models = null;
+    if (entry.defaultModel && !containsRoute(draft.global, entry.defaultModel)) entry.defaultModel = null;
+  }
+}
+function changeTenantDefault(name: string, value: unknown) {
+  const entry = selectionDraft.value?.tenants[name];
+  if (!entry || selectionEditingDisabled.value) return;
+  const key = String(value ?? INHERIT);
+  const route = key === INHERIT ? null : effectiveTenantModels(name).find(item => routeKey(item) === key) ?? null;
+  entry.defaultModel = route ? { ...route } : null;
+}
+function toggleTenant(name: string, enabled: boolean) {
+  const draft = selectionDraft.value;
+  if (!draft || selectionEditingDisabled.value) return;
+  if (enabled) {
+    if (!draft.tenants[name]) draft.tenants[name] = { models: null, defaultModel: null };
+    selectedTenant.value = name;
+  } else {
+    delete draft.tenants[name];
+    if (selectedTenant.value === name) selectedTenant.value = '';
+  }
+}
+function effectiveTenantModels(name: string): SelectionRoute[] {
+  const draft = selectionDraft.value;
+  const entry = draft?.tenants[name];
+  return !entry || entry.models === null ? (draft?.global ?? []) : entry.models;
+}
+function automaticDefault(models: SelectionRoute[]): SelectionRoute | null {
+  const published = selectionData.value?.publishedDefault;
+  return published && containsRoute(models, published) ? published : models[0] ?? null;
+}
+function effectiveTenantDefault(name: string): SelectionRoute | null {
+  const entry = selectionDraft.value?.tenants[name];
+  const models = effectiveTenantModels(name);
+  if (!entry || !models.length) return null;
+  if (entry.defaultModel && containsRoute(models, entry.defaultModel)) return entry.defaultModel;
+  return automaticDefault(models);
+}
+const globalEffectiveDefault = computed(() => automaticDefault(selectionDraft.value?.global ?? []));
+const filteredSelectionUsers = computed(() => {
+  const query = tenantQuery.value.trim().toLocaleLowerCase();
+  return (selectionData.value?.users ?? []).filter(user => {
+    if (showAuthorizedOnly.value && !selectionDraft.value?.tenants[user.name]) return false;
+    return !query || user.name.toLocaleLowerCase().includes(query) || user.displayName.toLocaleLowerCase().includes(query);
+  });
+});
+const selectionValidation = computed(() => {
+  const draft = selectionDraft.value;
+  if (!draft) return '';
+  for (const [name, entry] of Object.entries(draft.tenants)) {
+    const effective = entry.models === null ? draft.global : entry.models;
+    if (effective.length === 0) return `${selectionData.value?.users.find(user => user.name === name)?.displayName || name} 已获授权，但没有可用的对话模型`;
+    if (entry.defaultModel && !containsRoute(effective, entry.defaultModel)) return `${selectionData.value?.users.find(user => user.name === name)?.displayName || name} 的默认模型不在可用列表中`;
+    if (effective.some(route => !routeIsConfigured(route))) return `${selectionData.value?.users.find(user => user.name === name)?.displayName || name} 的列表包含尚未配置的对话模型`;
+  }
+  if (draft.global.some(route => !routeIsConfigured(route))) return '全局列表包含尚未配置的对话模型';
+  return '';
+});
+const selectionEditingDisabled = computed(() => selectionLoading.value || selectionSaving.value || !selectionRevision.value);
+const selectionSaveDisabled = computed(() => !selectionDirty.value || !!selectionValidation.value || !selectionRevision.value || selectionLoading.value || selectionSaving.value);
+
+async function loadSelection(force = false) {
+  if (environment.value !== 'production') return;
+  const preserveDraft = !force && !!selectionRevision.value && selectionDirty.value;
+  selectionLoading.value = true;
+  selectionError.value = '';
+  try {
+    let nextRevision = '';
+    const next = await api<ModelSelectionResponse>('/api/baoluo/models/selection', { onRevision: revision => { nextRevision = revision ?? ''; } });
+    if (next?.version !== 1 || !Array.isArray(next.global) || !next.tenants || !Array.isArray(next.users) || !('publishedDefault' in next)) throw new Error('模型权限配置格式不正确');
+    selectionData.value = next;
+    if (!preserveDraft) selectionRevision.value = nextRevision;
+    if (!preserveDraft || !selectionDraft.value) {
+      selectionDraft.value = cloneSelectionDraft(next);
+      selectionOriginal.value = JSON.stringify(selectionPayload(selectionDraft.value));
+    }
+    if (!selectedTenant.value || !selectionDraft.value.tenants[selectedTenant.value]) selectedTenant.value = Object.keys(selectionDraft.value.tenants)[0] ?? '';
+  } catch (e) {
+    selectionError.value = (e as Error).message;
+    if (!preserveDraft) {
+      selectionData.value = null;
+      selectionDraft.value = null;
+      selectionRevision.value = '';
+    }
+  } finally { selectionLoading.value = false; }
+}
+
+async function saveSelection() {
+  const draft = selectionDraft.value;
+  if (!draft || selectionSaveDisabled.value) return;
+  const revision = selectionRevision.value;
+  selectionSaving.value = true;
+  selectionError.value = '';
+  try {
+    let nextRevision = '';
+    const saved = await api<ModelSelectionResponse>('/api/baoluo/models/selection', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'if-match': revision },
+      body: JSON.stringify(selectionPayload(draft)),
+      onRevision: value => { nextRevision = value ?? ''; },
+    });
+    selectionData.value = saved;
+    selectionDraft.value = cloneSelectionDraft(saved);
+    selectionOriginal.value = JSON.stringify(selectionPayload(selectionDraft.value));
+    selectionRevision.value = nextRevision;
+    Message.success('对话模型权限已保存并立即生效');
+    // Refresh the model route revision too; the admin ETag is shared by model configuration writes.
+    await load();
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 409 || e.status === 428)) selectionRevision.value = '';
+    selectionError.value = (e as Error).message;
+    Message.error((e as Error).message);
+  } finally { selectionSaving.value = false; }
+}
 
 function observedModels(slot: Slot): string {
   const observations = config.value?.baseline?.[slot]?.observations ?? [];
@@ -124,6 +346,7 @@ async function load(savedSlot?: Slot) {
     }
     config.value = next;
     for (const slot of slots) drafts[slot.id] = edited.get(slot.id) ?? encodeRoute(next.routes[slot.id]);
+    if (environment.value === 'production') await loadSelection();
   } catch (e) { error.value = (e as Error).message; }
   finally { loading.value = false; }
 }
@@ -260,6 +483,136 @@ onMounted(load);
         <a-alert v-if="hasUnsavedChanges" type="warning" class="unsaved-notice">有未保存的模型选择或密钥，请先保存后应用。</a-alert>
       </div>
     </section>
+
+    <section v-if="environment === 'production'" class="model-panel selection-panel" aria-labelledby="selection-title">
+      <div class="panel-heading selection-heading">
+        <div>
+          <div class="eyebrow">正式环境 · 立即生效</div>
+          <h2 id="selection-title">对话模型权限</h2>
+        </div>
+        <span class="selection-hint">保存后立即应用，无需发布或重启</span>
+      </div>
+      <a-alert v-if="selectionError" type="error" :title="selectionError" class="selection-alert" />
+      <a-spin v-if="selectionLoading && !selectionDraft" class="selection-loading" />
+      <template v-else-if="selectionData && selectionDraft">
+        <div class="selection-global">
+          <div class="selection-section-head">
+            <div>
+              <div class="selection-section-title">全局可用列表</div>
+              <div class="selection-section-note">列表顺序就是模型回退顺序；未指定默认时优先使用已发布的全局对话模型（若在列表内），否则使用首个模型。</div>
+            </div>
+          </div>
+          <a-select
+            :model-value="selectionDraft.global.map(routeKey)"
+            multiple
+            allow-search
+            allow-clear
+            :disabled="selectionEditingDisabled"
+            placeholder="搜索并选择已配置的对话模型"
+            aria-label="全局对话模型权限列表"
+            @change="changeGlobalModels"
+          >
+            <a-option v-for="route in routeOptionsFor(selectionDraft.global)" :key="routeKey(route)" :value="routeKey(route)" :disabled="!routeIsConfigured(route)">{{ selectionRouteText(route) }}{{ routeIsConfigured(route) ? '' : ' · 尚未配置' }}</a-option>
+          </a-select>
+          <div v-if="selectionDraft.global.length" class="selection-order-list" aria-label="全局模型顺序">
+            <div v-for="(route, index) in selectionDraft.global" :key="routeKey(route)" class="selection-order-row">
+              <span class="selection-order-index">{{ index + 1 }}</span>
+              <span class="selection-order-name">{{ selectionRouteText(route) }}</span>
+              <div class="selection-order-actions">
+                <a-button size="mini" type="text" :disabled="selectionEditingDisabled || index === 0" :aria-label="`将 ${selectionRouteText(route)} 上移`" @click="selectionDraft.global = reorderRoute(selectionDraft.global, index, -1)">上移</a-button>
+                <a-button size="mini" type="text" :disabled="selectionEditingDisabled || index === selectionDraft.global.length - 1" :aria-label="`将 ${selectionRouteText(route)} 下移`" @click="selectionDraft.global = reorderRoute(selectionDraft.global, index, 1)">下移</a-button>
+              </div>
+            </div>
+          </div>
+          <div class="selection-result">
+            <span class="selection-result-label">最终默认模型</span>
+            <strong>{{ globalEffectiveDefault ? selectionRouteText(globalEffectiveDefault) : '无可用模型' }}</strong>
+            <span v-if="selectionData.publishedDefault" class="selection-result-note">已发布全局对话：{{ selectionRouteText(selectionData.publishedDefault) }}</span>
+          </div>
+        </div>
+
+        <div class="selection-tenants">
+          <div class="selection-section-head tenant-toolbar">
+            <div>
+              <div class="selection-section-title">租户权限</div>
+              <div class="selection-section-note">未开通自选的租户继续使用原有全局对话配置；开通后可继承全局列表，或单独设置可用模型和回退顺序。</div>
+            </div>
+            <div class="tenant-filters">
+              <a-input-search v-model="tenantQuery" allow-clear placeholder="搜索租户名称" aria-label="搜索租户" />
+              <label class="authorized-filter"><span>只看已授权</span><a-switch v-model="showAuthorizedOnly" size="small" aria-label="只看已授权租户" /></label>
+            </div>
+          </div>
+          <div v-if="!filteredSelectionUsers.length" class="selection-empty">没有匹配的租户。</div>
+          <div v-for="user in filteredSelectionUsers" :key="user.name" class="selection-user">
+            <div class="selection-user-row">
+              <div class="selection-user-name">
+                <strong>{{ user.displayName || user.name }}</strong>
+                <span>{{ user.name }}</span>
+              </div>
+              <div v-if="selectionDraft.tenants[user.name]" class="selection-user-result">
+                <span v-if="effectiveTenantModels(user.name).length" class="selection-user-models">{{ effectiveTenantModels(user.name).map(selectionRouteText).join('、') }}</span>
+                <span v-else class="selection-user-empty">无可用模型</span>
+                <span class="selection-user-default">默认：{{ effectiveTenantDefault(user.name) ? selectionRouteText(effectiveTenantDefault(user.name)!) : '无' }}</span>
+                <a-button size="small" type="text" @click="selectedTenant = selectedTenant === user.name ? '' : user.name">{{ selectedTenant === user.name ? '收起配置' : '配置' }}</a-button>
+              </div>
+              <div v-else class="selection-user-denied">未开通自选</div>
+              <label class="tenant-toggle"><span>{{ selectionDraft.tenants[user.name] ? '自选已开通' : '未开通自选' }}</span><a-switch :model-value="!!selectionDraft.tenants[user.name]" :disabled="selectionEditingDisabled" :aria-label="user.name + ' 对话模型权限'" @change="enabled => toggleTenant(user.name, Boolean(enabled))" /></label>
+            </div>
+            <div v-if="selectedTenant === user.name && selectionDraft.tenants[user.name]" class="tenant-editor">
+              <div class="tenant-mode">
+                <span class="tenant-field-label">模型列表</span>
+                <a-radio-group :model-value="selectionDraft.tenants[user.name]!.models === null ? 'inherit' : 'custom'" type="button" size="small" :disabled="selectionEditingDisabled" :aria-label="user.displayName + ' 模型列表来源'" @change="value => changeTenantMode(user.name, value)">
+                  <a-radio value="inherit">继承全局</a-radio>
+                  <a-radio value="custom">单独配置</a-radio>
+                </a-radio-group>
+              </div>
+              <template v-if="selectionDraft.tenants[user.name]!.models !== null">
+                <a-select
+                  :model-value="selectionDraft.tenants[user.name]!.models!.map(routeKey)"
+                  multiple
+                  allow-search
+                  allow-clear
+                  :disabled="selectionEditingDisabled"
+                  placeholder="从已配置的对话模型中选择"
+                  :aria-label="user.displayName + ' 单独模型列表'"
+                  @change="value => changeTenantModels(user.name, value)"
+                >
+                  <a-option v-for="route in routeOptionsFor(selectionDraft.tenants[user.name]!.models!)" :key="routeKey(route)" :value="routeKey(route)" :disabled="!routeIsConfigured(route)">{{ selectionRouteText(route) }}{{ routeIsConfigured(route) ? '' : ' · 尚未配置' }}</a-option>
+                </a-select>
+                <div v-if="selectionDraft.tenants[user.name]!.models!.length" class="selection-order-list tenant-order-list" :aria-label="user.displayName + ' 模型回退顺序'">
+                  <div v-for="(route, index) in selectionDraft.tenants[user.name]!.models!" :key="routeKey(route)" class="selection-order-row">
+                    <span class="selection-order-index">{{ index + 1 }}</span>
+                    <span class="selection-order-name">{{ selectionRouteText(route) }}</span>
+                    <div class="selection-order-actions">
+                      <a-button size="mini" type="text" :disabled="selectionEditingDisabled || index === 0" :aria-label="`将 ${selectionRouteText(route)} 上移`" @click="selectionDraft.tenants[user.name]!.models = reorderRoute(selectionDraft.tenants[user.name]!.models!, index, -1)">上移</a-button>
+                      <a-button size="mini" type="text" :disabled="selectionEditingDisabled || index === selectionDraft.tenants[user.name]!.models!.length - 1" :aria-label="`将 ${selectionRouteText(route)} 下移`" @click="selectionDraft.tenants[user.name]!.models = reorderRoute(selectionDraft.tenants[user.name]!.models!, index, 1)">下移</a-button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <label class="tenant-default-field">
+                <span class="tenant-field-label">默认模型</span>
+                <a-select :model-value="selectionDraft.tenants[user.name]!.defaultModel ? routeKey(selectionDraft.tenants[user.name]!.defaultModel!) : INHERIT" :disabled="selectionEditingDisabled" :aria-label="user.displayName + ' 默认对话模型'" @change="value => changeTenantDefault(user.name, value)">
+                  <a-option :value="INHERIT">自动选择：{{ automaticDefault(effectiveTenantModels(user.name))?.model ?? '无可用模型' }}</a-option>
+                  <a-option v-for="route in effectiveTenantModels(user.name)" :key="routeKey(route)" :value="routeKey(route)">{{ selectionRouteText(route) }}</a-option>
+                </a-select>
+              </label>
+              <div class="selection-result tenant-effective-result">
+                <span class="selection-result-label">最终效果</span>
+                <strong>{{ effectiveTenantModels(user.name).length ? effectiveTenantModels(user.name).map(selectionRouteText).join('、') : '无可用模型' }}</strong>
+                <span class="selection-result-note">默认：{{ effectiveTenantDefault(user.name) ? selectionRouteText(effectiveTenantDefault(user.name)!) : '无' }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="selection-footer">
+          <a-alert v-if="selectionValidation" type="warning" :title="selectionValidation" class="selection-validation" />
+          <span v-else class="selection-save-note">保存后该权限立即生效，不需要应用发布配置。</span>
+          <a-button type="primary" :loading="selectionSaving" :disabled="selectionSaveDisabled" @click="saveSelection">保存并立即生效</a-button>
+        </div>
+      </template>
+      <div v-else-if="!selectionLoading && !selectionError" class="selection-empty selection-unavailable">无法读取对话模型权限配置。</div>
+    </section>
   </template>
 </template>
 
@@ -297,6 +650,51 @@ h2 { margin: 0; color: #1d2939; font-size: 17px; line-height: 1.4; font-weight: 
 .route-actions { display: flex; align-items: center; gap: 8px; }
 .route-actions :deep(.arco-select) { width: 300px; }
 .route-warning { grid-column: 1 / -1; }
+.selection-panel { margin-top: 20px; overflow: hidden; }
+.selection-heading { padding: 23px 28px; }
+.selection-hint, .selection-section-note { color: #8693a5; font-size: 12px; }
+.selection-alert { margin: 0 28px 16px; }
+.selection-loading { display: flex; justify-content: center; padding: 36px; }
+.selection-global, .selection-tenants { padding: 22px 28px; border-top: 1px solid #f0f2f5; }
+.selection-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 14px; }
+.selection-section-title { color: #273444; font-size: 14px; font-weight: 500; }
+.selection-section-note { margin-top: 5px; line-height: 1.5; }
+.selection-global > :deep(.arco-select) { width: min(100%, 680px); }
+.selection-order-list { display: grid; gap: 6px; width: min(100%, 680px); margin-top: 10px; }
+.selection-order-row { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 4px 8px; border: 1px solid #e9edf3; border-radius: 6px; background: #fbfcfe; }
+.selection-order-index { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 22px; border-radius: 50%; color: #5477aa; background: #edf3fb; font-size: 12px; }
+.selection-order-name { min-width: 0; flex: 1; color: #344054; font-size: 13px; overflow-wrap: anywhere; }
+.selection-order-actions { display: inline-flex; align-items: center; gap: 2px; }
+.selection-result { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; margin-top: 14px; font-size: 13px; }
+.selection-result-label, .selection-result-note { color: #8693a5; font-size: 12px; }
+.selection-result strong { color: #344054; font-weight: 500; overflow-wrap: anywhere; }
+.tenant-toolbar { align-items: flex-end; }
+.tenant-filters { display: flex; align-items: center; gap: 16px; }
+.tenant-filters :deep(.arco-input-wrapper) { width: min(240px, 40vw); }
+.authorized-filter, .tenant-toggle { display: inline-flex; align-items: center; gap: 8px; color: #667085; font-size: 12px; white-space: nowrap; }
+.selection-user { border-top: 1px solid #f0f2f5; }
+.selection-user-row { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(180px, 2fr) auto; align-items: center; gap: 14px; min-height: 64px; padding: 10px 0; }
+.selection-user-name { display: grid; gap: 3px; min-width: 0; }
+.selection-user-name strong { color: #344054; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.selection-user-name span, .selection-user-denied, .selection-user-default { color: #98a2b3; font-size: 12px; overflow-wrap: anywhere; }
+.selection-user-result { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.selection-user-models { min-width: 0; max-width: 100%; color: #667085; font-size: 12px; overflow-wrap: anywhere; }
+.selection-user-empty { color: #b54708; font-size: 12px; }
+.selection-user-default { white-space: nowrap; }
+.tenant-toggle { justify-content: flex-end; }
+.tenant-editor { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(260px, 2fr); align-items: center; gap: 14px 20px; padding: 16px; margin: 0 0 14px; border: 1px solid #e9edf3; border-radius: 8px; background: #fbfcfe; }
+.tenant-mode { display: grid; gap: 8px; }
+.tenant-field-label { color: #475467; font-size: 12px; font-weight: 500; }
+.tenant-editor > :deep(.arco-select), .tenant-default-field :deep(.arco-select) { width: 100%; }
+.tenant-order-list { grid-column: 2; width: 100%; margin-top: -4px; }
+.tenant-default-field { display: grid; gap: 8px; }
+.tenant-effective-result { grid-column: 2; margin: 0; }
+.selection-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 18px 28px; border-top: 1px solid #f0f2f5; }
+.selection-save-note { color: #8693a5; font-size: 12px; }
+.selection-validation { flex: 1 1 320px; }
+.selection-empty { padding: 18px 0; color: #98a2b3; font-size: 13px; }
+.selection-unavailable { padding: 20px 28px; }
 @media (max-width: 850px) { .route-row { grid-template-columns: 1fr; } .route-actions { flex-wrap: wrap; } }
-@media (max-width: 520px) { .credential-panel, .routes-heading { padding: 20px; } .route-row { padding: 18px 20px; } .routes-heading { align-items: flex-start; flex-direction: column; gap: 8px; } .credential-form { align-items: stretch; flex-direction: column; } .credential-form button { align-self: flex-start; } .route-actions :deep(.arco-select) { width: 100%; min-width: 0; } .apply-controls { align-items: stretch; padding: 18px 20px; flex-direction: column; } }
+@media (max-width: 850px) { .selection-user-row { grid-template-columns: 1fr auto; } .selection-user-result { grid-column: 1 / -1; grid-row: 2; padding-bottom: 4px; } .tenant-editor { grid-template-columns: 1fr; } .tenant-order-list, .tenant-effective-result { grid-column: 1; } }
+@media (max-width: 520px) { .credential-panel, .routes-heading, .selection-heading { padding: 20px; } .route-row { padding: 18px 20px; } .routes-heading, .selection-heading { align-items: flex-start; flex-direction: column; gap: 8px; } .credential-form { align-items: stretch; flex-direction: column; } .credential-form button { align-self: flex-start; } .route-actions :deep(.arco-select) { width: 100%; min-width: 0; } .apply-controls { align-items: stretch; padding: 18px 20px; flex-direction: column; } .selection-global, .selection-tenants, .selection-footer { padding-right: 20px; padding-left: 20px; } .selection-alert { margin-right: 20px; margin-left: 20px; } .tenant-toolbar, .tenant-filters { align-items: stretch; flex-direction: column; } .tenant-filters :deep(.arco-input-wrapper) { width: 100%; } .selection-user-row { gap: 8px; } .selection-user-result { align-items: flex-start; flex-direction: column; } .selection-order-actions { flex-direction: column; } }
 </style>
