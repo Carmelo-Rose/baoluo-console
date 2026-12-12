@@ -83,6 +83,26 @@ class ModelBridgeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["etag"], '"revision-2"')
 
+    def test_model_selection_targets_gateway_even_when_model_control_is_configured(self):
+        def upstream(request):
+            self.assertEqual(request.url.port, 9091)
+            self.assertEqual(request.url.path, "/internal/admin/v1/models/selection")
+            self.assertEqual(request.headers["if-match"], '"revision-7"')
+            self.assertEqual(request.headers["x-baoluo-actor"], "operator")
+            canonical = "\n".join((request.method, request.url.raw_path.decode("ascii"), "operator",
+                                    request.headers["x-baoluo-timestamp"], request.headers["x-baoluo-nonce"],
+                                    hashlib.sha256(request.content).hexdigest(), '"revision-7"'))
+            expected = hmac.new(self.key.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+            self.assertEqual(request.headers["x-baoluo-signature"], expected)
+            return httpx.Response(200, json={"version": 1, "global": [], "tenants": {}, "users": [],
+                                             "publishedDefault": None}, headers={"etag": '"revision-8"'})
+
+        response = self._request(upstream, "PUT", "/api/baoluo/models/selection",
+                                 headers={"if-match": '"revision-7"'},
+                                 json={"version": 1, "global": [], "tenants": {}})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["etag"], '"revision-8"')
+
     def test_non_model_requests_remain_on_gateway(self):
         def upstream(request):
             self.assertEqual(request.url.port, 9091)

@@ -71,7 +71,9 @@ async def connection(actor: str = Depends(auth.require_session)):
 @router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def bridge(path: str, request: Request, actor: str = Depends(auth.require_session)):
     cfg = get_config().baoluo
-    upstream_url = cfg.model_admin_url if path.split("/")[0] == "models" and cfg.model_admin_url else cfg.admin_url
+    # Per-tenant picker permissions belong to the Gateway state file, not the
+    # optional standalone model-draft service.
+    upstream_url = cfg.model_admin_url if path.split("/")[0] == "models" and path != "models/selection" and cfg.model_admin_url else cfg.admin_url
     parsed = urlparse(upstream_url)
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.path != "/internal/admin/v1":
         raise HTTPException(503, "Gateway 管理接口配置错误")

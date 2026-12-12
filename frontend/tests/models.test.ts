@@ -12,6 +12,24 @@ const initial = {
   routes: { conversation: null, imageToPrompt: null, videoToPrompt: null, dewuJudge: null, complianceVision: null, productAngle: null },
   credentialConfigured: true,
 };
+const selectionInitial = {
+  version: 1 as const,
+  global: [
+    { provider: 'qianwen-plan' as const, model: 'qwen3.8-flash' },
+    { provider: 'qianwen-plan' as const, model: 'deepseek-v4-flash-0731' },
+  ],
+  tenants: { tenant_one: { models: null, defaultModel: null } },
+  users: [{ name: 'tenant_one', displayName: '租户一' }, { name: 'tenant_two', displayName: '租户二' }],
+  publishedDefault: { provider: 'qianwen-plan' as const, model: 'deepseek-v4-flash-0731' },
+};
+const selectionWithPlan = {
+  ...selectionInitial,
+  global: [
+    { provider: 'qianwen-plan' as const, model: 'qwen3.8-flash' },
+    { provider: 'qianwen-plan' as const, model: 'glm-5.3' },
+  ],
+  publishedDefault: { provider: 'qianwen-plan' as const, model: 'qwen3.8-flash' },
+};
 const wrappers: ReturnType<typeof mount>[] = [];
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.restoreAllMocks(); clearRevision(); });
 async function render() {
@@ -25,11 +43,19 @@ function button(wrapper: ReturnType<typeof mount>, text: string) {
   if (!found) throw new Error(`Missing button: ${text}`);
   return found;
 }
+function globalModelSelection(wrapper: ReturnType<typeof mount>) {
+  const found = wrapper.findAllComponents({ name: 'Select' }).find(item => item.attributes('aria-label') === '全局对话模型权限列表');
+  if (!found) throw new Error('Missing global model selection');
+  return found;
+}
 const response = (body: unknown, etag = '"models-1"', status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { etag } });
+const responseFor = (path: unknown) => String(path) === '/api/baoluo/models/selection'
+  ? response(selectionInitial, '"selection-1"')
+  : response(initial, '"models-1"');
 
 it('saves a selected production route as a draft without publishing it', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(initial));
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async path => responseFor(path));
   const wrapper = await render();
   expect(wrapper.text()).toContain('正式环境配置，保存草稿后统一应用');
   await wrapper.findAllComponents({ name: 'Select' })[0]!.vm.$emit('update:modelValue', 'qwen3.8-flash');
@@ -52,7 +78,7 @@ const withPlan = {
 };
 
 it('saves a route against the Token Plan provider when a plan model is chosen', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(withPlan));
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async path => String(path) === '/api/baoluo/models/selection' ? response(selectionWithPlan, '"selection-1"') : response(withPlan, '"models-1"'));
   const wrapper = await render();
   expect(wrapper.text()).toContain('千问 Plan');
   await wrapper.findAllComponents({ name: 'Select' })[0]!.vm.$emit('update:modelValue', 'qianwen-plan::qwen3.8-flash');
@@ -64,7 +90,7 @@ it('saves a route against the Token Plan provider when a plan model is chosen', 
 });
 
 it('saves the Qianwen Plan key', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(withPlan));
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async path => String(path) === '/api/baoluo/models/selection' ? response(selectionWithPlan, '"selection-1"') : response(withPlan, '"models-1"'));
   const wrapper = await render();
   await wrapper.find('input[aria-label="千问 Plan API Key"]').setValue('sk-plan-test-only');
   await wrapper.find('form.credential-form').trigger('submit');
@@ -75,7 +101,7 @@ it('saves the Qianwen Plan key', async () => {
 });
 
 it('requires confirmation before publishing the saved configuration to all tenants', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(initial));
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async path => responseFor(path));
   const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(() => ({}) as never);
   const wrapper = await render();
   await button(wrapper, '应用到正式环境').trigger('click');
@@ -91,8 +117,8 @@ it('requires confirmation before publishing the saved configuration to all tenan
 });
 
 it('blocks edits and publishing after a stale-revision failure until configuration is refreshed', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_path, init) =>
-    init?.method === 'PUT' ? response({ detail: '配置已改变' }, '"models-2"', 409) : response(initial));
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (path, init) =>
+    init?.method === 'PUT' ? response({ detail: '配置已改变' }, '"models-2"', 409) : responseFor(path));
   const wrapper = await render();
   await wrapper.findAllComponents({ name: 'Select' })[0]!.vm.$emit('update:modelValue', 'qwen3.8-flash');
   await flushPromises();
@@ -106,7 +132,7 @@ it('blocks edits and publishing after a stale-revision failure until configurati
 
 it('keeps test environment changes separate from production', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async path =>
-    response(initial, String(path).startsWith('/api/test-models') ? '"test-revision"' : '"prod-revision"'));
+    String(path).startsWith('/api/test-models') ? response(initial, '"test-revision"') : responseFor(path));
   const wrapper = await render();
   await button(wrapper, '测试环境 · 3080').trigger('click');
   await flushPromises();
@@ -122,7 +148,7 @@ it('keeps test environment changes separate from production', async () => {
 });
 
 it('sends the replacement key only on save, then clears the input', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(initial));
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async path => responseFor(path));
   const wrapper = await render();
   const input = wrapper.find('input[aria-label="千问 Plan API Key"]');
   await input.setValue('sk-test-only');
@@ -137,9 +163,65 @@ it('sends the replacement key only on save, then clears the input', async () => 
 });
 
 it('warns when the selected conversation model cannot receive images', async () => {
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(initial));
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async path => responseFor(path));
   const wrapper = await render();
   await wrapper.findAllComponents({ name: 'Select' })[0]!.vm.$emit('update:modelValue', 'deepseek-v4-flash-0731');
   await flushPromises();
   expect(wrapper.text()).toContain('依赖看图的工具可能无法工作');
+});
+
+it('shows the effective default and saves ordered tenant model permissions immediately', async () => {
+  let saved = selectionInitial;
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (path, init) => {
+    if (String(path) === '/api/baoluo/models/selection') {
+      if (init?.method === 'PUT') saved = { ...saved, ...JSON.parse(String(init.body)) };
+      return response(saved, saved === selectionInitial ? '"selection-1"' : '"selection-2"');
+    }
+    return response(initial, '"models-1"');
+  });
+  const wrapper = await render();
+  expect(wrapper.text()).toContain('最终默认模型');
+  expect(wrapper.text()).toContain('默认：deepseek-v4-flash-0731');
+  await wrapper.find('button[aria-label="将 deepseek-v4-flash-0731 上移"]').trigger('click');
+  await button(wrapper, '保存并立即生效').trigger('click');
+  await flushPromises();
+  const request = fetcher.mock.calls.find(([path, init]) => path === '/api/baoluo/models/selection' && init?.method === 'PUT')!;
+  expect(JSON.parse(String(request[1]!.body))).toEqual({
+    version: 1,
+    global: [selectionInitial.global[1], selectionInitial.global[0]],
+    tenants: selectionInitial.tenants,
+  });
+  expect(new Headers(request[1]!.headers).get('if-match')).toBe('"selection-1"');
+  expect(fetcher.mock.calls.some(([path]) => path === '/api/baoluo/models/publish-all')).toBe(false);
+});
+
+it('blocks saving when an authorized tenant would have no available models', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async path => responseFor(path));
+  const wrapper = await render();
+  await globalModelSelection(wrapper).vm.$emit('change', []);
+  await flushPromises();
+  expect(wrapper.text()).toContain('租户一 已获授权，但没有可用的对话模型');
+  expect(button(wrapper, '保存并立即生效').attributes('disabled')).toBeDefined();
+});
+
+it('keeps a dirty selection draft bound to its original revision after refresh', async () => {
+  let selectionReads = 0;
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (path, init) => {
+    if (String(path) === '/api/baoluo/models/selection') {
+      if (init?.method === 'PUT') return response({ detail: '权限配置已改变' }, '"selection-2"', 409);
+      selectionReads += 1;
+      return response(selectionInitial, selectionReads === 1 ? '"selection-1"' : '"selection-2"');
+    }
+    return response(initial, '"models-1"');
+  });
+  const wrapper = await render();
+  await globalModelSelection(wrapper).vm.$emit('change', ['qianwen-plan::qwen3.8-flash']);
+  await flushPromises();
+  await button(wrapper, '刷新').trigger('click');
+  await flushPromises();
+  await button(wrapper, '保存并立即生效').trigger('click');
+  await flushPromises();
+  const request = fetcher.mock.calls.find(([path, init]) => path === '/api/baoluo/models/selection' && init?.method === 'PUT')!;
+  expect(new Headers(request[1]!.headers).get('if-match')).toBe('"selection-1"');
+  expect(wrapper.text()).toContain('权限配置已改变');
 });

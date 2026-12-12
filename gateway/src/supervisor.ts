@@ -217,6 +217,7 @@ export function tenantLaunch(
     ...managedModels.env,
     DSH_HOME: record.home,
     DSH_MODEL_ROUTING_FILE: join(dirname(config.consoleSettingsFile), 'model-routing.json'),
+    DSH_CONVERSATION_SELECTION_FILE: join(dirname(config.consoleSettingsFile), 'conversation-model-selection.json'),
     DSH_QIANWEN_KEY_FILE: join(dirname(config.consoleSettingsFile), '.qianwen-api-key'),
     // Legacy (unassigned) tenants never carry plan routes; an assigned tenant
     // replaces this with its policy's immutable key snapshot.
@@ -304,6 +305,7 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv,
     .update('\0').update(env.DEEPSEEK_REASONING_EFFORT ?? '')
     .update('\0').update(env.DSH_TENANT_RELEASE_ID ?? '')
     .update('\0').update(env.DSH_CONVERSATION_DEPLOYMENTS_FILE ?? '')
+    .update('\0').update(env.DSH_CONVERSATION_SELECTION_FILE ?? '')
     .update('\0').update(env.DSH_BAOLUO_MODEL_REVISION ?? '')
   if (conversationLive) {
     for (const part of restartModelPolicy(env)) hash.update('\0').update(part)
@@ -681,8 +683,8 @@ export class Supervisor {
         consoleRoleBases(loadConsoleState(this.config)),
       ),
       // One resolution shared with the admin console's own checks, so a role the
-      // console treats as an administrator cannot lose the model picker, and a
-      // custom role cannot gain it.
+      // console treats as an administrator keeps the admin picker even without a
+      // tenant permission entry.
       isAdmin: isAdminIn(this.config, users, user),
       // Read per start, like roles: a saved effort needs one tenant restart, not a gateway restart.
       reasoningEffort: effectiveReasoningEffort(this.config),

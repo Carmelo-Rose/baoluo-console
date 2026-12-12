@@ -20,6 +20,7 @@ import {
 } from './admin-authorization.ts'
 import { appendAudit, readAudit } from './admin-audit.ts'
 import { modelPayload, setModelCredential, setModelRoute } from './admin-models.ts'
+import { modelSelectionPayload, setModelSelection, withConversationSelectionRemoved } from './admin-model-selection.ts'
 import { deploymentPayload, publishModelPolicy, publishAllModelPolicy, withTenantModelAssignmentRemoved } from './admin-model-deployments.ts'
 import { adminRevision, registerRevisionResponse, sendRevision } from './admin-revision.ts'
 import {
@@ -664,7 +665,8 @@ async function deleteUser(context: AdminContext, name: string): Promise<DeleteRe
     throw new Error('删除标记写失败，账号未删除')
   }
   try {
-    withTenantModelAssignmentRemoved(config, name, () => applyUserDelete(config, actor, name))
+    withTenantModelAssignmentRemoved(config, name, () =>
+      withConversationSelectionRemoved(config, name, () => applyUserDelete(config, actor, name)))
   } catch (error) {
     // The row is still there. A marker left behind would lock the live account out.
     try { clearHomeDeleteFailed(config.tenantRoot, name) } catch { /* the row was not removed */ }
@@ -900,6 +902,20 @@ async function dispatchAdminRequest(
 
     if (path === `${ADMIN_PATH}/api/models` && method === 'GET') {
       sendJson(res, 200, modelPayload(config))
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/selection` && method === 'GET') {
+      sendJson(res, 200, modelSelectionPayload(config))
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/selection` && method === 'PUT') {
+      const body = await readJson(req)
+      if (body === undefined) {
+        sendJson(res, 400, { error: 'gateway admin: a JSON model-selection body is required' })
+        return
+      }
+      setModelSelection(config, context.user, body, context.supervisor)
+      sendJson(res, 200, modelSelectionPayload(config))
       return
     }
     if (path === `${ADMIN_PATH}/api/models/deployments` && method === 'GET') {
