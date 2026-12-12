@@ -130,7 +130,174 @@ async function deployment(jalen = false) {
   }
 }
 
+async function pendingOrder() {
+  const env = await deployment(true)
+  const { call, upload, received } = env
+  const path = prefix + '/jobs/' + jobId
+  expect((await call(prefix + '/jobs', 'POST', 'submitter', { ...request, revision: 1 })).ok).toBe(true)
+  expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
+  expect((await upload(1, Buffer.from('4567'))).ok).toBe(true)
+  expect((await call(path + '/submit', 'POST', 'submitter')).ok).toBe(true)
+  const ready = async (id: string, revision: number) => {
+    await vi.waitFor(async () => {
+      expect(received).toContainEqual(expect.objectContaining({ body: expect.objectContaining({
+        workspaceId: 'workspace-approved', record: expect.objectContaining({ jobId: id, stage: 'ready', revision }),
+      }) }))
+      expect((await call(prefix + '/jobs/' + id + '/directory-open', 'POST', 'operator', { kind: 'materials', revision })).ok).toBe(true)
+    })
+  }
+  await ready(jobId, 1)
+  return { ...env, ready, path }
+}
+
 describe('manual video remake', () => {
+  it('removes a cancelled order from notifications and retries the same cancellation after restart', async () => {
+    const { call, path, received, setReply, restart } = await pendingOrder()
+    const cancel = () => call(path + '/cancel', 'POST', 'submitter', { revision: 1 })
+    expect((await call(path + '/cancel', 'POST', 'submitter', { revision: 2 })).status).toBe(409)
+    expect((await call(path + '/cancel', 'POST', 'submitter', { revision: 1 }, { origin: 'https://other.invalid' })).status).toBe(403)
+    setReply({ ok: false })
+    expect(await (await cancel()).json()).toMatchObject({ id: jobId, stage: 'cancelled' })
+    const cancelled = { jobId, mode: 'product', revision: 1, stage: 'cancelled' }
+    const callbacks = () => received.filter(item => item.url === VIDEO_REMAKE_EVENT_PATH)
+      .map(item => item.body).filter(body => (body as { stage: string }).stage === 'cancelled')
+    await vi.waitFor(() => expect(callbacks()).toEqual([{ ...cancelled, sessionId: request.sessionId }]))
+    expect(await (await call(prefix + '/notifications', 'GET', undefined, undefined, bearer(notifyToken))).json()).toEqual({ jobs: [] })
+    await vi.waitFor(async () => expect((await cancel()).ok).toBe(true))
+    setReply({ ok: true })
+    vi.setSystemTime(Date.now() + 60_000)
+    restart()
+    await vi.waitFor(() => expect(callbacks().length).toBeGreaterThanOrEqual(2))
+    expect(callbacks().at(-1)).toEqual(callbacks()[0])
+    expect(received).toContainEqual(expect.objectContaining({ url: VIDEO_REMAKE_OPERATOR_EVENT_PATH,
+      body: expect.objectContaining({ record: cancelled }) }))
+    expect((await call(path + '/deliver', 'POST', 'operator', {})).ok).toBe(false)
+  })
+
+  it('confirms one outcome when the submitter cancels while the operator starts', async () => {
+    const { call, path, received } = await pendingOrder()
+    const cancel = () => call(path + '/cancel', 'POST', 'submitter', { revision: 1 })
+    const start = () => call(path + '/claim', 'POST', 'operator', { revision: 1 })
+    expect((await call(path + '/cancel', 'POST', 'other', { revision: 1 })).ok).toBe(false)
+    const [cancelled, started] = await Promise.all([cancel(), start()])
+    const result = await (await call(path + '/edit', 'GET', 'submitter')).json()
+    expect(['claimed', 'cancelled']).toContain(result.stage)
+    const won = result.stage === 'cancelled'
+    expect(cancelled.ok).toBe(won)
+    if (started.ok) expect(await started.json()).toMatchObject({ stage: result.stage })
+    if (won) expect(await (await cancel()).json()).toMatchObject({ stage: 'cancelled' })
+    else expect((await cancel()).status).toBe(409)
+    await vi.waitFor(() => {
+      expect(received).toContainEqual(expect.objectContaining({
+        url: VIDEO_REMAKE_EVENT_PATH, body: expect.objectContaining({ jobId, stage: won ? 'cancelled' : 'started' }),
+      }))
+      expect(received).toContainEqual(expect.objectContaining({
+        url: VIDEO_REMAKE_OPERATOR_EVENT_PATH, body: expect.objectContaining({
+          record: expect.objectContaining(won ? { jobId, stage: 'cancelled' } : { jobId, stage: 'ready', started: true }),
+        }),
+      }))
+    })
+    expect(received.filter(event => event.url === VIDEO_REMAKE_EVENT_PATH).map(event => event.body))
+      .not.toContainEqual(expect.objectContaining({ stage: won ? 'started' : 'cancelled' }))
+  })
+
+  it('rebuilds the work package from the original uploads and the latest successful delivery', async () => {
+    const { call, path, ready, settings, received, setReply, setOperatorReply } = await pendingOrder()
+    const work = (id: string, revision: number) => join(settings.jalen!.workDir, 'submitter', id + '-r' + revision)
+    const delivery = join(settings.deliveryDir, 'submitter')
+    mkdirSync(delivery, { recursive: true })
+    const deliver = async (id: string, revision: number, filename: string, seq: number) => {
+      writeFileSync(join(delivery, filename), filename)
+      writeFileSync(join(work(id, revision), id + '-delivery.json'), JSON.stringify({ version: 1, jobId: id, filename }))
+      setReply({ ok: true, seq })
+      await vi.waitFor(async () => expect((await call(prefix + '/jobs/' + id + '/deliver', 'POST', 'operator', {})).ok).toBe(true))
+      await vi.waitFor(() => expect(existsSync(join(work(id, revision), id + '-source-1.mp4'))).toBe(false))
+    }
+    const claim = async (id: string, revision: number) => {
+      await vi.waitFor(async () => expect(await (await call(prefix + '/jobs/' + id + '/claim', 'POST', 'operator', { revision })).json())
+        .toMatchObject({ stage: 'claimed' }))
+    }
+    await claim(jobId, 1)
+    await deliver(jobId, 1, 'v1.mp4', 8)
+    expect(await (await call(prefix + '/deliveries', 'GET', 'other')).json()).toEqual({ jobs: [] })
+    expect(await (await call(prefix + '/deliveries', 'GET', 'submitter')).json())
+      .toEqual({ jobs: [{ jobId, sessionId: request.sessionId, seq: 8 }] })
+    const first = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'
+    const declined = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc3'
+    const second = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc4'
+    const third = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc5'
+    const repair = (id: string, base = jobId, version = 1, actor = 'submitter') =>
+      call(prefix + '/jobs/' + base + '/repair', 'POST', actor, { jobId: id, deliveryVersion: version, feedback: '字幕提前半秒' })
+    expect((await repair(first, jobId, 1, 'other')).ok).toBe(false)
+    expect((await call(path + '/repair', 'POST', 'submitter', { jobId: first, deliveryVersion: 1, feedback: '  ' })).status).toBe(400)
+    renameSync(join(delivery, 'v1.mp4'), join(delivery, 'missing.mp4'))
+    try {
+      expect((await repair(first)).ok).toBe(false)
+    } finally {
+      renameSync(join(delivery, 'missing.mp4'), join(delivery, 'v1.mp4'))
+    }
+    expect((await repair(first, jobId, 2)).status).toBe(409)
+    setOperatorReply(false)
+    expect((await repair(first)).status).toBe(503)
+    setOperatorReply(true)
+    expect(await (await repair(first)).json()).toMatchObject({ id: first, stage: 'pending' })
+    await ready(first, 1)
+    expect((await repair(first)).ok).toBe(true)
+    expect((await repair(second)).status).toBe(409)
+    expect((await call(prefix + '/jobs/' + first, 'GET', 'other')).status).toBe(404)
+    const withdraw = () => call(prefix + '/jobs/' + first + '/cancel', 'POST', 'submitter', { revision: 1 })
+    expect((await withdraw()).ok).toBe(true)
+    await vi.waitFor(async () => expect((await withdraw()).ok).toBe(true))
+    expect(await (await call(path + '/preview', 'GET', 'submitter')).text()).toBe('v1.mp4')
+    expect((await repair(declined)).ok).toBe(true)
+    await ready(declined, 1)
+    expect((await call(prefix + '/jobs/' + declined + '/reject', 'POST', 'operator', { revision: 1 })).ok).toBe(true)
+    expect((await repair(second)).ok).toBe(true)
+    await ready(second, 1)
+    const round = prefix + '/jobs/' + second
+    expect(await (await call(round + '/edit', 'GET', 'submitter')).json()).toMatchObject({ editable: false })
+    expect((await call(round + '/edit', 'POST', 'submitter', {
+      editId: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc6', revision: 1, mode: 'product', notes: '',
+      files: [{ ...source, previousIndex: 0 }, { ...product, previousIndex: 1 }],
+    })).status).toBe(409)
+    const feedback = '字幕提前半秒，片尾降低音量'
+    const amend = () => call(round + '/feedback', 'POST', 'submitter', { revision: 1, feedback })
+    expect(await (await amend()).json()).toMatchObject({ revision: 2 })
+    await ready(second, 2)
+    expect(await (await amend()).json()).toMatchObject({ revision: 2 })
+    expect((await call(round + '/feedback', 'POST', 'submitter', { revision: 1, feedback: '过期修改' })).status).toBe(409)
+    expect((await call(round + '/claim', 'POST', 'operator', { revision: 1 })).status).toBe(409)
+    expect(readFileSync(join(work(second, 2), second + '-source-1.mp4'), 'utf8')).toBe('123')
+    expect(readFileSync(join(work(second, 2), second + '-source-2.mp4'), 'utf8')).toBe('v1.mp4')
+    expect(JSON.parse(readFileSync(join(work(second, 2), second + '-request.json'), 'utf8'))).toMatchObject({
+      repair: { rootJobId: jobId, baseJobId: jobId, baseVersion: 1, feedback },
+      previousDelivery: { index: 2, fileName: 'v1.mp4', path: second + '-source-2.mp4' },
+    })
+    expect(received).toContainEqual(expect.objectContaining({ body: expect.objectContaining({
+      sessionId: request.sessionId, jobId: second, stage: 'updated', revision: 2,
+      repair: { rootJobId: jobId, baseJobId: jobId, baseVersion: 1, feedback },
+    }) }))
+    await claim(second, 2)
+    expect((await call(round + '/feedback', 'POST', 'submitter', { revision: 2, feedback: '片尾静音' })).status).toBe(409)
+    expect((await call(round + '/cancel', 'POST', 'submitter', { revision: 2 })).status).toBe(409)
+    expect((await call(round + '/deliver', 'POST', 'operator', {})).status).toBe(409)
+    writeFileSync(join(work(second, 2), second + '-delivery.json'), JSON.stringify({ version: 1, jobId: second, filename: 'v1.mp4' }))
+    await vi.waitFor(async () => expect(await (await call(round + '/deliver', 'POST', 'operator', {})).json())
+      .toMatchObject({ error: expect.stringContaining('另存') }))
+    expect(await (await call(path + '/preview', 'GET', 'submitter')).text()).toBe('v1.mp4')
+    await deliver(second, 2, 'v2.mp4', 19)
+    expect(await (await call(prefix + '/deliveries', 'GET', 'submitter')).json())
+      .toEqual({ jobs: [{ jobId: second, sessionId: request.sessionId, seq: 19 }] })
+    expect((await call(round + '/seen', 'POST', 'other')).ok).toBe(false)
+    expect((await call(round + '/seen', 'POST', 'submitter')).ok).toBe(true)
+    expect(await (await call(prefix + '/deliveries', 'GET', 'submitter')).json()).toEqual({ jobs: [] })
+    expect((await repair(third)).status).toBe(409)
+    expect((await repair(third, second, 2)).ok).toBe(true)
+    await ready(third, 1)
+    expect(readFileSync(join(work(third, 1), third + '-source-2.mp4'), 'utf8')).toBe('v2.mp4')
+    expect(existsSync(join(work(third, 1), third + '-source-3.mp4'))).toBe(false)
+  })
+
   it('accepts a person-only request and rejects missing or extra image roles', async () => {
     const { call, upload, received } = await deployment(true)
     const person = { role: 'person', name: '人物.png', size: 4, mediaType: 'image/png' }
@@ -503,9 +670,9 @@ describe('manual video remake', () => {
     expect(existsSync(join(material, `${jobId}-source-1.mp4`))).toBe(true)
     await vi.waitFor(() => expect(received).toHaveLength(5))
     expect(received[3]?.body).toEqual({ jobId, sessionId: request.sessionId, mode: 'product',
-      stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter' })
+      stage: 'delivered', deliveryVersion: 1, filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter' })
     expect(received[4]?.body).toEqual({ workspaceId: 'workspace-approved', date, record: {
-      jobId, mode: 'product', stage: 'delivered', filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter',
+      jobId, mode: 'product', stage: 'delivered', deliveryVersion: 1, filename: '07-终稿.mp4', directory: 'Q:\\成片\\submitter',
     } })
     vi.setSystemTime(new Date(2026, 11, 5, 0, 20))
     setOperatorReply(true)

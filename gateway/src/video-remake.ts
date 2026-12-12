@@ -2,7 +2,7 @@
 
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, createWriteStream, mkdirSync, realpathSync } from 'node:fs'
-import { lstat, open, readFile, rename, rm, stat } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, extname, join, win32 } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
@@ -19,7 +19,7 @@ import { VideoRemakeFolderTickets } from './video-remake-folders.ts'
 import { VIDEO_REMAKE_INBOX } from './video-remake-inbox.ts'
 import {
   cleanTenantWork, overlappingRoots, publishWorkPackage, realpath, VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyPath, videoRemakeLocalDate,
-  windowsDriveDirectory, workDirectoryParts,
+  windowsDriveDirectory, workDirectoryParts, type WorkRepair,
 } from './video-remake-jalen.ts'
 
 const API = '/api/video-remake'
@@ -35,7 +35,7 @@ const MAX_FILES = 16
 const NOTIFICATION_LIMIT = 200
 const OUTBOX_RETRY_MS = 15_000
 const OUTBOX_BATCH = 24
-const JOB_ROUTE = /^\/api\/video-remake\/jobs\/([^/]+)(?:\/(claim|submit|deliver|reject|reply|preview|delivery-target|directory-open|files\/([0-9]{1,2})))?$/
+const JOB_ROUTE = /^\/api\/video-remake\/jobs\/([^/]+)(?:\/(claim|submit|deliver|reject|reply|cancel|repair|feedback|seen|preview|delivery-target|directory-open|files\/([0-9]{1,2})))?$/
 const DIRECTORY_TICKET_ROUTE = /^\/api\/video-remake\/directory-open\/([a-f0-9]{64})$/
 const EDIT_ROUTE = /^\/api\/video-remake\/jobs\/([^/]+)\/edit(?:\/([^/]+)\/(commit|files\/([0-9]{1,2})))?$/
 const VIDEO_TYPES: Readonly<Record<string, string>> = {
@@ -45,7 +45,7 @@ const IMAGE_TYPES: Readonly<Record<string, string>> = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', avif: 'image/avif',
 }
 
-type Stage = 'staging' | 'submitting' | 'pending' | 'claimed' | 'delivering' | 'delivered' | 'rejected'
+type Stage = 'staging' | 'submitting' | 'pending' | 'claimed' | 'delivering' | 'delivered' | 'rejected' | 'cancelled'
 type Mode = 'product' | 'person' | 'both'
 type Role = 'source' | 'product' | 'person'
 interface Material { role: Role; name: string; size: number; mediaType: string }
@@ -79,6 +79,13 @@ interface JobRow {
   operator_principal: string | null
   filename: string | null
   directory: string | null
+  repair: string | null
+  root_job_id: string | null
+  base_job_id: string | null
+  base_version: number | null
+  previous_delivery_index: number | null
+  delivery_version: number | null
+  cancel_sync_required: number
 }
 interface Account { name: string; principal: string }
 /** New or recreated gateway accounts have UUIDs; the reserved legacy value keeps old accounts' jobs distinct. */
@@ -98,7 +105,7 @@ interface JalenJob {
   delivery_client_dir: string
   date: string
   submitted_at: string
-  phase: 'waiting' | 'ready' | 'delivered' | 'rejected'
+  phase: 'waiting' | 'ready' | 'delivered' | 'rejected' | 'cancelled'
   ready_revision: number | null
   tenant_revision: number | null
   start_synced: number
@@ -178,6 +185,45 @@ function parseReplyMessage(raw: unknown): string {
     throw new VideoRemakeError(400, '请填写 1 到 2000 字的回复')
   }
   return message
+}
+
+function parseFeedback(value: unknown): string {
+  if (typeof value !== 'string') throw new VideoRemakeError(400, '请填写 1 到 2000 字的修改点')
+  const feedback = value.trim()
+  if (feedback.length < 1 || feedback.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(feedback)) {
+    throw new VideoRemakeError(400, '请填写 1 到 2000 字的修改点')
+  }
+  return feedback
+}
+
+function parseRepairRequest(raw: unknown): { jobId: string; deliveryVersion: number; feedback: string } {
+  if (!isRecord(raw) || typeof raw.jobId !== 'string' || !JOB_ID.test(raw.jobId) || !isRevision(raw.deliveryVersion)) {
+    throw new VideoRemakeError(400, '返修信息不正确')
+  }
+  return { jobId: raw.jobId, deliveryVersion: raw.deliveryVersion, feedback: parseFeedback(raw.feedback) }
+}
+
+function parseFeedbackUpdate(raw: unknown): { revision: number; feedback: string } {
+  if (!isRecord(raw) || !isRevision(raw.revision) || raw.revision === Number.MAX_SAFE_INTEGER) {
+    throw new VideoRemakeError(400, '修改信息不正确')
+  }
+  return { revision: raw.revision, feedback: parseFeedback(raw.feedback) }
+}
+
+function parseOptionalRevision(raw: unknown): number | undefined {
+  if (raw === undefined) return undefined
+  if (!isRecord(raw)) throw new VideoRemakeError(400, '任务版本不正确')
+  if (raw.revision === undefined) return undefined
+  if (!isRevision(raw.revision)) throw new VideoRemakeError(400, '任务版本不正确')
+  return raw.revision
+}
+
+function storedRepair(job: Pick<JobRow, 'repair'>): WorkRepair | undefined {
+  if (job.repair === null) return undefined
+  const value: unknown = JSON.parse(job.repair)
+  if (!isRecord(value) || typeof value.rootJobId !== 'string' || typeof value.baseJobId !== 'string'
+    || !isRevision(value.baseVersion) || typeof value.feedback !== 'string') throw new Error('invalid video remake repair metadata')
+  return { rootJobId: value.rootJobId, baseJobId: value.baseJobId, baseVersion: value.baseVersion, feedback: value.feedback }
 }
 
 function parseContents(raw: Record<string, unknown>, settings: VideoRemakeConfig): RequestContents {
@@ -352,11 +398,20 @@ export class VideoRemake {
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS jobs ('
       + 'id TEXT PRIMARY KEY, owner TEXT NOT NULL, principal TEXT NOT NULL, session_id TEXT NOT NULL, mode TEXT NOT NULL, notes TEXT NOT NULL, '
       + 'files TEXT NOT NULL, created_at TEXT NOT NULL, staging_activity_at TEXT, stage TEXT NOT NULL, '
-      + 'operator TEXT, operator_principal TEXT, filename TEXT, directory TEXT) STRICT; '
+      + 'operator TEXT, operator_principal TEXT, filename TEXT, directory TEXT, repair TEXT, root_job_id TEXT, base_job_id TEXT, '
+      + 'base_version INTEGER, previous_delivery_index INTEGER, delivery_version INTEGER, '
+      + 'cancel_sync_required INTEGER NOT NULL DEFAULT 0) STRICT; '
       + 'CREATE INDEX IF NOT EXISTS remake_jobs_stage ON jobs(stage, created_at);')
     const jobColumns = this.db.prepare('PRAGMA table_info(jobs)').all()
     if (!jobColumns.some(column => column.name === 'staging_activity_at')) this.db.exec('ALTER TABLE jobs ADD COLUMN staging_activity_at TEXT')
     if (!jobColumns.some(column => column.name === 'revision')) this.db.exec('ALTER TABLE jobs ADD COLUMN revision INTEGER')
+    for (const [column, type] of Object.entries({ repair: 'TEXT', root_job_id: 'TEXT', base_job_id: 'TEXT', base_version: 'INTEGER',
+      previous_delivery_index: 'INTEGER', delivery_version: 'INTEGER',
+      cancel_sync_required: 'INTEGER NOT NULL DEFAULT 0' })) {
+      if (!jobColumns.some(value => value.name === column)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${column} ${type}`)
+    }
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS remake_one_active_repair ON jobs(root_job_id) "
+      + "WHERE root_job_id IS NOT NULL AND stage IN ('staging','submitting','pending','claimed','delivering')")
     this.db.exec('CREATE TABLE IF NOT EXISTS jalen_jobs ('
       + 'job_id TEXT PRIMARY KEY, operator TEXT NOT NULL, principal TEXT NOT NULL, workspace_id TEXT NOT NULL, '
       + 'work_dir TEXT NOT NULL, work_client_dir TEXT NOT NULL, delivery_dir TEXT NOT NULL, delivery_client_dir TEXT NOT NULL, '
@@ -379,11 +434,17 @@ export class VideoRemake {
     this.db.exec('CREATE TABLE IF NOT EXISTS remake_cleanup (job_id TEXT PRIMARY KEY) STRICT')
     this.db.exec('CREATE TABLE IF NOT EXISTS remake_replies ('
       + 'reply_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, message TEXT NOT NULL, replied_at TEXT NOT NULL, '
-      + 'sender TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL) STRICT; '
+      + 'sender TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, repair TEXT) STRICT; '
       + 'CREATE INDEX IF NOT EXISTS remake_replies_pending ON remake_replies(job_id) WHERE synced = 0')
     const replyColumns = this.db.prepare('PRAGMA table_info(remake_replies)').all()
     if (!replyColumns.some(column => column.name === 'revision')) this.db.exec('ALTER TABLE remake_replies ADD COLUMN revision INTEGER')
     if (!replyColumns.some(column => column.name === 'mode')) this.db.exec('ALTER TABLE remake_replies ADD COLUMN mode TEXT')
+    if (!replyColumns.some(column => column.name === 'repair')) this.db.exec('ALTER TABLE remake_replies ADD COLUMN repair TEXT')
+    this.db.exec('CREATE TABLE IF NOT EXISTS remake_feedback_versions (job_id TEXT NOT NULL, revision INTEGER NOT NULL, '
+      + 'feedback TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (job_id, revision)) STRICT; '
+      + 'CREATE TABLE IF NOT EXISTS remake_deliveries (job_id TEXT PRIMARY KEY, root_job_id TEXT NOT NULL, '
+      + 'session_id TEXT NOT NULL, seq INTEGER, version INTEGER NOT NULL, created_at TEXT NOT NULL, seen_at TEXT) STRICT; '
+      + 'CREATE INDEX IF NOT EXISTS remake_deliveries_unread ON remake_deliveries(session_id, seen_at) WHERE seen_at IS NULL')
     this.scheduleOutbox(0)
   }
 
@@ -443,6 +504,11 @@ export class VideoRemake {
     const submits = actor !== undefined && this.canSubmit(actor)
     const operates = actor !== undefined && actor.principal !== `legacy:${actor.name}` && this.settings.operators.includes(actor.name)
     if (path === API + '/access' && method === 'GET') { sendJson(res, 200, { submit: submits, operator: operates }); return }
+    if (path === API + '/deliveries' && method === 'GET') {
+      if (actor === undefined) throw new VideoRemakeError(401, '请先登录')
+      sendJson(res, 200, { jobs: this.unreadDeliveries(actor) })
+      return
+    }
     if (path === API + '/notifications' && method === 'GET') {
       if (!bearerMatches(req.headers.authorization, await credential(this.settings.notificationTokenFile))) {
         throw new VideoRemakeError(401, 'unauthorized')
@@ -510,6 +576,41 @@ export class VideoRemake {
     const id = match?.[1]
     if (id === undefined || !JOB_ID.test(id)) throw new VideoRemakeError(404, 'not found')
     const action = match?.[2]
+    if (action === 'repair' && method === 'POST' && submits && actor !== undefined) {
+      assertSameOrigin(req.headers, method)
+      const input = parseRepairRequest(await readJson(req))
+      this.assertCurrent(actor)
+      this.assertCanSubmit(actor)
+      const root = this.rootFor(this.ownedJob(id, actor))
+      const result = await this.exclusive('repair-root:' + root,
+        () => this.exclusive(input.jobId, () => this.createRepair(id, actor, input)))
+      sendJson(res, 200, result)
+      return
+    }
+    if (action === 'cancel' && method === 'POST' && submits && actor !== undefined) {
+      assertSameOrigin(req.headers, method)
+      const body = req.headers['content-type'] === undefined ? undefined : await readJson(req)
+      const revision = parseOptionalRevision(body)
+      const result = this.ownedJob(id, actor).stage === 'cancelled'
+        ? await this.cancel(id, actor, revision)
+        : await this.exclusive(id, () => this.cancel(id, actor, revision))
+      sendJson(res, 200, result)
+      return
+    }
+    if (action === 'feedback' && method === 'POST' && submits && actor !== undefined) {
+      assertSameOrigin(req.headers, method)
+      const input = parseFeedbackUpdate(await readJson(req))
+      const result = await this.exclusive(id, () => this.updateRepairFeedback(id, actor, input))
+      sendJson(res, 200, result)
+      return
+    }
+    if (action === 'seen' && method === 'POST' && actor !== undefined) {
+      assertSameOrigin(req.headers, method)
+      this.markDeliverySeen(id, actor)
+      res.writeHead(204, { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+      res.end()
+      return
+    }
     if (action === 'directory-open' && operates && actor !== undefined) {
       const owner = JSON.stringify([id, actor.name, actor.principal])
       if (method === 'GET') {
@@ -646,6 +747,30 @@ export class VideoRemake {
     return this.db.prepare('SELECT * FROM jalen_jobs WHERE job_id = ?').get(id) as JalenJob | undefined
   }
 
+  private rootFor(job: JobRow): string { return job.root_job_id ?? job.id }
+
+  private deliveryVersion(job: JobRow): number {
+    if (job.delivery_version !== null) return job.delivery_version
+    if (job.repair !== null && job.base_version !== null) return job.base_version + 1
+    return 1
+  }
+
+  private unreadDeliveries(actor: Account): object[] {
+    const rows = this.db.prepare('SELECT d.job_id, d.session_id, d.seq FROM remake_deliveries d '
+      + 'JOIN jobs j ON j.id = d.job_id WHERE j.owner = ? AND j.principal = ? AND j.stage = \'delivered\' '
+      + 'AND d.seen_at IS NULL ORDER BY d.version DESC, d.created_at DESC').all(actor.name, actor.principal) as Array<{
+        job_id: string; session_id: string; seq: number | null
+      }>
+    return rows.map(row => ({ jobId: row.job_id, sessionId: row.session_id, seq: row.seq }))
+  }
+
+  private markDeliverySeen(id: string, actor: Account): void {
+    const job = this.ownedJob(id, actor)
+    if (job.stage !== 'delivered') throw new VideoRemakeError(409, '成片尚未交付')
+    this.db.prepare('UPDATE remake_deliveries SET seen_at = COALESCE(seen_at, ?) WHERE job_id = ?')
+      .run(new Date().toISOString(), id)
+  }
+
   private routedTo(target: JalenJob, actor: Account): boolean {
     const active = this.settings.jalen
     return active !== undefined && target.operator === actor.name && target.principal === actor.principal
@@ -665,7 +790,7 @@ export class VideoRemake {
     this.assertCurrent({ name: job.owner, principal: job.principal })
     const target = this.jalenJob(id)
     if (job.stage === 'staging' || job.stage === 'submitting'
-      || (target !== undefined && (target.phase === 'waiting' || !this.routedTo(target, actor)))
+      || (target !== undefined && ((target.phase === 'waiting' && job.stage !== 'cancelled') || !this.routedTo(target, actor)))
       || (job.operator !== null && (job.operator !== actor.name || job.operator_principal !== actor.principal))) {
       throw new VideoRemakeError(404, '任务不存在')
     }
@@ -689,17 +814,22 @@ export class VideoRemake {
   }
 
   private editView(job: JobRow, actor: Account): object {
+    const repair = storedRepair(job)
     return { jobId: job.id, revision: job.revision, stage: job.stage,
-      editable: job.revision !== null && job.stage === 'pending' && this.canSubmit(actor),
+      editable: job.repair === null && job.revision !== null && job.stage === 'pending' && this.canSubmit(actor),
       mode: job.mode, notes: job.notes, files: this.files(job),
+      ...(repair === undefined ? {} : { repair }),
     }
   }
 
   private view(job: JobRow): object {
     const target = this.jalenJob(job.id)
+    const repair = storedRepair(job)
     return { id: job.id, submitter: job.owner, mode: job.mode, notes: job.notes, files: this.files(job),
       createdAt: target?.submitted_at ?? job.created_at, stage: job.stage, filename: job.filename, directory: job.directory,
       ...(job.revision === null ? {} : { revision: job.revision }),
+      ...(job.delivery_version === null ? {} : { deliveryVersion: job.delivery_version }),
+      ...(repair === undefined ? {} : { repair }),
       ...(target === undefined ? {} : { workDirectory: win32.join(target.work_client_dir,
         ...workDirectoryParts(job.id, target.tenant_folder, job.revision)) }) }
   }
@@ -741,11 +871,11 @@ export class VideoRemake {
   }
 
   private startJob(actor: Account, input: JobInput): object {
+    if (this.busy.has(input.jobId)) throw new VideoRemakeError(409, '此任务正在更新，请稍后重试')
     const existing = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(input.jobId) as JobRow | undefined
     const files = JSON.stringify(input.files)
     if (existing !== undefined) {
       if (existing.owner !== actor.name || existing.principal !== actor.principal) throw new VideoRemakeError(404, '任务不存在')
-      if (this.busy.has(input.jobId)) throw new VideoRemakeError(409, '此任务正在更新，请稍后重试')
       if (existing.session_id !== input.sessionId || existing.mode !== input.mode || existing.notes !== input.notes
         || existing.files !== files) throw new VideoRemakeError(409, '任务内容已经变更，请重新提交')
       if (existing.stage === 'staging') this.touchStaging(existing.id)
@@ -757,6 +887,205 @@ export class VideoRemake {
     this.db.prepare('INSERT INTO jobs (id, owner, principal, session_id, mode, notes, files, created_at, stage, revision) VALUES (?,?,?,?,?,?,?,?,?,?)')
       .run(input.jobId, actor.name, actor.principal, input.sessionId, input.mode, input.notes, files, new Date().toISOString(), 'staging', input.revisioned ? 1 : null)
     return { id: input.jobId, stage: 'staging' }
+  }
+
+  private async createRepair(baseId: string, actor: Account,
+    input: { jobId: string; deliveryVersion: number; feedback: string }): Promise<object> {
+    this.assertCurrent(actor)
+    this.assertCanSubmit(actor)
+    const existing = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(input.jobId) as JobRow | undefined
+    if (existing !== undefined) {
+      if (existing.owner !== actor.name || existing.principal !== actor.principal || existing.base_job_id !== baseId
+        || existing.base_version !== input.deliveryVersion || existing.repair === null || existing.root_job_id === null) {
+        throw new VideoRemakeError(409, '返修编号已用于其他任务')
+      }
+      const firstFeedback = this.db.prepare('SELECT feedback FROM remake_feedback_versions WHERE job_id = ? AND revision = 1')
+        .get(input.jobId)?.feedback
+      const repair = storedRepair(existing)
+      if (firstFeedback !== input.feedback || repair?.rootJobId !== existing.root_job_id) {
+        throw new VideoRemakeError(409, '返修内容已经变更，请使用同一份请求重试')
+      }
+      if (existing.stage === 'submitting') await this.finishSubmission(existing)
+      this.scheduleOutbox(0)
+      return { id: existing.id, stage: this.job(existing.id).stage }
+    }
+
+    const base = this.ownedJob(baseId, actor)
+    if (base.stage !== 'delivered' || base.delivery_version === null || base.delivery_version !== input.deliveryVersion) {
+      throw new VideoRemakeError(409, '只有最新已交付的成片可以返修，请刷新后重试')
+    }
+    if (base.delivery_version === Number.MAX_SAFE_INTEGER) throw new VideoRemakeError(409, '交付版本已达上限，无法继续返修')
+    const rootJobId = this.rootFor(base)
+    const latest = this.db.prepare("SELECT id, delivery_version FROM jobs WHERE stage = 'delivered' "
+      + 'AND (id = ? OR root_job_id = ?) ORDER BY delivery_version DESC, created_at DESC LIMIT 1').get(rootJobId, rootJobId)
+    if (latest?.id !== base.id || latest.delivery_version !== base.delivery_version) {
+      throw new VideoRemakeError(409, '已有更新的成片，请从最新成片申请返修')
+    }
+    const active = this.db.prepare("SELECT id FROM jobs WHERE root_job_id = ? "
+      + "AND stage IN ('staging','submitting','pending','claimed','delivering') LIMIT 1").get(rootJobId)
+    if (active !== undefined) throw new VideoRemakeError(409, '当前已有一轮返修，请等待完成或撤回')
+    const baseTarget = this.jalenJob(base.id)
+    if (baseTarget === undefined || baseTarget.session_id === null) {
+      throw new VideoRemakeError(409, '原负责人工作区尚未确认交付，暂不能返修')
+    }
+    const baseOperator = this.account(baseTarget.operator)
+    if (baseOperator === undefined || !this.routedTo(baseTarget, baseOperator)) {
+      throw new VideoRemakeError(409, '原负责人工作区已不可用，暂不能返修')
+    }
+    try {
+      await this.postCallback(baseOperator, VIDEO_REMAKE_OPERATOR_EVENT_PATH,
+        { workspaceId: baseTarget.workspace_id, checkWorkspace: true },
+        () => this.assertOperatorDispatch(base, baseTarget, baseOperator))
+    } catch (error) {
+      if (!(error instanceof VideoRemakeError)) throw error
+      throw new VideoRemakeError(503, '暂时无法联系原负责人工作区，请稍后重试或联系管理员')
+    }
+
+    const originalJob = this.ownedJob(rootJobId, actor)
+    const sourceRefs = this.materialRefs(originalJob)
+    const original = this.files(originalJob).map((file, index) => {
+      const ref = sourceRefs[index]
+      if (ref === undefined) throw new Error('video remake original material reference missing')
+      return { file, source: join(this.settings.stateDir, 'materials', originalJob.id, ref) }
+    })
+    const deliveryDirectory = baseTarget.delivery_dir
+    if (base.filename === null || !safeFileName(base.filename) || !/\.mp4$/iu.test(base.filename)) {
+      throw new VideoRemakeError(409, '最近成片记录无效，暂不能返修')
+    }
+    const delivered = await this.deliveryFile(deliveryDirectory, base.filename)
+    if (delivered.entry.size > this.settings.maxSourceBytes) throw new VideoRemakeError(413, '最近成片超过返修素材大小限制')
+    const previous: Material = { role: 'source', name: base.filename, size: delivered.entry.size, mediaType: 'video/mp4' }
+    const files = [...original.map(item => item.file), previous]
+    if (files.reduce((total, file) => total + file.size, 0) > this.settings.maxJobBytes) {
+      throw new VideoRemakeError(413, '原始素材和最近成片总大小超过限制')
+    }
+    const repair: WorkRepair = { rootJobId, baseJobId: base.id, baseVersion: base.delivery_version, feedback: input.feedback }
+    const repairJson = JSON.stringify(repair)
+    const filesJson = JSON.stringify(files)
+    const materialDirectory = join(this.settings.stateDir, 'materials', input.jobId)
+    let ownsMaterialDirectory = false
+    try {
+      if (this.db.prepare('SELECT 1 FROM jobs WHERE id = ?').get(input.jobId) !== undefined) {
+        throw new VideoRemakeError(409, '返修编号已用于其他任务')
+      }
+      await mkdir(join(this.settings.stateDir, 'materials'), { recursive: true, mode: 0o700 })
+      await mkdir(materialDirectory, { mode: 0o700 })
+      ownsMaterialDirectory = true
+      for (const [index, item] of original.entries()) {
+        const info = await lstat(item.source).catch(() => undefined)
+        if (info?.isFile() !== true || info.size !== item.file.size) throw new VideoRemakeError(409, '原始素材已不可用，暂不能返修')
+        const destination = join(materialDirectory, String(index))
+        await copyFile(item.source, destination)
+        const copied = await lstat(destination)
+        if (!copied.isFile() || copied.size !== item.file.size) throw new Error('video remake original material copy differs')
+      }
+      const previousIndex = files.length - 1
+      const previousPath = join(materialDirectory, String(previousIndex))
+      const sourceAfter = await lstat(delivered.path).catch(() => undefined)
+      if (sourceAfter?.isFile() !== true || sourceAfter.size !== delivered.entry.size
+        || sourceAfter.dev !== delivered.entry.dev || sourceAfter.ino !== delivered.entry.ino) {
+        throw new VideoRemakeError(409, '最近成片已变化，请刷新后重试')
+      }
+      await copyFile(delivered.path, previousPath)
+      const copiedPrevious = await lstat(previousPath)
+      if (!copiedPrevious.isFile() || copiedPrevious.size !== previous.size) throw new Error('video remake latest delivery copy differs')
+
+      this.assertOperatorDispatch(base, baseTarget, baseOperator)
+      this.assertCanSubmit(actor)
+      if (this.db.prepare("SELECT 1 FROM jobs WHERE root_job_id = ? AND stage IN "
+        + "('staging','submitting','pending','claimed','delivering') LIMIT 1").get(rootJobId) !== undefined) {
+        throw new VideoRemakeError(409, '当前已有一轮返修，请等待完成或撤回')
+      }
+      const createdAt = new Date().toISOString()
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        this.db.prepare('INSERT INTO jobs (id, owner, principal, session_id, mode, notes, files, created_at, stage, revision, '
+          + 'repair, root_job_id, base_job_id, base_version, previous_delivery_index, delivery_version) '
+          + 'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)')
+          .run(input.jobId, actor.name, actor.principal, base.session_id, base.mode, base.notes, filesJson, createdAt, 'submitting', 1,
+            repairJson, rootJobId, base.id, base.delivery_version, previousIndex)
+        this.recordRevision(input.jobId, 1, filesJson, files.map((_, index) => String(index)))
+        this.db.prepare('INSERT INTO remake_feedback_versions (job_id, revision, feedback, created_at) VALUES (?,?,?,?)')
+          .run(input.jobId, 1, input.feedback, createdAt)
+        this.db.prepare('INSERT INTO jalen_jobs (job_id, operator, principal, workspace_id, work_dir, work_client_dir, '
+          + 'delivery_dir, delivery_client_dir, date, submitted_at, phase, session_id, tenant_folder, tenant_name) '
+          + "VALUES (?,?,?,?,?,?,?,?,?,?,'waiting',?,?,?)")
+          .run(input.jobId, baseTarget.operator, baseTarget.principal, baseTarget.workspace_id, baseTarget.work_dir,
+            baseTarget.work_client_dir, baseTarget.delivery_dir, baseTarget.delivery_client_dir, videoRemakeLocalDate(new Date()),
+            createdAt, null, baseTarget.tenant_folder, baseTarget.tenant_name)
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
+      }
+    } catch (error) {
+      if (ownsMaterialDirectory && this.db.prepare('SELECT 1 FROM jobs WHERE id = ?').get(input.jobId) === undefined) {
+        await rm(materialDirectory, { recursive: true, force: true })
+      }
+      throw error
+    }
+    try { await this.finishSubmission(this.job(input.jobId)) } finally { this.scheduleOutbox(0) }
+    return { id: input.jobId, stage: this.job(input.jobId).stage }
+  }
+
+  private async cancel(id: string, actor: Account, revision: number | undefined): Promise<object> {
+    const job = this.ownedJob(id, actor)
+    if (revision !== undefined && job.revision !== revision) throw new VideoRemakeError(409, '任务内容已更新，请刷新后撤回')
+    if (job.stage !== 'pending' && job.stage !== 'cancelled') {
+      throw new VideoRemakeError(409, job.stage === 'claimed' || job.stage === 'delivering'
+        ? '任务已经开工，无法取消' : '当前任务无法取消')
+    }
+    if (job.stage !== 'cancelled') {
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        const changed = this.db.prepare("UPDATE jobs SET stage = 'cancelled', cancel_sync_required = 1 "
+          + "WHERE id = ? AND stage = 'pending'").run(id)
+        if (changed.changes !== 1) throw new VideoRemakeError(409, '任务状态已变化，请刷新后重试')
+        this.db.prepare('UPDATE jalen_jobs SET retry_at = 0, attempts = 0 WHERE job_id = ?').run(id)
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
+      }
+    }
+    this.scheduleOutbox(0)
+    return { id, stage: 'cancelled' }
+  }
+
+  private async updateRepairFeedback(id: string, actor: Account, input: { revision: number; feedback: string }): Promise<object> {
+    let job = this.ownedJob(id, actor)
+    const repair = storedRepair(job)
+    if (repair === undefined) throw new VideoRemakeError(404, '返修任务不存在')
+    const nextRevision = input.revision + 1
+    const prior = this.db.prepare('SELECT feedback FROM remake_feedback_versions WHERE job_id = ? AND revision = ?')
+      .get(id, nextRevision)?.feedback
+    if (prior !== undefined) {
+      if (prior !== input.feedback) throw new VideoRemakeError(409, '该修改版本已经用于其他内容')
+      this.scheduleOutbox(0)
+      return { id, stage: job.stage, revision: nextRevision }
+    }
+    if (job.stage !== 'pending') throw new VideoRemakeError(409, '返修已开工或结束，修改点已锁定')
+    if (job.revision === null || job.revision !== input.revision) throw new VideoRemakeError(409, '修改点版本已变化，请刷新后重试')
+    const updated: WorkRepair = { ...repair, feedback: input.feedback }
+    const files = job.files
+    const refs = this.materialRefs(job)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const changed = this.db.prepare("UPDATE jobs SET repair = ?, revision = ? WHERE id = ? "
+        + "AND stage = 'pending' AND revision = ?").run(JSON.stringify(updated), nextRevision, id, input.revision)
+      if (changed.changes !== 1) throw new VideoRemakeError(409, '返修已开工或修改点已更新')
+      this.recordRevision(id, nextRevision, files, refs)
+      this.db.prepare('INSERT INTO remake_feedback_versions (job_id, revision, feedback, created_at) VALUES (?,?,?,?)')
+        .run(id, nextRevision, input.feedback, new Date().toISOString())
+      this.db.prepare('UPDATE jalen_jobs SET retry_at = 0, attempts = 0 WHERE job_id = ?').run(id)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    job = this.job(id)
+    this.scheduleOutbox(0)
+    return { id, stage: job.stage, revision: job.revision }
   }
 
   private touchStaging(id: string): void {
@@ -815,7 +1144,7 @@ export class VideoRemake {
 
   private assertEditable(job: JobRow, actor: Account, revision: number): void {
     this.assertCanSubmit(actor)
-    if (job.revision === null || job.stage !== 'pending') throw new VideoRemakeError(409, '当前工单无法修改')
+    if (job.repair !== null || job.revision === null || job.stage !== 'pending') throw new VideoRemakeError(409, '当前工单无法修改')
     if (job.revision !== revision) throw new VideoRemakeError(409, '工单内容已更新，请重新打开')
   }
 
@@ -1029,6 +1358,7 @@ export class VideoRemake {
 
   private async claim(id: string, actor: Account, revision: number | undefined): Promise<object> {
     const job = this.operatorJob(id, actor)
+    if (job.stage === 'cancelled') return { id, stage: 'cancelled' }
     if (job.stage === 'rejected') throw new VideoRemakeError(409, '任务已拒接')
     if (job.revision !== null && job.revision !== revision) throw new VideoRemakeError(409, '任务已更新，请刷新后开工')
     const version = job.revision === null ? {} : { revision: job.revision }
@@ -1060,6 +1390,7 @@ export class VideoRemake {
     }
     this.assertOperatorDispatch(job, target, operator)
     if (job.revision !== null && job.revision !== revision) throw new VideoRemakeError(409, '工单版本已变化')
+    if (job.stage === 'cancelled') throw new VideoRemakeError(409, '任务已撤回')
     if (job.stage === 'rejected') return
     if (job.stage !== 'pending' && job.stage !== 'claimed') throw new VideoRemakeError(409, '当前任务无法拒接')
     this.db.exec('BEGIN IMMEDIATE')
@@ -1076,6 +1407,7 @@ export class VideoRemake {
 
   private enqueueReply(id: string, actor: Account, message: string): string {
     const job = this.operatorJob(id, actor)
+    if (job.stage === 'cancelled') throw new VideoRemakeError(409, '任务已撤回')
     if (job.stage === 'rejected') throw new VideoRemakeError(409, '任务已拒接')
     const target = this.jalenJob(id)
     if (target === undefined || target.session_id === null || !this.routedTo(target, actor)) {
@@ -1087,8 +1419,8 @@ export class VideoRemake {
     }
     const replyId = randomUUID()
     const repliedAt = new Date().toISOString()
-    this.db.prepare('INSERT INTO remake_replies (reply_id, job_id, message, replied_at, sender, synced, created_at, revision, mode) '
-      + 'VALUES (?,?,?,?,?,0,?,?,?)').run(replyId, id, message, repliedAt, actor.name, repliedAt, job.revision, job.mode)
+    this.db.prepare('INSERT INTO remake_replies (reply_id, job_id, message, replied_at, sender, synced, created_at, revision, mode, repair) '
+      + 'VALUES (?,?,?,?,?,0,?,?,?,?)').run(replyId, id, message, repliedAt, actor.name, repliedAt, job.revision, job.mode, job.repair)
     this.db.prepare('UPDATE jalen_jobs SET retry_at = 0, attempts = 0 WHERE job_id = ?').run(id)
     this.scheduleOutbox(0)
     return replyId
@@ -1110,6 +1442,7 @@ export class VideoRemake {
 
   private async deliver(id: string, { account: operator, verifyOnGateway }: DeliveryActor, requestedFilename?: string): Promise<object> {
     const job = this.operatorJob(id, operator)
+    if (job.stage === 'cancelled') throw new VideoRemakeError(409, '任务已撤回')
     if (job.stage === 'rejected') throw new VideoRemakeError(409, '任务已拒接')
     if (job.stage === 'pending') throw new VideoRemakeError(409, '请先领取任务')
     if (job.stage === 'delivered') {
@@ -1125,6 +1458,12 @@ export class VideoRemake {
     const filename = recordedFilename ?? requestedFilename
     if (filename === undefined) throw new VideoRemakeError(400, '请提供此任务的终稿文件名')
     if (job.stage === 'delivering' && job.filename !== filename) throw new VideoRemakeError(409, '请用同一个终稿重试交付')
+    if (job.repair !== null && job.base_job_id !== null) {
+      const baseFilename = this.job(job.base_job_id).filename
+      if (baseFilename !== null && baseFilename.toLowerCase() === filename.toLowerCase()) {
+        throw new VideoRemakeError(409, '返修成片请另存为新文件名，不能覆盖上一版')
+      }
+    }
     const directory = job.directory ?? target?.delivery_client_dir ?? this.settings.deliveryDir
     if (verifyOnGateway) await this.deliveryFile(target?.delivery_dir ?? directory, filename)
     this.assertCurrent(operator)
@@ -1169,11 +1508,19 @@ export class VideoRemake {
   private async finishDelivery(id: string, operator: Account): Promise<void> {
     const job = this.job(id)
     if (job.filename === null || job.directory === null) throw new Error('incomplete video remake delivery')
-    await this.postEvent(job, 'delivered', { filename: job.filename, directory: job.directory }, operator)
+    const version = this.deliveryVersion(job)
+    const root = this.rootFor(job)
+    const deliveryVersion = this.jalenJob(id) === undefined ? null : version
+    const seq = await this.postEvent({ ...job, delivery_version: deliveryVersion }, 'delivered',
+      { filename: job.filename, directory: job.directory }, operator)
     this.stopping.signal.throwIfAborted()
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      this.db.prepare("UPDATE jobs SET stage = 'delivered' WHERE id = ?").run(id)
+      const now = new Date().toISOString()
+      this.db.prepare("UPDATE jobs SET stage = 'delivered', delivery_version = ? WHERE id = ?").run(deliveryVersion, id)
+      this.db.prepare('UPDATE remake_deliveries SET seen_at = ? WHERE root_job_id = ? AND seen_at IS NULL').run(now, root)
+      this.db.prepare('INSERT INTO remake_deliveries (job_id, root_job_id, session_id, seq, version, created_at) VALUES (?,?,?,?,?,?)')
+        .run(id, root, job.session_id, seq, version, now)
       this.db.prepare('UPDATE jalen_jobs SET retry_at = 0, attempts = 0 WHERE job_id = ?').run(id)
       this.db.prepare('INSERT OR IGNORE INTO remake_cleanup (job_id) SELECT job_id FROM jalen_jobs WHERE job_id = ? AND tenant_folder IS NOT NULL').run(id)
       this.db.exec('COMMIT')
@@ -1241,7 +1588,8 @@ export class VideoRemake {
   }
 
   private scheduleOutbox(delay: number): void {
-    if (this.closed || this.settings.jalen === undefined) return
+    if (this.closed) return
+    if (this.settings.jalen === undefined && this.db.prepare('SELECT 1 FROM jobs WHERE cancel_sync_required = 1 LIMIT 1').get() === undefined) return
     if (this.outboxRunning) {
       if (delay === 0) this.outboxWake = true
       return
@@ -1259,14 +1607,15 @@ export class VideoRemake {
     if (this.closed || this.outboxRunning) return
     this.outboxRunning = true
     try {
-      const due = this.db.prepare('SELECT r.job_id, r.attempts FROM jalen_jobs r JOIN jobs j ON j.id = r.job_id '
-        + "WHERE r.retry_at <= ? AND (j.stage IN ('submitting','delivering') OR "
+      const due = this.db.prepare('SELECT j.id AS job_id, COALESCE(r.attempts, 0) AS attempts FROM jobs j LEFT JOIN jalen_jobs r ON j.id = r.job_id '
+        + 'WHERE COALESCE(r.retry_at, 0) <= ? AND (j.cancel_sync_required = 1 OR (r.job_id IS NOT NULL AND ('
+        + "j.stage IN ('submitting','delivering') OR (j.stage = 'cancelled' AND r.phase <> 'cancelled') OR "
         + "(j.stage = 'rejected' AND r.phase <> 'rejected') OR "
         + "(j.stage = 'pending' AND (r.phase = 'waiting' OR (j.revision IS NOT NULL AND r.ready_revision IS NOT j.revision))) OR "
         + "(j.stage = 'claimed' AND j.revision IS NOT NULL AND r.start_synced = 0) OR "
         + "(j.stage = 'delivered' AND (r.phase = 'ready' "
         + 'OR EXISTS (SELECT 1 FROM remake_cleanup c WHERE c.job_id = j.id))) OR '
-        + 'EXISTS (SELECT 1 FROM remake_replies q WHERE q.job_id = j.id AND q.synced = 0)) '
+        + 'EXISTS (SELECT 1 FROM remake_replies q WHERE q.job_id = j.id AND q.synced = 0)))) '
         + 'ORDER BY r.retry_at, r.submitted_at, r.job_id LIMIT ?').all(Date.now(), OUTBOX_BATCH)
       for (const row of due) {
         if (this.closed) return
@@ -1296,29 +1645,53 @@ export class VideoRemake {
     if (!this.routedTo(target, operator)) throw new Error('video remake operator target changed')
   }
 
+  private async syncTenantRevision(job: JobRow, target: JalenJob): Promise<void> {
+    if (job.revision === null || job.revision <= 1 || (target.tenant_revision ?? 0) >= job.revision) return
+    await this.postEvent(job, 'updated')
+    this.db.prepare('UPDATE jalen_jobs SET tenant_revision = ? WHERE job_id = ?').run(job.revision, job.id)
+  }
+
+  private async syncCancellation(job: JobRow, target: JalenJob | undefined): Promise<void> {
+    if (job.cancel_sync_required === 0) return
+    if (target !== undefined) await this.syncTenantRevision(job, target)
+    await this.postEvent(job, 'cancelled')
+    this.db.prepare('UPDATE jobs SET cancel_sync_required = 0 WHERE id = ?').run(job.id)
+  }
+
   private async runOutboxJob(id: string): Promise<void> {
-    let job = this.job(id)
+    const job = this.job(id)
     const target = this.jalenJob(id)
-    if (target === undefined) return
+    if (job.stage === 'cancelled') {
+      // Either Host can be offline. Keep each acknowledgement and finish both attempts before releasing the job.
+      const results = await Promise.allSettled([
+        this.syncCancellation(job, target),
+        target === undefined ? undefined : this.syncOperatorJob(job, target),
+      ])
+      for (const result of results) if (result.status === 'rejected') throw result.reason
+    } else if (target !== undefined) {
+      await this.syncOperatorJob(job, target)
+    }
+  }
+
+  private async syncOperatorJob(job: JobRow, target: JalenJob): Promise<void> {
+    const id = job.id
     if (job.stage === 'submitting') {
       await this.finishSubmission(job)
       job = this.job(id)
     }
     const operator = { name: target.operator, principal: target.principal }
     this.assertOperatorDispatch(job, target, operator)
-    if (job.revision !== null && (target.tenant_revision ?? 0) < job.revision && job.revision > 1) {
-      await this.postEvent(job, 'updated', undefined, operator)
-      this.db.prepare('UPDATE jalen_jobs SET tenant_revision = ? WHERE job_id = ?').run(job.revision, id)
-    }
+    if (job.stage !== 'cancelled') await this.syncTenantRevision(job, target)
     await this.flushStarted(job, target, operator)
-    if (job.stage === 'rejected') {
-      if (target.phase !== 'rejected') {
-        if (job.revision !== null && target.ready_revision !== job.revision) {
+    if (job.stage === 'rejected' || job.stage === 'cancelled') {
+      if (target.phase !== job.stage) {
+        if (target.session_id === null || (job.revision !== null && target.ready_revision !== job.revision)) {
           await this.postOperatorEvent(job, target, operator, { stage: 'waiting', ...this.operatorTask(job, target) })
         }
-        await this.postOperatorEvent(job, target, operator, { stage: 'rejected' })
-        await this.postEvent(job, 'rejected', undefined, operator)
-        this.db.prepare("UPDATE jalen_jobs SET phase = 'rejected', retry_at = 0, attempts = 0 WHERE job_id = ?").run(id)
+        const sessionId = await this.postOperatorEvent(job, target, operator, { stage: job.stage })
+        if (job.stage === 'rejected') await this.postEvent(job, 'rejected', undefined, operator)
+        this.db.prepare('UPDATE jalen_jobs SET phase = ?, session_id = ?, retry_at = 0, attempts = 0 WHERE job_id = ?')
+          .run(job.stage, sessionId, id)
       }
       await this.flushReplies(job, this.jalenJob(id) ?? target, operator)
       return
@@ -1383,8 +1756,11 @@ export class VideoRemake {
   }
 
   private workPackage(job: JobRow, target: JalenJob, operator: Account, refs = this.materialRefs(job)) {
+    const repair = storedRepair(job)
     return {
       id: job.id, mode: job.mode, notes: job.notes, submittedAt: target.submitted_at, files: this.files(job),
+      ...(repair === undefined ? {} : { repair }),
+      ...(job.previous_delivery_index === null ? {} : { previousDeliveryIndex: job.previous_delivery_index }),
       root: target.work_dir, privateRoot: this.settings.stateDir,
       inputPath: (index: number) => {
         const ref = refs[index]
@@ -1406,7 +1782,7 @@ export class VideoRemake {
 
   private async flushReplies(job: JobRow, target: JalenJob, operator: Account): Promise<void> {
     if (target.phase === 'waiting' || target.session_id === null) return
-    const pending = this.db.prepare('SELECT reply_id, message, replied_at, sender, revision, mode FROM remake_replies '
+    const pending = this.db.prepare('SELECT reply_id, message, replied_at, sender, revision, mode, repair FROM remake_replies '
       + 'WHERE job_id = ? AND synced = 0 ORDER BY created_at, reply_id').all(job.id) as Array<{
       reply_id: string
       message: string
@@ -1414,10 +1790,11 @@ export class VideoRemake {
       sender: string
       revision: number | null
       mode: Mode | null
+      repair: string | null
     }>
     for (const row of pending) {
       const reply = { replyId: row.reply_id, message: row.message, repliedAt: row.replied_at, sender: row.sender }
-      const replyJob = { ...job, revision: row.revision, mode: row.mode ?? job.mode }
+      const replyJob = { ...job, revision: row.revision, mode: row.mode ?? job.mode, repair: row.repair }
       await this.postOperatorEvent(replyJob, target, operator, { stage: 'reply', ...reply })
       await this.postEvent(replyJob, 'reply', reply, operator)
       this.db.prepare('UPDATE remake_replies SET synced = 1 WHERE reply_id = ?').run(row.reply_id)
@@ -1427,21 +1804,27 @@ export class VideoRemake {
   private async postOperatorEvent(job: JobRow, target: JalenJob, operator: Account, data: object): Promise<string> {
     const receipt = await this.postCallback(operator, VIDEO_REMAKE_OPERATOR_EVENT_PATH, {
       workspaceId: target.workspace_id, date: target.date,
-      record: { jobId: job.id, mode: job.mode, ...(job.revision === null ? {} : { revision: job.revision }), ...data },
+      record: { ...this.recordFields(job), ...data },
     }, () => { this.assertOperatorDispatch(job, target, operator) })
     if (receipt.sessionId !== 'video-remake-' + target.date) throw new Error('unexpected video remake operator Session')
     return receipt.sessionId
   }
 
-  private async postEvent(job: JobRow, stage: 'submitted' | 'updated' | 'started' | 'delivered' | 'rejected' | 'reply',
+  private recordFields(job: JobRow) {
+    return { jobId: job.id, mode: job.mode, ...(job.revision === null ? {} : { revision: job.revision }),
+      ...(job.repair === null ? {} : { repair: storedRepair(job) }),
+      ...(job.delivery_version === null ? {} : { deliveryVersion: job.delivery_version }) }
+  }
+
+  private async postEvent(job: JobRow, stage: 'submitted' | 'updated' | 'started' | 'delivered' | 'rejected' | 'cancelled' | 'reply',
     extras?: { filename: string; directory: string } | { replyId: string; message: string; repliedAt: string; sender: string },
-    operator?: Account): Promise<void> {
+    operator?: Account): Promise<number | null> {
     const actor = { name: job.owner, principal: job.principal }
-    const revision = job.revision === null ? {} : { revision: job.revision }
-    await this.postCallback(actor, VIDEO_REMAKE_EVENT_PATH, { jobId: job.id, sessionId: job.session_id, mode: job.mode, stage, ...revision, ...extras }, () => {
+    const receipt = await this.postCallback(actor, VIDEO_REMAKE_EVENT_PATH, { ...this.recordFields(job), sessionId: job.session_id, stage, ...extras }, () => {
       this.assertCurrent(actor)
       if (operator !== undefined) this.assertCurrent(operator)
     })
+    return typeof receipt.seq === 'number' && Number.isSafeInteger(receipt.seq) && receipt.seq >= 0 ? receipt.seq : null
   }
 
   private async postCallback(actor: Account, path: string, data: object, check: () => void): Promise<Record<string, unknown>> {
