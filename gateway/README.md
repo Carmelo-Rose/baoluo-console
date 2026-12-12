@@ -52,11 +52,21 @@ Image2 内置普通成员和共享策略恢复 GPT Image 2.5 标准档，分别�
 
 指定负责人可以在每日工作台拒接尚未开始交付的任务。网关记录拒接后停止该任务的待办提醒，并重试同步到负责人和提交者的会话，直到两端确认。提交者会看到「已拒接」。拒接保留任务素材。
 
+提交者可在任务待领取且尚未开工时撤回，使用 `POST /api/video-remake/jobs/:jobId/cancel`，请求体可省略；有修订号的工单可传 `{ "revision": 2 }` 以拒绝过期撤回。普通任务取消和返修撤回均记录为 `stage: "cancelled"`。领取和取消由 Gateway 对同一工单串行执行；领取先成功时取消返回 409，取消先成功时旧工作台领取请求返回 `{ "id": "…", "stage": "cancelled" }`。取消状态先持久化并返回 `{ "id": "…", "stage": "cancelled" }`，两端回调由 outbox 重试。
+
+已确认交付的新版本带正整数 `deliveryVersion`，首版从 1 开始。仅最新且拥有持久化版本号、原负责人工作区仍可用的已交付工单可申请返修；旧的无版本工单和没有工作区的旧 inbox 工单不开放返修。提交者在原账号、原租户 Session 中调用 `POST /api/video-remake/jobs/:baseJobId/repair`，发送 `{ "jobId": "<新 UUID>", "deliveryVersion": 1, "feedback": "修改点" }`。`jobId` 每轮都必须新建；Gateway 从私有存储复制原工单的原始上传，并把最近成片追加为工作清单 `files` 的最后一个 `source` 项，manifest 用 `purpose: "previous-delivery"` 和 `previousDelivery` 字段标识。返修自动提交，不再上传或单独提交，成功回 `{ "id": "<新 UUID>", "stage": "pending" }`；使用相同 jobId 和原请求重试时返回 Gateway 当前实际阶段。任务沿用提交账号和负责人工作区，在当前日期建立新的负责人工作 Session。每个返修轮次和原工单共用同一 `rootJobId`；同一根任务同时最多一轮未结束返修。只有交付成功后才可再返修，拒接、取消或同步失败不会替换最近成片。返修成片必须另存文件名，不能覆盖它所基于的上一版。
+
+待返修阶段可补充修改点：`POST /api/video-remake/jobs/:repairJobId/feedback` 请求 `{ "revision": 1, "feedback": "完整的新修改点" }` 中的 revision 是当前版本；成功会递增并返回 `{ "id": "…", "stage": "pending", "revision": 2 }`。重复提交同一版本、同一文本幂等；开工后返回 409。反馈去首尾空白后须为 1 至 2000 字，拒绝控制字符。各租户和负责人回调都携带 `{ "rootJobId", "baseJobId", "baseVersion", "feedback" }` 形式的 `repair` 对象；负责人回复按发送时的反馈版本保存快照，重试时不会因后续修改点变化而改变。
+
 指定负责人可以在任务已进入工作台且尚未拒接时回复提交者。`POST /api/video-remake/jobs/:jobId/reply` 接受 `{ "message": "..." }`，正文去掉首尾空白后为 1 到 2000 字。回复不改变任务阶段。网关先保存回复，再同步到负责人和提交者的会话；同一条回复失败重试时沿用已保存的内容。
 
 负责人读取 `GET /api/video-remake/jobs/:jobId` 的任务详情时，响应会在租户配置了显示名的情况下包含 `tenantDisplayName`，供工作台显示。`deliveryPrepared` 表示该任务的交付记录有效且对应成片存在；它不会触发交付。
 
 提交者可在原会话内观看成片。预览接口只读取该提交账号名下已交付任务的成片，支持按字节范围读取以便拖动进度。网关无法访问交付文件时，提交者仍可从交付卡复制路径。
+
+`GET /api/video-remake/deliveries` 返回该账号同一 `rootJobId` 下最新的未读交付：`{ "jobs": [{ "jobId": "…", "sessionId": "…", "seq": 42 }] }`，缺少会话序号时 `seq` 为 `null`。提交者展示成片后调用 `POST /api/video-remake/jobs/:jobId/seen` 标记已读，响应为 204；标记操作幂等。新一版交付确认时，Gateway 在同一事务中将同根旧成片设为已读并登记新版本，失败、拒接和撤回不会清除旧版本通知。
+
+视频复刻接口的错误响应沿用 `{ "error": "可显示的中文原因" }`。表单错误为 400，上传大小限制为 413，过期版本、已开工、已有活动返修或返修基础成片变化为 409；客户端可直接展示 `error` 并在 409 后刷新任务状态。
 
 stateDir 用于 SQLite 任务记录和已提交的原始素材。将它放在受限目录，避免与面向租户的 deliveryDir 重叠。deliveryDir 是租户和负责人的共享目录。提交与交付需要原会话确认，任务 ID 用于重试去重。替换账号后，旧任务不会投递到新账号。Web 入口按已鉴权账号限制访问；部署仍受单一 Windows 服务账户的文件隔离限制。
 

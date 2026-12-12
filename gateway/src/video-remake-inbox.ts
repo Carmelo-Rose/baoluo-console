@@ -115,7 +115,11 @@ function draw(job, configuredDirectory) {
   const actions = el('div', '', row);
   actions.className = 'actions';
   if (job.stage === 'pending') {
-    button(actions, '领取', async () => { await request(api + '/' + job.id + '/claim', 'POST'); await refresh(); });
+    button(actions, '领取', async () => {
+      const result = await request(api + '/' + job.id + '/claim', 'POST');
+      await refresh();
+      if (result.stage === 'cancelled') status.textContent = '提交人已取消这张工单，无法领取。';
+    });
   }
   button(actions, '复制任务说明', async () => {
     const lines = ['在 video_edit_learning 手动处理这条 Baoluo 视频复刻任务。',

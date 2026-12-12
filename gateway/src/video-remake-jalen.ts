@@ -49,12 +49,20 @@ export interface WorkMaterial {
   mediaType: string
 }
 
+export interface WorkRepair {
+  rootJobId: string
+  baseJobId: string
+  baseVersion: number
+  feedback: string
+}
+
 interface WorkFile {
   role: WorkMaterial['role']
   path: string
   originalName: string
   size: number
   mediaType: string
+  purpose?: 'previous-delivery'
 }
 
 interface WorkInput {
@@ -69,6 +77,8 @@ interface WorkInput {
   check: () => void
   tenantFolder?: string
   revision?: number
+  repair?: WorkRepair
+  previousDeliveryIndex?: number
 }
 
 function absent(error: unknown): boolean {
@@ -92,6 +102,16 @@ async function checkFiles(path: string, files: WorkFile[], manifest: string): Pr
   }
 }
 
+function workManifest(input: WorkInput, files: WorkFile[]): object {
+  return { version: 1, jobId: input.id, mode: input.mode, notes: input.notes, submittedAt: input.submittedAt, files,
+    ...(input.repair === undefined ? {} : { repair: input.repair,
+      previousDelivery: input.previousDeliveryIndex === undefined ? undefined : {
+        index: input.previousDeliveryIndex,
+        fileName: files[input.previousDeliveryIndex]?.originalName,
+        path: files[input.previousDeliveryIndex]?.path,
+      } }) }
+}
+
 /** Publish a complete package atomically. A retry validates and reuses the same package. */
 export async function publishWorkPackage(input: WorkInput): Promise<void> {
   const root = await realpath(input.root)
@@ -103,10 +123,11 @@ export async function publishWorkPackage(input: WorkInput): Promise<void> {
     return
   }
   const serial = { source: 0, product: 0, person: 0 }
-  const files = input.files.map(({ role, name, size, mediaType }): WorkFile => ({
+  const files = input.files.map(({ role, name, size, mediaType }, index): WorkFile => ({
     role, path: role + '-' + (++serial[role]) + extname(name).toLowerCase(), originalName: name, size, mediaType,
+    ...(index === input.previousDeliveryIndex ? { purpose: 'previous-delivery' as const } : {}),
   }))
-  const manifest = JSON.stringify({ version: 1, jobId: input.id, mode: input.mode, notes: input.notes, submittedAt: input.submittedAt, files }, null, 2) + '\n'
+  const manifest = JSON.stringify(workManifest(input, files), null, 2) + '\n'
   const target = join(root, input.id)
   const existing = await exists(target)
   if (existing !== undefined) {
@@ -159,10 +180,11 @@ async function publishTenantWork(input: WorkInput, root: string, folder: string)
   const target = await tenantWorkDirectory(root, input.id, folder, input.revision, true)
   if (target === undefined) throw new Error('video remake work directory unavailable')
   const serial = { source: 0, product: 0, person: 0 }
-  const files = input.files.map(({ role, name, size, mediaType }): WorkFile => ({
+  const files = input.files.map(({ role, name, size, mediaType }, index): WorkFile => ({
     role, path: input.id + '-' + role + '-' + (++serial[role]) + extname(name).toLowerCase(), originalName: name, size, mediaType,
+    ...(index === input.previousDeliveryIndex ? { purpose: 'previous-delivery' as const } : {}),
   }))
-  const manifest = JSON.stringify({ version: 1, jobId: input.id, mode: input.mode, notes: input.notes, submittedAt: input.submittedAt, files }, null, 2) + '\n'
+  const manifest = JSON.stringify(workManifest(input, files), null, 2) + '\n'
   const manifestPath = join(target, input.id + '-request.json')
   const previous = await exists(manifestPath)
   if (previous !== undefined && (!previous.isFile() || await readFile(manifestPath, 'utf8') !== manifest)) {
