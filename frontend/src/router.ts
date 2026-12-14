@@ -9,6 +9,7 @@ const Tenants = () => import('./views/Tenants.vue');
 const Usage = () => import('./views/Usage.vue');
 const ProductTemplates = () => import('./views/ProductTemplates.vue');
 const Feedback = () => import('./views/Feedback.vue');
+const Announcements = () => import('./views/Announcements.vue');
 const TemplateNames = () => import('./views/TemplateNames.vue');
 const Luopan = () => import('./views/Luopan.vue');
 const Settings = () => import('./views/Settings.vue');
@@ -31,6 +32,7 @@ export const router = createRouter({
     { path: '/baoluo/roles', component: Roles, meta: { title: '角色与权限', group: 'Baoluo' } },
     { path: '/baoluo/product-templates', component: ProductTemplates, meta: { title: '商品模板统计', group: 'Baoluo' } },
     { path: '/baoluo/feedback', component: Feedback, meta: { title: '反馈与评价', group: 'Baoluo' } },
+    { path: '/baoluo/announcements', component: Announcements, meta: { title: '版本公告', group: 'Baoluo' } },
     { path: '/baoluo/luopan', component: Luopan, meta: { title: '罗盘报告', group: 'Baoluo' } },
     { path: '/baoluo/settings', component: Settings, meta: { title: '系统设置', group: 'Baoluo' } },
     { path: '/baoluo/models', component: Models, meta: { title: '模型管理', group: 'Baoluo' } },
@@ -51,6 +53,7 @@ router.beforeEach(async to => {
     const me = await api<{ username: string; visibleMenus: string[] | null }>('/api/auth/me');
     store.username = me.username;
     store.visibleMenus = me.visibleMenus ?? null;
+    if (to.path === '/baoluo/announcements' && me.visibleMenus && !me.visibleMenus.includes(to.path)) return '/overview';
     return true;
   } catch {
     store.reset();

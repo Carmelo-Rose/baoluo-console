@@ -1,5 +1,13 @@
 # Console frontend
 
+## Version announcements
+
+Open **Baoluo → 版本公告** to choose features, order them, edit their media and copy, compare the DSH card, modal and history, and decide each take. Accounts with explicit menu lists need `/baoluo/announcements`. The FastAPI router enforces the same permission on media, history, decisions and exports. Existing Console session and write-origin rules apply.
+
+BC stores its review database and SHA-256 named media in the `announcements/` directory beside the configured Console database. Keep the entire directory private and back up its files together. Edits require the current version revision. Per-feature digests cover the candidate, contents and media. Reordering preserves individual decisions. The ZIP export contains only approved, intact files and the DSH Web manifest. An empty manifest retains text-only release notes. Exporting does not deploy anything.
+
+The isolated preview uses DSH's release overlay compiled into `console/web/release-viewer/`. To update it, run `node apps/web/scripts/release-demo/build-bc-viewer.mjs BC_REPO` in the matching DSH checkout. Preview actions describe the target without launching a real session. The DSH producer commands and credentials are documented in its `scripts/release-review/BC.md`. Agent recommendations arrive unselected, and recording is triggered on the producer machine. Reviewers can also create a version and attach files directly in BC.
+
 Node 24 is suitable for this project's Vite dependencies. Run `npm ci`, `npm run build`, and the focused frontend tests in this directory. The build publishes the Arco assets to `../console/web/arco/` and copies its entry document to `../console/web/index.html`.
 
 The frontend uses relative Console API routes. It does not connect directly to a Gateway management port or hold a service credential. Third-party notices are retained in this directory and in `../console/web/arco/`.

@@ -16,6 +16,7 @@ from . import proxy_health
 from .registry import get_registry, registry_mtime, reload_registry
 from .routes.api import router as api_router
 from .routes.auth_routes import router as auth_router
+from .routes.announcement_routes import router as announcement_router
 from .routes.baoluo_routes import router as baoluo_router
 from .routes.test_models import router as test_models_router
 from .routes.admin_routes import router as admin_router
@@ -90,6 +91,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Baoluo 管理台", lifespan=lifespan)
 app.include_router(auth_router)
+app.include_router(announcement_router)
 app.include_router(api_router)
 app.include_router(baoluo_router)
 app.include_router(test_models_router)
