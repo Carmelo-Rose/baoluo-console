@@ -96,6 +96,41 @@ class AnnouncementTests(unittest.TestCase):
             self.assertEqual(archive.namelist(), ["release-demos.json"])
             self.assertEqual(json.loads(archive.read("release-demos.json")), [])
 
+    def test_studio_reuse_across_dates_and_revocation(self):
+        self.url = self.base + "/studio-one"
+        approved = self.review(self.make(), 0, "approve").json()
+        clip = approved["items"][0]
+        pick = dict(origin="studio-one", id=clip["id"], digest=clip["digest"])
+        day = self.base + "/" + self.day
+        edition = dict(revision=0, candidate="b"*40, layout="dialog", items=[])
+        self.assertEqual(self.client.put(day, json=edition).status_code, 200)
+        self.assertEqual(self.client.post(day+"/select", json=dict(revision=1, picks=[pick,pick])).status_code, 409)
+        bound = self.client.post(day+"/select", json=dict(revision=1, picks=[pick])).json()
+        self.assertEqual(bound["items"][0]["decision"]["reviewedOn"], "candidate-a")
+        edition.update(revision=2, candidate="c"*40, items=[self.edition["items"][0]])
+        revised = self.client.put(day, json=edition).json()
+        self.assertEqual(revised["items"][0]["decision"]["digest"], clip["digest"])
+        endpoint = day+"/publication?revision=3"
+        self.assertEqual(len(self.client.get(endpoint).json()["pages"]), 1)
+        self.assertEqual(self.review(approved, 0, "rework", "换成片").status_code, 200)
+        self.assertEqual(self.client.get(endpoint).json()["pages"], [])
+        self.assertEqual(self.client.get(day+"/history/2").json()["items"][0]["digest"], pick["digest"])
+
+    def test_receipt_is_explicit_idempotent_and_locks_released_revision(self):
+        self.make()
+        self.edition["candidate"] = "b"*40
+        approved = self.review(self.put(), 0, "approve").json()
+        clip = approved["items"][0]
+        receipt = dict(revision=3, candidate="b"*40, digests={"one":clip["digest"]})
+        self.assertEqual(self.client.get(self.base).json()["shipped"], [])
+        endpoint = self.url+"/shipped"
+        self.assertEqual(self.client.post(endpoint, json={**receipt,"digests":{"one":"f"*64}}).status_code, 409)
+        result = self.client.post(endpoint, json=receipt)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.client.post(endpoint, json=receipt).json(), result.json())
+        self.assertEqual(self.review(approved, 0, "skip").status_code, 409)
+        self.assertTrue(self.client.get(self.base).json()["versions"][0]["archived"])
+
     def test_access_and_upload_validation(self):
         self.assertEqual(self.client.post(self.base + "/media?name=demo.mp4", content=b"<html>").status_code, 415)
         doc = self.make()

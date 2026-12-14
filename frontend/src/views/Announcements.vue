@@ -5,12 +5,18 @@ import { Message, Modal } from '@arco-design/web-vue';
 import { IconPlus, IconRefresh, IconDragDotVertical, IconUp, IconDown, IconExport, IconEdit, IconCheck } from '@arco-design/web-vue/es/icon';
 import { api, send } from '../api';
 import AnnouncementPreview from '../components/AnnouncementPreview.vue';
-import { base, mediaUrl, actions, blank, labels, modes, selected, approved, stateOf, payload,
+import { base, mediaUrl, actions, blank, labels, modes, selected, approved, stateOf, payload, isStudio, readyClips, type Receipt,
   type Edition, type Asset, type Feature, type Verdict, type Slot, type Change } from '../announcements';
 
 const route=useRoute();
 const versions=ref<Edition[]>([]), library=ref<Asset[]>([]), day=ref(''), focus=ref('');
-const tab=ref(route.query.tab==='review'?'演示审核':'版本管理'), tabs=['版本管理','演示审核','素材管理'];
+const tab=ref(route.query.tab==='review'?'演示审核':route.query.tab==='ready'?'待发布':'制作台'), tabs=['制作台','演示审核','待发布','版本管理','素材管理'];
+const receipts=ref<Receipt[]>([]),target=ref(''),picks=ref<string[]>([]),showPublished=ref(false);
+const releases=computed(()=>versions.value.filter(d=>!isStudio(d)));
+const studios=computed(()=>versions.value.filter(isStudio));
+const ready=computed(()=>readyClips(versions.value,receipts.value));
+const destination=computed(()=>releases.value.find(v=>v.date===target.value&&!v.archived));
+const batchName=(d:Edition)=>isStudio(d)?'制作 · '+d.candidate.slice(0,14):d.date;
 const loading=ref(false), error=ref(''), query=ref(''), filter=ref('全部'), note=ref('');
 const dialog=ref(''), newDate=ref(''), candidate=ref(''), editing=ref<Feature>(blank()), original=ref('');
 const steps=ref(''), params=ref('{}'), dragged=ref(-1), pick=ref<Slot|null>(null);
@@ -48,8 +54,10 @@ async function action(fn:()=>Promise<void>){
   finally{loading.value=false}
 }
 async function load(){
-  const data=await api<{versions:Edition[],media:Asset[]}>(base);
-  versions.value=data.versions;library.value=data.media;
+  const data=await api<{versions:Edition[],media:Asset[],shipped:Receipt[]}>(base);
+  versions.value=data.versions;library.value=data.media;receipts.value=data.shipped||[];
+  if(!destination.value)target.value=releases.value.find(v=>!v.archived)?.date||'';
+  picks.value=[];
   if(!doc.value&&versions.value.length)selectDoc(versions.value[0]);
   if(doc.value&&!active.value)selectDoc(doc.value);
 }
@@ -63,13 +71,50 @@ async function save(d:Edition){
 }
 function update(change:(draft:Edition)=>void){
   if(!doc.value)return;
+  if(doc.value.archived)return Message.warning('已发布版本只读');
   const draft=clone(doc.value);change(draft);
   return action(async()=>{await save(draft);Message.success('版本已保存')});
+}
+function createBatch(){
+  candidate.value='';dialog.value='新建制作批次';
+}
+function showReady(d:Edition){
+  target.value=d.date;picks.value=[];tab.value='待发布';
+}
+function removeFromVersion(){
+  const d=doc.value,i=active.value;
+  if(!d||!i||isStudio(d)||d.archived)return;
+  Modal.confirm({title:'从本版移出「'+i.title+'」？',content:'制作批次、素材和审核历史会保留。',okText:'移出本版',
+    onOk:()=>action(async()=>{
+      await save({...d,items:d.items.filter(row=>row.id!==i.id)});
+      selectDoc(doc.value!);
+    })});
+}
+function bind(){
+  const d=destination.value;
+  if(!d||!picks.value.length)return;
+  const rows=picks.value.map(digest=>ready.value.find(r=>r.digest===digest)!);
+  if(rows.some(r=>!r))return Message.warning('成片状态已更新，请刷新后重选');
+  if(new Set(rows.map(r=>r.item.id)).size!==rows.length)return Message.warning('同一功能只能选择一条演示');
+  action(async()=>{
+    const saved=await send<Edition>('POST',base+'/'+d.date+'/select',{revision:d.revision,
+      picks:rows.map(r=>({origin:r.doc.date,id:r.item.id,digest:r.digest}))});
+    replace(saved);selectDoc(saved);picks.value=[];tab.value='演示审核';
+    Message.success('已加入版本，可调整顺序和展示方式');
+  });
 }
 function create(){
   newDate.value=new Date().toLocaleDateString('sv-SE');candidate.value='';dialog.value='新建版本';
 }
 function createVersion(){
+  if(dialog.value==='新建制作批次'){
+    if(!candidate.value.trim())return Message.warning('请填写批次名称或录制提交');
+    return action(async()=>{
+      const suffix=Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join('');
+      await save({date:'studio-'+suffix,candidate:candidate.value,revision:0,base:'',layout:'card',items:[]});
+      selectDoc(doc.value!);tab.value='演示审核';dialog.value='';
+    });
+  }
   if(!newDate.value||!candidate.value.trim())return Message.warning('请填写版本日期和候选标识');
   action(async()=>{
     if(dialog.value==='编辑版本'){
@@ -77,7 +122,9 @@ function createVersion(){
     }else{
       if(versions.value.some(d=>d.date===newDate.value))throw Error('该日期已有公告');
       await save({date:newDate.value,candidate:candidate.value,revision:0,base:'',layout:'card',items:[]});
-      selectDoc(doc.value!);tab.value='演示审核';
+      selectDoc(doc.value!);
+      if(tab.value==='待发布')target.value=newDate.value;
+      else tab.value='演示审核';
     }
     dialog.value='';
   });
@@ -158,50 +205,78 @@ function changeSelection(index:number,value:boolean){
   <div class="line heading">
     <div><h1>版本公告</h1><p>管理 DSH Web 新功能演示，确认选题和发布素材。</p></div>
     <div class="row"><a-button :loading="loading" @click="action(load)"><IconRefresh/> 刷新</a-button>
-      <a-button type="primary" @click="create"><IconPlus/> 新建版本</a-button></div>
+      <a-button v-if="tab==='制作台'" type="primary" @click="createBatch"><IconPlus/> 新建制作批次</a-button>
+      <a-button v-else type="primary" @click="create"><IconPlus/> 新建版本</a-button></div>
   </div>
   <nav><button v-for="name in tabs" :key="name" :class="{current:tab===name}" @click="tab=name">{{name}}</button></nav>
   <a-alert v-if="error" type="error" style="margin-bottom:16px">{{error}}</a-alert>
+  <div v-if="tab==='制作台'" class="panel">
+    <div class="line"><h3>提前制作</h3><a-button @click="tab='待发布'">待发布 · {{ready.filter(r=>!r.dates.length).length}}</a-button></div>
+    <p>先选题、录制和审核，发版日期可以以后再定。普通发版无需在这里创建版本。</p>
+    <div class="table-wrap" v-if="studios.length"><table><thead><tr><th>制作批次 / 录制提交</th><th>进度</th><th>已选</th><th>已就绪</th><th>更新时间</th><th>操作</th></tr></thead>
+    <tbody><tr v-for="v in studios" :key="v.date"><td :title="v.candidate">{{v.candidate.slice(0,24)}}</td><td>{{progressLabel(v)}}</td><td>{{selected(v)}}</td><td>{{approved(v)}}</td><td>{{stamp(v.updated)}}</td>
+    <td><a-button type="text" @click="selectDoc(v);tab='演示审核'">选题与审核</a-button></td></tr></tbody></table></div>
+    <a-empty v-else description="从新建制作批次开始，或让 Agent 提交选题"/>
+  </div>
+  <div v-if="tab==='待发布'" class="panel">
+    <div class="line"><h3>已审核演示</h3><label><input type="checkbox" v-model="showPublished" @change="picks=[]"/> 包含已发布</label></div>
+    <p>选择要随版本发布的成片。加入版本后仍需单独发版，未选的成片会留在这里。</p>
+    <div class="row"><a-select v-model="target" placeholder="选择发布版本" style="width:200px" @change="picks=[]">
+      <a-option v-for="v in releases.filter(r=>!r.archived)" :key="v.date" :value="v.date">{{v.date}}</a-option></a-select>
+      <a-button @click="create">新建版本</a-button>
+      <a-button type="primary" :disabled="!destination||!picks.length||loading" @click="bind">加入版本（{{picks.length}}）</a-button></div>
+    <div class="grid"><div v-for="r in ready.filter(v=>showPublished||!v.dates.length)" :key="r.digest" class="tile">
+      <img :src="mediaUrl(r.item.poster)" alt="演示封面"/>
+      <label><input type="checkbox" v-model="picks" :value="r.digest" :disabled="destination?.items.some(i=>i.id===r.item.id)"/> {{r.item.title}}</label>
+      <small>{{r.dates.length?'已发布 · '+r.dates.join('、'):'已就绪'}} · {{batchName(r.doc)}}</small>
+      <a-button size="small" @click="selectDoc(r.doc);focus=r.item.id;tab='演示审核'">查看成片</a-button>
+    </div></div><a-empty v-if="!ready.some(r=>showPublished||!r.dates.length)" description="暂无待发布的演示"/>
+  </div>
   <div v-if="tab==='版本管理'" class="panel">
-    <div class="line"><h3>公告版本</h3><span class="sub">共 {{versions.length}} 个版本</span></div>
+    <div class="line"><h3>公告版本</h3><span class="sub">共 {{releases.length}} 个版本</span></div>
     <div class="table-wrap"><table>
       <thead><tr><th>版本日期</th><th>候选版本</th><th>展示方式</th><th>已选演示</th><th>采用进度</th><th>状态</th><th>最近更新</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="v in versions" :key="v.date">
+      <tbody><tr v-for="v in releases" :key="v.date">
         <td><b>{{v.date}}</b></td><td :title="v.candidate">{{v.candidate.slice(0,18)}}</td>
         <td>{{v.layout==='card'?'左下角卡片':'居中弹窗'}}</td><td>{{selected(v)}} / {{v.items.length}}</td>
         <td><div class="row"><progress :value="approved(v)" :max="selected(v)||1"/>{{approved(v)}} / {{selected(v)}}</div></td>
         <td><a-tag :color="progressLabel(v)==='已审核'?'green':progressLabel(v)==='待返工'?'orange':'arcoblue'">{{progressLabel(v)}}</a-tag></td>
-        <td>{{stamp(v.updated)}}</td><td><a-button type="text" @click="selectDoc(v);tab='演示审核'">进入审核</a-button></td>
+        <td>{{stamp(v.updated)}}</td><td><a-button v-if="!v.archived" type="text" @click="showReady(v)">选成片</a-button><a-button type="text" @click="selectDoc(v);tab='演示审核'">{{v.archived?'已发布 · 查看':'进入审核'}}</a-button></td>
       </tr></tbody>
     </table></div>
-    <a-empty v-if="!versions.length&&!loading" description="新建版本，或由 Agent 提交选题" />
+    <a-empty v-if="!releases.length&&!loading" description="需要随版本发布演示时再新建版本" />
   </div>
   <template v-if="tab==='演示审核'">
     <a-empty v-if="!doc" description="请先新建版本"/>
     <template v-else>
       <div class="line edition">
         <div class="row"><a-select :model-value="day" style="width:150px" @change="chooseDay">
-          <a-option v-for="v in versions" :key="v.date" :value="v.date">{{v.date}}</a-option></a-select>
-          <a-button :title="doc.candidate" @click="editVersion"><IconEdit/> {{doc.candidate.split(' · ')[0].slice(0,14)}}</a-button>
-          <a-radio-group type="button" :model-value="doc.layout" @change="chooseLayout">
+          <a-option v-for="v in versions" :key="v.date" :value="v.date">{{batchName(v)}}</a-option></a-select>
+          <a-button v-if="!isStudio(doc)" :disabled="doc.archived" :title="doc.candidate" @click="editVersion"><IconEdit/> {{doc.candidate.split(' · ')[0].slice(0,14)}}</a-button>
+          <a-radio-group v-if="!isStudio(doc)" :disabled="doc.archived" type="button" :model-value="doc.layout" @change="chooseLayout">
             <a-radio value="card">左下角卡片</a-radio><a-radio value="dialog">居中弹窗</a-radio></a-radio-group>
         </div>
-        <div class="row"><a-button @click="history">审核记录</a-button>
+        <div class="row"><a-button @click="history">审核记录 #{{doc.revision}}</a-button>
           <a-button @click="preview=!preview">{{preview?'返回审核':'三栏预览'}}</a-button>
-          <a :href="base+'/'+day+'/export?revision='+doc.revision" class="export"><IconExport/> 导出已采用 ({{approved(doc)}})</a>
+          <a v-if="!isStudio(doc)" :href="base+'/'+day+'/export?revision='+doc.revision" class="export"><IconExport/> 导出已采用 ({{approved(doc)}})</a>
+          <a-button v-else @click="tab='待发布'">查看待发布</a-button>
         </div>
       </div>
+      <p v-if="isStudio(doc)">制作批次 · {{doc.candidate}}　预览使用今天的日期，审核通过后进入待发布列表。</p>
+      <p v-else-if="doc.archived">已发布 · 只读归档</p>
+      <p v-else-if="active?.decision?.reviewedOn && active.decision.reviewedOn!==doc.candidate">录制基准与本版不同。发版前 Agent 会核对相关代码，必要时请在本版重新确认采用。</p>
       <div v-if="preview" class="panel"><AnnouncementPreview :doc="doc" :library="library"/></div>
       <div v-else class="review">
         <aside class="panel choices">
-          <div class="line"><h3>选题与顺序</h3><a-button type="text" size="small" @click="edit()"><IconPlus/> 新增</a-button></div>
+          <div class="line"><h3>选题与顺序</h3><a-button v-if="!doc.archived" type="text" size="small" @click="edit()"><IconPlus/> 新增</a-button></div>
+          <a-button v-if="!isStudio(doc)&&!doc.archived" long @click="showReady(doc)">从待发布列表选择</a-button>
           <p>勾选要制作的功能，拖动调整顺序</p>
           <div class="line counts"><span>已选 {{selected(doc)}} 项 · 待审 {{counters}} 项</span>
             <a-button size="mini" type="text" @click="update(d=>{const all=d.items.every(i=>i.selected);d.items.forEach(i=>i.selected=!all)})">{{selected(doc)===doc.items.length?'取消全选':'全选'}}</a-button></div>
           <div v-for="(i,n) in doc.items" :key="i.id" :class="['choice',{active:i.id===focus}]" draggable="true"
               @dragstart="dragged=n" @dragend="dragged=-1" @dragover.prevent @drop.prevent="move(dragged,n)" @click="focus=i.id;note=''">
             <IconDragDotVertical class="drag"/>
-            <input type="checkbox" :aria-label="'选中'+i.title" :checked="i.selected" @click.stop @change="changeSelection(n,($event.target as HTMLInputElement).checked)"/>
+            <input type="checkbox" :disabled="doc.archived" :aria-label="'选中'+i.title" :checked="i.selected" @click.stop @change="changeSelection(n,($event.target as HTMLInputElement).checked)"/>
             <button class="choice-body"><b>{{i.title}}</b><small><a-tag :color="color(i)" size="small">{{stateOf(i)}}</a-tag> {{modes[i.mode]}}</small></button>
             <div class="arrows"><button aria-label="上移" :disabled="!n" @click.stop="move(n,n-1)"><IconUp/></button><button aria-label="下移" :disabled="n===doc.items.length-1" @click.stop="move(n,n+1)"><IconDown/></button></div>
           </div>
@@ -209,7 +284,8 @@ function changeSelection(index:number,value:boolean){
         </aside>
         <section class="panel detail" v-if="active">
           <div class="line"><div class="row"><h2>{{active.title}}</h2><a-tag :color="color(active)">{{stateOf(active)}}</a-tag></div>
-            <a-button @click="edit(active)"><IconEdit/> 编辑演示</a-button></div>
+            <div v-if="!doc.archived" class="row"><a-button v-if="!isStudio(doc)" @click="removeFromVersion">移出本版</a-button>
+            <a-button @click="edit(active)"><IconEdit/> 编辑演示</a-button></div></div>
           <p>{{active.summary||active.reason}}</p>
           <div class="content">
             <div class="screen">
@@ -229,7 +305,8 @@ function changeSelection(index:number,value:boolean){
           <details><summary>推荐理由与演示步骤</summary><p>{{active.reason}}</p><p v-if="active.access">适用范围 · {{active.access}}</p>
             <ol><li v-for="(step,n) in active.steps" :key="n">{{step}}</li></ol><p>{{active.entry}} {{active.source}}</p></details>
           <div v-if="active.decision" class="prior">{{labels[active.decision.verdict]}} · {{active.decision.actor}} · {{stamp(active.decision.at)}}　{{active.decision.comment}}</div>
-          <div v-if="active.selected" class="decide">
+          <div v-if="doc.archived" class="prior">已归档</div>
+          <div v-else-if="active.selected" class="decide">
             <a-textarea v-model="note" :max-length="2000" placeholder="审核意见，返工时必填。Agent 将读取这里的修改要求。" :auto-size="{minRows:2,maxRows:5}"/>
             <div class="line"><span class="sub">审核通过后仍需单独发布</span><div class="row">
               <a-button :disabled="loading" @click="decide('skip')">跳过</a-button>
@@ -237,7 +314,7 @@ function changeSelection(index:number,value:boolean){
               <a-button type="primary" :disabled="loading||!active.video||!active.poster||!active.summary" @click="decide('approve')"><IconCheck/> 采用</a-button>
             </div></div>
           </div>
-          <a-button v-else type="primary" @click="includeActive">选入本版</a-button>
+          <a-button v-else type="primary" @click="includeActive">{{isStudio(doc)?'选入制作队列':'选入本版'}}</a-button>
         </section>
         <section v-else class="panel"><a-empty description="请添加或选择演示"/></section>
       </div>
@@ -256,10 +333,15 @@ function changeSelection(index:number,value:boolean){
     </button></div><a-empty v-if="!assets.length" description="没有匹配的素材"/>
   </div>
 
+  <a-modal :visible="dialog==='新建制作批次'" title="新建制作批次" @cancel="dialog=''" :footer="false">
+    <p>填写录制时的 DSH 提交 SHA，或使用便于识别的批次名称。只填名称的成片需要在发版前确认适用性。</p>
+    <a-input v-model="candidate" placeholder="例如 商品套图 · 冬季模板" :max-length="120"/>
+    <div class="end"><a-button @click="dialog=''">取消</a-button><a-button type="primary" @click="createVersion">开始选题</a-button></div>
+  </a-modal>
   <a-modal :visible="dialog==='新建版本'||dialog==='编辑版本'" :title="dialog" @cancel="dialog=''" :footer="false">
     <div class="form"><label>版本日期<input type="date" v-model="newDate" :disabled="dialog==='编辑版本'"/></label>
       <label>候选版本<a-input v-model="candidate" placeholder="发布候选提交 SHA 或版本标识"/></label></div>
-    <p v-if="dialog==='编辑版本'">修改候选版本会使本版所有成片重新进入审核。</p>
+    <p>正式发布使用完整提交 SHA。更换候选会保留成片审核结论，发版前核对相关功能变化。</p>
     <div class="end"><a-button @click="dialog=''">取消</a-button><a-button type="primary" :loading="loading" @click="createVersion">保存</a-button></div>
   </a-modal>
   <a-modal :visible="dialog==='编辑演示'||dialog==='新增选题'" :title="dialog" :width="740" :footer="false" :mask-closable="false" @cancel="dialog=''">
