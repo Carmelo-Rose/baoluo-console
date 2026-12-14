@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { approved, blank, payload, presentation, selected, stateOf, type Edition } from '../src/announcements';
+import { approved, blank, payload, presentation, selected, stateOf, type Edition, readyClips } from '../src/announcements';
 
 function version():Edition {
   const ready={...blank(),title:'商品套图',video:'clip',poster:'cover',selected:true,digest:'hash'};
@@ -10,6 +10,14 @@ function version():Edition {
     {...ready,id:'fifth',action:'open'},
   ]};
 }
+
+it('keeps studio previews undated and tracks shipped clips by digest',()=>{
+  const studio={...version(),date:'studio-winter'};
+  expect(presentation(studio).date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect(readyClips([studio,version()],[])).toHaveLength(1);
+  expect(readyClips([studio],[{date:'2026-12-15',digests:{first:'hash'}}])[0].dates).toEqual(['2026-12-15']);
+  expect(readyClips([studio],[{date:'2026-12-15',digests:{first:'other'}}])[0].dates).toEqual([]);
+});
 
 it('sends only editable data when sorting or editing',()=>{
   const doc=version();

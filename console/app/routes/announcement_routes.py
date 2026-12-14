@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from ..announcements import (
     Decision, Edition, TYPES, asset, database, decide, edit, encode, folder, get,
     identity, media_fields, now, reviewer,
+    attach, Selection, Shipped, normalize, work_key, linked_valid, approved_item,
 )
 
 router = APIRouter(prefix="/api/announcements", dependencies=[Depends(reviewer)])
@@ -23,9 +24,16 @@ PRIVATE = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosn
 @router.get("")
 def overview():
     with database() as conn:
-        versions = [json.loads(r[0]) for r in conn.execute("SELECT body FROM releases ORDER BY date DESC")]
+        versions = [normalize(json.loads(r[0])) for r in conn.execute("SELECT body FROM releases ORDER BY date DESC")]
+        shipped = [dict(r, digests=json.loads(r["digests"])) for r in conn.execute("SELECT * FROM shipped ORDER BY date DESC")]
+        for doc in versions:
+            doc["archived"] = any(r["date"] == doc["date"] for r in shipped)
+            if not doc["archived"]:
+                for item in doc["items"]:
+                    if not linked_valid(conn, item):
+                        item["decision"] = None
         media = [dict(r) for r in conn.execute("SELECT * FROM media ORDER BY at DESC")]
-        return {"versions": versions, "media": media}
+        return {"versions": versions, "media": media, "shipped": shipped}
 
 
 @router.get("/media/{key}")
@@ -84,35 +92,64 @@ async def upload(request: Request, name: str = Query(min_length=1, max_length=25
 
 
 @router.put("/{day}")
-def save(day: date, payload: Edition, actor: str = Depends(reviewer)):
+def save(day: str, payload: Edition, actor: str = Depends(reviewer)):
     with database(True) as conn:
         return edit(conn, day, payload, actor)
 
 
 @router.post("/{day}/decisions/{key}")
-def review(day: date, key: str, payload: Decision, actor: str = Depends(reviewer)):
+def review(day: str, key: str, payload: Decision, actor: str = Depends(reviewer)):
     with database(True) as conn:
-        return decide(conn, day.isoformat(), key, payload, actor)
+        return decide(conn, work_key(day), key, payload, actor)
+
+
+@router.post("/{day}/select")
+def select_ready(day: date, payload: Selection, actor: str = Depends(reviewer)):
+    with database(True) as conn:
+        return attach(conn, day.isoformat(), payload, actor)
+
+
+@router.post("/{day}/shipped")
+def shipped(day: date, payload: Shipped, actor: str = Depends(reviewer)):
+    """Explicit post-cutover receipt. A build or download never marks an item published."""
+    key = day.isoformat()
+    with database(True) as conn:
+        prior = conn.execute("SELECT * FROM shipped WHERE date=?", (key,)).fetchone()
+        if prior:
+            if (prior["candidate"], prior["revision"], prior["digests"]) != (
+                    payload.candidate, payload.revision, encode(payload.digests)):
+                raise HTTPException(409, "该版本已登记其他发布记录")
+            return {"date": key, "at": prior["at"]}
+        doc = get(conn, key, payload.revision)
+        approved = {i["id"]: i["digest"] for i in doc["items"] if approved_item(doc, i)}
+        if doc["candidate"] != payload.candidate or not payload.digests.items() <= approved.items():
+            raise HTTPException(409, "发布记录与审核版本不符")
+        at = now()
+        conn.execute("INSERT INTO shipped VALUES (?,?,?,?,?,?)",
+                     (key, payload.revision, payload.candidate, actor, at, encode(payload.digests)))
+        return {"date": key, "at": at}
 
 
 @router.get("/{day}/history")
-def history(day: date):
+def history(day: str):
     with database() as conn:
         return [dict(r) for r in conn.execute(
             "SELECT revision,actor,at,action,feature,comment FROM history WHERE date=? ORDER BY revision DESC",
-            (day.isoformat(),))]
+            (work_key(day),))]
 
 
 @router.get("/{day}/history/{revision}")
-def previous(day: date, revision: int):
+def previous(day: str, revision: int):
     with database() as conn:
-        row = conn.execute("SELECT body FROM history WHERE date=? AND revision=?", (day.isoformat(), revision)).fetchone()
+        row = conn.execute("SELECT body FROM history WHERE date=? AND revision=?", (work_key(day), revision)).fetchone()
         if not row:
             raise HTTPException(404, "版本记录不存在")
         return json.loads(row[0])
 
 
 def publication(doc, conn, archive=None):
+    shipped = conn.execute("SELECT digests FROM shipped WHERE date=?", (doc["date"],)).fetchone()
+    released = json.loads(shipped[0]) if shipped else None
     pages = []
     outcomes = []
     for item in doc["items"]:
@@ -125,7 +162,13 @@ def publication(doc, conn, archive=None):
         if outcome["status"] != "approve":
             continue
         outcome["status"] = "stale"
-        if decision.get("digest") != identity(doc, item):
+        if not approved_item(doc, item):
+            continue
+        if released is not None and released.get(item["id"]) != item["digest"]:
+            outcome["status"] = "not-shipped"
+            continue
+        if released is None and not linked_valid(conn, item):
+            outcome["status"] = "withdrawn"
             continue
         outcome["status"] = "missing-media"
         try:
@@ -150,6 +193,9 @@ def publication(doc, conn, archive=None):
             for path in set(media.values()):
                 archive.write(path, f"release-media/{doc['date']}/{item['id']}/{path.name}")
         outcome.update(status="approved", digest=decision["digest"], at=decision["at"], actor=decision["actor"])
+        outcome.update(reviewedOn=decision.get("reviewedOn", doc["candidate"]),
+                       recipe=decision.get("recipe", item["recipe"]), source=decision.get("source", item["source"]),
+                       origin=decision.get("origin"), originRevision=decision.get("originRevision"))
         pages.append(page)
     return dict(date=doc["date"], candidate=doc["candidate"], revision=doc["revision"],
                 mode=doc["layout"], pages=pages, outcomes=outcomes)

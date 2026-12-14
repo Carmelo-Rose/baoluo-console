@@ -9,11 +9,11 @@ export interface Feature {
   steps: string[]; estimate: string; source: string; entry: string; recipe: string;
   action: 'none' | 'open' | 'template' | 'example'; templateId: string; parameters: Record<string,string>;
   video: string | null; poster: string | null; sample: string | null;
-  digest?: string; decision?: {actor:string;at:string;verdict:Verdict;comment:string;digest:string} | null;
+  digest?: string; decision?: {actor:string;at:string;verdict:Verdict;comment:string;digest:string;origin?:string;reviewedOn?:string} | null;
 }
 export interface Edition {
   date:string; candidate:string; base:string; revision:number; layout:'card'|'dialog';
-  items:Feature[]; updated?:string; actor?:string;
+  items:Feature[]; updated?:string; actor?:string; archived?:boolean;
 }
 export interface Change { revision:number;actor:string;at:string;feature:string;action:string;comment:string }
 export const modes = { draft:'操作录制', reuse:'复用真实结果', live:'实录 · 消耗模型额度' };
@@ -40,5 +40,18 @@ export function presentation(doc:Edition,library:Asset[]=[]) {
     video:mediaUrl(i.video)+(library.some(a=>a.hash===i.video&&a.ext==='gif')?'?type=.gif':''), poster:mediaUrl(i.poster),
     action:i.action==='none'?undefined:{kind:i.action,templateId:i.templateId,parameters:i.parameters,imageUrl:mediaUrl(i.sample)},
   }));
-  return {date:doc.date,layout:doc.layout,pages};
+  return {date:isStudio(doc)?new Date().toLocaleDateString('sv-SE'):doc.date,layout:doc.layout,pages};
+}
+export const isStudio=(doc:Edition)=>doc.date.startsWith('studio-');
+export interface Receipt {date:string;digests:Record<string,string>}
+export function readyClips(docs:Edition[],receipts:Receipt[]) {
+  const seen=new Set<string>();
+  return docs.flatMap(doc=>doc.items.flatMap(item=>{
+    const digest=item.digest;
+    if(!digest||!item.selected||item.decision?.verdict!=='approve'||item.decision.origin||
+      item.decision.digest!==digest||seen.has(digest))return [];
+    seen.add(digest);
+    const dates=receipts.filter(r=>r.digests[item.id]===digest).map(r=>r.date);
+    return [{doc,item,digest,dates}];
+  }));
 }

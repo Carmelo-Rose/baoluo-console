@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
@@ -58,6 +59,8 @@ def database(write=False):
         CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, date TEXT, revision INTEGER, actor TEXT, at TEXT,
           action TEXT, feature TEXT, comment TEXT, body TEXT);
         CREATE INDEX IF NOT EXISTS by_version ON history(date,revision);
+        CREATE TABLE IF NOT EXISTS shipped(date TEXT PRIMARY KEY, revision INTEGER, candidate TEXT,
+          actor TEXT, at TEXT, digests TEXT);
         """)
         conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield conn
@@ -94,7 +97,6 @@ class Feature(Strict):
 
     @model_validator(mode="after")
     def valid(self):
-        import re
         if re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", self.id):
             raise ValueError("保留的功能 ID")
         if self.action in ("template", "example") and not self.templateId:
@@ -132,6 +134,31 @@ class Decision(Strict):
     comment: str = Field(default="", max_length=2000)
 
 
+def work_key(day):
+    if isinstance(day, date):
+        return day.isoformat()
+    if re.fullmatch(r"studio-[a-z0-9][a-z0-9-]{0,63}", day):
+        return day
+    try:
+        if date.fromisoformat(day).isoformat() == day:
+            return day
+    except ValueError:
+        pass
+    raise HTTPException(422, "日期或制作批次无效")
+
+
+def normalize(doc):
+    # Preserve old verdicts only when the original signed fields still match.
+    for item in doc["items"]:
+        old = fingerprint([doc["date"], doc["candidate"], {k: item[k] for k in Feature.model_fields}])
+        decision = item.get("decision")
+        if item["digest"] == old:
+            item["digest"] = identity(doc, item)
+            if decision and decision.get("digest") == old:
+                decision.update(digest=item["digest"], reviewedOn=doc["candidate"])
+    return doc
+
+
 def get(conn, day: str, revision: int | None = None):
     row = conn.execute("SELECT body FROM releases WHERE date=?", (day,)).fetchone()
     if not row:
@@ -141,7 +168,7 @@ def get(conn, day: str, revision: int | None = None):
     data = json.loads(row["body"])
     if revision is not None and revision != data["revision"]:
         raise HTTPException(409, "版本已由其他人更新，请刷新后重新操作")
-    return data
+    return normalize(data)
 
 
 def asset(conn, key, verify=False):
@@ -169,10 +196,14 @@ def media_fields(conn, item, verify=False):
 
 
 def identity(doc, item):
-    return fingerprint([doc["date"], doc["candidate"], {k: item[k] for k in Feature.model_fields}])
+    return fingerprint({k: item[k] for k in (
+        "id", "title", "titleEn", "summary", "summaryEn", "video", "poster",
+        "action", "templateId", "parameters", "sample")})
 
 
 def store(conn, doc, actor, event, feature="", comment=""):
+    if conn.execute("SELECT 1 FROM shipped WHERE date=?", (doc["date"],)).fetchone():
+        raise HTTPException(409, "已发布的版本已归档，请新建版本")
     doc["revision"] += 1
     doc.update(updated=now(), actor=actor)
     body = encode(doc)
@@ -182,15 +213,18 @@ def store(conn, doc, actor, event, feature="", comment=""):
     return doc
 
 
-def edit(conn, day: date, payload: Edition, actor: str):
-    old = get(conn, day.isoformat(), payload.revision)
+def edit(conn, day: date | str, payload: Edition, actor: str):
+    key = work_key(day)
+    old = get(conn, key, payload.revision)
     previous = {item["id"]: item for item in old["items"]} if old else {}
-    doc = dict(payload.model_dump(), date=day.isoformat())
+    doc = dict(payload.model_dump(), date=key)
     for item in doc["items"]:
         list(media_fields(conn, item))
         digest = identity(doc, item)
         prior = previous.get(item["id"], {})
         item.update(digest=digest, decision=prior.get("decision") if prior.get("digest") == digest else None)
+        if not linked_valid(conn, item):
+            item["decision"] = None
     return store(conn, doc, actor, "保存版本" if old else "创建版本")
 
 
@@ -205,5 +239,56 @@ def decide(conn, day, key, payload: Decision, actor):
         list(media_fields(conn, item, True))
     if payload.verdict == "rework" and not payload.comment:
         raise HTTPException(422, "请填写返工意见")
-    item["decision"] = dict(payload.model_dump(exclude={"revision"}), actor=actor, at=now())
+    item["decision"] = dict(payload.model_dump(exclude={"revision"}), actor=actor, at=now(),
+                            reviewedOn=doc["candidate"], recipe=item["recipe"], source=item["source"])
     return store(conn, doc, actor, {"approve": "采用", "skip": "跳过", "rework": "返工"}[payload.verdict], key, payload.comment)
+
+
+class Pick(Strict):
+    origin: str
+    id: str = Field(pattern=SLUG)
+    digest: str = Field(pattern=HASH)
+
+
+class Selection(Strict):
+    revision: int = Field(ge=1)
+    picks: list[Pick] = Field(min_length=1, max_length=80)
+
+
+class Shipped(Strict):
+    revision: int = Field(ge=1)
+    candidate: str = Field(pattern=r"^[a-f0-9]{40}$")
+    digests: dict[str, str] = Field(min_length=1, max_length=80)
+
+
+def approved_item(doc, item):
+    decision = item.get("decision") or {}
+    return (item["selected"] and decision.get("verdict") == "approve"
+            and decision.get("digest") == item["digest"] == identity(doc, item))
+
+
+def linked_valid(conn, item):
+    decision = item["decision"] or {}
+    origin = decision.get("origin")
+    if not origin:
+        return True
+    doc = get(conn, origin)
+    return any(i["id"] == item["id"] and approved_item(doc, i) and i["digest"] == item["digest"]
+               and i["decision"]["at"] == decision["at"] for i in doc["items"])
+
+
+def attach(conn, day, payload, actor):
+    doc = get(conn, day, payload.revision)
+    used = {i["id"] for i in doc["items"]}
+    for pick in payload.picks:
+        if pick.id in used or pick.origin == day or len(doc["items"]) >= 80:
+            raise HTTPException(409, "当前版本已有同名功能或已达上限")
+        source = get(conn, work_key(pick.origin))
+        item = next((i for i in source["items"] if i["id"] == pick.id), None)
+        if not item or item["digest"] != pick.digest or not approved_item(source, item) or item["decision"].get("origin"):
+            raise HTTPException(409, "成片已变更或撤回，请刷新后重选")
+        list(media_fields(conn, item, True))
+        item["decision"].update(origin=pick.origin, originRevision=source["revision"])
+        doc["items"].append(item)
+        used.add(pick.id)
+    return store(conn, doc, actor, "选入已审核演示", comment="、".join(p.id for p in payload.picks))
