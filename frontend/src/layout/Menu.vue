@@ -13,6 +13,7 @@ function navigate(path: string) { void router.push(path); emit('navigate'); }
 
 interface Entry { key: string; title: string; icon: Component; show?: () => boolean }
 const icons: Record<string, Component> = {
+  '/baoluo/announcements': IconEdit,
   '/overview': IconDashboard, '/baoluo/status': IconThunderbolt, '/baoluo/usage': IconBarChart,
   '/baoluo/users': IconUserGroup, '/baoluo/roles': IconSafe, '/baoluo/models': IconSettings, '/baoluo/luopan': IconCompass,
   '/baoluo/product-templates': IconFile, '/baoluo/feedback': IconMessage, '/baoluo/settings': IconSettings,
