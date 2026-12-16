@@ -16,7 +16,8 @@ import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import type { Duplex } from 'node:stream'
-import { consoleRoleBases, loadConsoleState } from './admin-entitlements.ts'
+import { consoleRoleBases, loadConsoleState, resolveFeatureStates } from './admin-entitlements.ts'
+import { loadFeatureCatalog } from './admin-features.ts'
 import { PROVIDER_INFO, type ModelPolicy } from './admin-models.ts'
 import { isAdminIn } from './admin-authorization.ts'
 import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
@@ -114,6 +115,9 @@ export function resolveRolePatches(
     }
     seen.add(name)
     const declared = rolePatches[name]
+    if (name === 'finance' && config.financeRoleBase !== undefined && declared !== undefined) {
+      return [...walk(config.financeRoleBase, seen), ...declared, ...generatedOverlayOf(config, name)]
+    }
     if (declared !== undefined) return [...declared, ...generatedOverlayOf(config, name)]
     const base = consoleRoleBases.get(name)
     if (base !== undefined) return [...walk(base, seen), ...generatedOverlayOf(config, name)]
@@ -154,6 +158,8 @@ export interface TenantBackend {
   starting?: Promise<TenantBackend>
   /** {@link launchSignature} of the running child's composition. */
   signature?: string
+  /** Whether this generation was given access to the shared finance ledger. */
+  financeEnabled?: boolean
   /** Startup fingerprint limited to changes that still need a restart. */
   conversationSignature?: string
   /** Models the current child confirmed from its loaded adapter catalog. */
@@ -175,6 +181,15 @@ export interface TenantComposition {
   readonly isAdmin: boolean
   /** The console's thinking effort for non-administrators; undefined keeps DeepSeek's default. */
   readonly reasoningEffort?: ReasoningEffort
+}
+
+/** Require an explicit role-layer grant as well as a configured shared ledger. */
+function hasFinanceAccess(config: GatewayConfig, rolePatches: readonly string[]): boolean {
+  if (config.financeRoot === undefined) return false
+  const feature = loadFeatureCatalog(config).features.find(entry => entry.id === 'invoice-tracking')
+  if (feature === undefined || feature.rows.length !== 1 || feature.rows[0] !== 'invoice-tracking-access') return false
+  const state = resolveFeatureStates(config, rolePatches, { features: [feature] })[feature.id]
+  return state?.enabled === true && state.source !== undefined && state.source.layer !== 'shared'
 }
 
 /**
@@ -231,6 +246,17 @@ export function tenantLaunch(
     DSH_TENANT_WORKSPACES_ROOT: managed.workspacesRoot,
     DSH_TENANT_SCRATCH_ROOT: managed.scratchRoot,
     DSH_TENANT_RETIRED_ROOT: managed.retiredRoot,
+  }
+  // Windows environment names are case insensitive. Remove every inherited
+  // spelling before publishing the gateway's own per-tenant verdict.
+  for (const key of Object.keys(env)) {
+    if (['DSH_FINANCE_ROOT', 'DSH_FINANCE_ACTOR', 'DSH_FINANCE_ENABLED'].includes(key.toUpperCase())) delete env[key]
+  }
+  env.DSH_FINANCE_ENABLED = '0'
+  if (config.financeRoot !== undefined && hasFinanceAccess(config, composition.rolePatches)) {
+    env.DSH_FINANCE_ENABLED = '1'
+    env.DSH_FINANCE_ROOT = config.financeRoot
+    env.DSH_FINANCE_ACTOR = record.user
   }
   if (config.tempRoot !== '') {
     const temp = join(config.tempRoot, record.user)
@@ -299,6 +325,9 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv,
     hash.update('\0')
   }
   hash.update(env.DSH_GATEWAY_ADMIN ?? '').update('\0').update(env.DSH_LUOPAN_SCOPE_PREFIXES ?? '')
+    .update('\0').update(env.DSH_FINANCE_ENABLED ?? '0')
+    .update('\0').update(env.DSH_FINANCE_ROOT ?? '')
+    .update('\0').update(env.DSH_FINANCE_ACTOR ?? '')
     .update('\0').update(env.LUOPAN_DB_PATH ?? '')
     .update('\0').update(env.DSH_GATEWAY_PUBLISHED_DIR ?? '')
     .update('\0').update(env.DSH_VIDEO_REMAKE_ENABLED ?? '')
@@ -529,6 +558,17 @@ export class Supervisor {
     return true
   }
 
+  /** Stop finance-enabled generations whose current role no longer grants access. */
+  stopRevokedFinanceAccess(): void {
+    for (const backend of this.running) {
+      if (backend.financeEnabled !== true) continue
+      let allowed = false
+      try { allowed = hasFinanceAccess(this.config, this.compositionOf(backend.user).rolePatches) }
+      catch { /* An unresolved role cannot retain access to the shared ledger. */ }
+      if (!allowed) this.stopTenant(backend.user, 'finance access revoked', true)
+    }
+  }
+
   /**
    * Tell every open browser that a restart is coming, without stopping anything.
    * The operator restarts the whole gateway right after; each browser then
@@ -753,6 +793,7 @@ export class Supervisor {
     }
     const { args, env } = launch
     record.signature = launchSignature(args, env)
+    record.financeEnabled = env.DSH_FINANCE_ENABLED === '1'
     delete record.conversationModels
     record.conversationDeploymentsFile = env.DSH_CONVERSATION_DEPLOYMENTS_FILE
     delete record.conversationSignature

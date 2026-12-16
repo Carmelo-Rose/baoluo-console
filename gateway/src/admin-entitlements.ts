@@ -863,7 +863,7 @@ export function resolveFeatureStates(
     const off = set.filter(state => state.disabled).length
     const source = set.at(-1)?.source
     states[feature.id] = {
-      enabled: off === 0,
+      enabled: off === 0 && (feature.id !== 'invoice-tracking' || set.length > 0),
       partial: off > 0 && off < feature.rows.length,
       ...source === undefined ? {} : { source },
     }

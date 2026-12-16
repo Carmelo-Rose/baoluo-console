@@ -43,6 +43,10 @@
     - id: ui-luopan-report
       name: '@deepseek-ai/dsh-experimental-ui-luopan-report'
 
+    - id: invoice-tracking-access
+      name: '@deepseek-ai/dsh-tool-invoice-tracking/access'
+      disabled: true
+
     - id: luopan-picks-access
       name: '@deepseek-ai/dsh-experimental-luopan-report/picks-access'
       disabled: true

@@ -76,6 +76,12 @@ session:
   # How long an unused one-time login link stays valid (1-720).
   loginLinkHours: 72
 
+# Optional shared invoice ledger. Use an absolute directory outside tenants.root.
+# When configured, the console offers a finance role based on member unless
+# that name already exists. Grant or revoke 发票台账 in the role's features.
+# finance:
+#   root: D:/private/baoluo-finance
+
 # Optional pilot. Omit this section until the matching DSH runtime is installed.
 # videoRemake:
 #   submitterRoles: [video]

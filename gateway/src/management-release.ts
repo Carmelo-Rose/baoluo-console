@@ -68,7 +68,10 @@ export function verifyManagementRelease(config: GatewayConfig): string {
   }
   const policyRoot = config.policyRoot ?? config.repoRoot
   const localPath = (file: string): string => relative(policyRoot, file).replaceAll('\\', '/')
-  const configured = { patches: config.patches.map(localPath), rolePatches: Object.fromEntries(Object.entries(config.rolePatches)
+  // The optional finance role is composed locally from member and a sealed
+  // policy file. It is not part of the deployment YAML's role table.
+  const declaredRoles = Object.entries(config.rolePatches).filter(([role]) => role !== 'finance' || config.financeRoleBase === undefined)
+  const configured = { patches: config.patches.map(localPath), rolePatches: Object.fromEntries(declaredRoles
     .sort(([left], [right]) => left.localeCompare(right)).map(([role, files]) => [role, files.map(localPath)])) }
   const expected = { ...manifest.composition, rolePatches: Object.fromEntries(Object.entries(manifest.composition.rolePatches)
     .sort(([left], [right]) => left.localeCompare(right))) }
