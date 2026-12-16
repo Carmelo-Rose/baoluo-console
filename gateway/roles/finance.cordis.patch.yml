@@ -1,0 +1,4 @@
+# Applied after the member role, including its console-generated overlay.
+# The Gateway also requires an explicitly configured shared finance.root.
+- id: invoice-tracking-access
+  disabled: false

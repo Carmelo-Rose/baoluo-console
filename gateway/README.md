@@ -1,5 +1,13 @@
 # Baoluo Gateway
 
+## 共享发票台账
+
+在私有 `gateway.config.yaml` 中设置 `finance.root` 为共享台账的绝对目录，目录必须与 `tenants.root` 分离。未设置时隐藏发票功能，所有租户均禁用该工具。配置后，若已有 `member` 普通角色且没有同名角色，管理台会提供可直接分配的 `finance` 角色。它继承 `member` 的配置并启用发票台账。也可在角色功能页为其他角色单独开启或关闭「发票台账」。已有 `finance` 角色保留原定义，需在功能页授权。
+
+网关仅向已授权的租户进程传入 `DSH_FINANCE_ROOT` 和 `DSH_FINANCE_ACTOR`，并设置 `DSH_FINANCE_ENABLED=1`。其他进程清除继承的台账路径和账号，设置 `DSH_FINANCE_ENABLED=0`。角色或功能授权被撤销时，管理台操作会停止原有财务后端，下次请求按新权限启动。直接编辑配置或用户文件后须重启相关后端或网关。配置生效需要包含 `tool-invoice-tracking` 的 DSH 运行版本，所有已分配租户版本也应包含该工具。
+
+此机制控制产品内的角色授权。现有租户进程共用同一操作系统账号，无法阻止该账号直接读取共享目录。请限制台账目录的文件访问权限；需要抵御同账号进程时须采用独立操作系统身份或隔离的台账服务。
+
 模型管理保存六项集中路由草稿和独立密钥。保存草稿不会改变租户：管理员需要明确发布，系统才将路由及凭据快照分配给现有租户和新租户默认版本；已运行的租户后端需要重启后使用新配置。密钥和状态文件应由部署账户保护；现有租户后端共用同一 Windows 账户，不能提供租户之间的操作系统级密钥隔离。
 
 `GET /internal/admin/v1/models` 返回候选模型、路由草稿和配置线索；`PUT /internal/admin/v1/models/credential` 与 `PUT /internal/admin/v1/models/route` 保存草稿，`POST /internal/admin/v1/models/publish-all` 发布已保存的草稿。写入要求已认证的签名请求和最新 ETag。管理台的 `baoluo.model_admin_url` 可以将模型请求转发到独立的 loopback 模型控制服务；批量发布使用 `DSH_MODEL_DEFAULT_RELEASE` 指定已登记的新租户默认版本，并检查该版本是否接受当前网关入口。

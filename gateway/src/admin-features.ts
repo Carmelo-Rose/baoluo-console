@@ -103,7 +103,9 @@ export function loadFeatureCatalog(config: GatewayConfig): FeatureCatalog {
     }
     features.push({ id, kind, name, description: description ?? '', rows: rows as string[], ...(defaultOn === undefined ? {} : { defaultOn }) })
   }
-  return { features }
+  // Older DSH runtimes can still serve deployments that have not opted into
+  // the shared ledger. Do not offer a switch for an unavailable integration.
+  return { features: features.filter(feature => feature.id !== 'invoice-tracking' || config.financeRoot !== undefined) }
 }
 
 /** Collect every row id one parsed Loader file declares, including inserted and grouped rows. */

@@ -93,6 +93,13 @@ features:
     description: 在对话里核对库存工作簿，按项目生成往来月报并提供下载（浏览器本地计算，不调用模型）。
     rows: [ui-inventory-reconciliation]
 
+  - id: invoice-tracking
+    kind: tool
+    name: 发票台账
+    description: 在授权的共享台账中查询和维护发票记录。
+    defaultOn: false
+    rows: [invoice-tracking-access]
+
 # Deployment rows that provide shared infrastructure rather than a business permission.
 unmanagedRows:
   - id: tool-jobs

@@ -5,10 +5,10 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
-import { isSessionPrincipalId, isValidRole, isValidUsername } from './users.ts'
+import { isSessionPrincipalId, isValidRole, isValidUsername, loadUsers } from './users.ts'
 import { windowsDriveDirectory } from './video-remake-jalen.ts'
 
 /** Absolute path of the `gateway/` directory holding this source tree. */
@@ -82,6 +82,10 @@ export interface VideoRemakeConfig {
 
 /** Fully resolved deployment settings. */
 export interface GatewayConfig {
+  /** Shared invoice ledger directory. Absent keeps finance access disabled. */
+  financeRoot?: string
+  /** Base role of the built-in finance role, when supplied by the gateway. */
+  financeRoleBase?: string
   /** Disabled when absent. */
   videoRemake?: VideoRemakeConfig
   /** Bind address of the public listener. */
@@ -233,6 +237,38 @@ function readStringListMap(source: Record<string, unknown>, key: string): Record
   return map
 }
 
+/** Whether one resolved directory contains the other, including equality. */
+function containsDirectory(parent: string, child: string): boolean {
+  const path = relative(parent, child)
+  return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`))
+}
+
+/** Read an explicitly configured shared ledger outside the tenant tree. */
+function readFinanceRoot(parsed: Record<string, unknown>, tenantRoot: string): string | undefined {
+  if (parsed.finance === undefined) return undefined
+  const finance = section(parsed, 'finance')
+  const root = readString(finance, 'root', '')
+  if (!isAbsolute(root)) throw new Error('gateway config: finance.root must be an absolute directory path')
+  const resolved = resolve(root)
+  if (containsDirectory(tenantRoot, resolved) || containsDirectory(resolved, tenantRoot)) {
+    throw new Error('gateway config: finance.root and tenants.root must be separate directory trees')
+  }
+  return resolved
+}
+
+/** Preserve a console-created role if the deployment already uses the name. */
+function hasStoredFinanceRole(): boolean {
+  let content: string
+  try { content = readFileSync(resolve(stateDir, 'console-state.yaml'), 'utf8') }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+  const state: unknown = yaml.load(content)
+  return isRecord(state) && Array.isArray(state.roles)
+    && state.roles.some((role: unknown) => isRecord(role) && role.name === 'finance' && role.isProtected !== true)
+}
+
 const LANE_NAME = /^[a-z0-9-]{1,64}$/
 
 function readLanes(source: Record<string, unknown>, key: string): Record<string, LuopanLaneConfig> {
@@ -364,16 +400,28 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
   const configuredRepoRoot = readString(harness, 'repoRoot', '')
   const repoRoot = configuredRepoRoot === '' ? resolve(GATEWAY_DIR, 'runtime') : resolve(configuredRepoRoot)
   const tenantRoot = resolve(readString(tenants, 'root', resolve(DATA_DIR === '' ? GATEWAY_DIR : DATA_DIR, 'tenants')))
+  const financeRoot = readFinanceRoot(parsed, tenantRoot)
   const resolvePatch = (entry: string): string => (isAbsolute(entry) ? entry : resolve(GATEWAY_DIR, entry))
   const patches = readStringList(harness, 'patches', []).map(resolvePatch)
   const rolePatches = Object.fromEntries(
     Object.entries(readStringListMap(harness, 'rolePatches'))
       .map(([role, entries]) => [role, entries.map(resolvePatch)]),
   )
+  // Keep existing finance assignments resolvable if the ledger is later disabled.
+  // Existing built-in or console-created roles retain their own definition.
+  const financeRoleNeeded = financeRoot !== undefined || (rolePatches.member !== undefined && rolePatches.finance === undefined
+    && [...loadUsers(resolve(configDir, 'users.yaml')).values()].some(user => user.role === 'finance'))
+  const financeRoleBase = financeRoleNeeded && rolePatches.member !== undefined && !adminRoles.includes('member')
+    && rolePatches.finance === undefined && !hasStoredFinanceRole() ? 'member' : undefined
+  if (financeRoleBase !== undefined) {
+    rolePatches.finance = [resolve(GATEWAY_DIR, 'roles', 'finance.cordis.patch.yml')]
+  }
   const basePort = readNumber(backends, 'basePort', 4100, 1024, 65_000)
   const portSpan = readNumber(backends, 'portSpan', 512, 1, 65_535 - basePort)
 
   return {
+    ...(financeRoot === undefined ? {} : { financeRoot }),
+    ...(financeRoleBase === undefined ? {} : { financeRoleBase }),
     ...(videoRemake === undefined ? {} : { videoRemake }),
     listenHost: readString(listen, 'host', '0.0.0.0'),
     listenPort: readNumber(listen, 'port', 9090, 1, 65_535),

@@ -606,6 +606,7 @@ async function putUser(context: AdminContext, name: string, body: Record<string,
     if (role !== undefined && typeof role !== 'string') throw new Error('gateway admin: "role" must be a string')
     const before = effectiveRole(config, loadUsers(config.usersFile).get(name))
     applyUserRoleChange(config, actor, name, role === '' ? undefined : role, consoleRoleBases(loadConsoleState(config)))
+    if (config.financeRoot !== undefined) context.supervisor.stopRevokedFinanceAccess()
     const after = effectiveRole(config, loadUsers(config.usersFile).get(name))
     appendAudit(config, {
       actor,
@@ -861,6 +862,7 @@ async function dispatchAdminRequest(
         return
       }
       const file = writeRoleFeatures(config, context.user, role, features)
+      if (config.financeRoot !== undefined) context.supervisor.stopRevokedFinanceAccess()
       sendJson(res, 200, { ok: true, file, affected: holdersOf(config, role), stale: staleTenants(context) })
       return
     }
