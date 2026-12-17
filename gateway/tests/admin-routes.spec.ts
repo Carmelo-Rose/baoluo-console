@@ -418,6 +418,39 @@ describe('GET /api/roles', () => {
     expect(member?.layers.map(layer => layer.layer)).toEqual(['shared', 'role'])
   })
 
+  it('reports the finance runtime base separately from the console copy base', async () => {
+    const fixture = deployment(ADMIN_AND_MEMBER)
+    const financeOverlay = join(fixture.consoleOverlayDir, 'finance-source.yml')
+    writeFileSync(financeOverlay, '[]\n')
+    const config = {
+      ...fixture,
+      financeRoleBase: 'member',
+      rolePatches: { ...fixture.rolePatches, finance: [financeOverlay] },
+    }
+    saveConsoleState(config, { roles: [{ name: 'intern', base: 'finance', isProtected: false }] })
+
+    const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()
+    const roles = payload.roles as { name: string; base?: string; inheritedFrom?: string; isProtected: boolean; layers: { file: string }[] }[]
+    const finance = roles.find(role => role.name === 'finance')
+    expect(finance).toMatchObject({ name: 'finance', isProtected: true, inheritedFrom: 'member' })
+    expect(finance?.base).toBeUndefined()
+    expect(finance?.layers.some(layer => layer.file === fixture.rolePatches.member?.[0])).toBe(true)
+    expect(roles.find(role => role.name === 'intern')).toMatchObject({ base: 'finance', inheritedFrom: 'finance' })
+    expect(roles.find(role => role.name === 'member')?.inheritedFrom).toBeUndefined()
+
+    const deletion = await call(config, 'ann', request('DELETE', '/__gw/admin/api/roles/finance', { origin: `http://${HOST}` }))
+    expect(deletion.status).toBeGreaterThanOrEqual(400)
+    expect(String(deletion.json().error)).toMatch(/defined by harness.rolePatches/u)
+  })
+
+  it('does not infer inheritance for an explicitly configured finance role', async () => {
+    const fixture = deployment(ADMIN_AND_MEMBER)
+    const config = { ...fixture, rolePatches: { ...fixture.rolePatches, finance: [] } }
+    const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()
+    const finance = (payload.roles as { name: string; inheritedFrom?: string }[]).find(role => role.name === 'finance')
+    expect(finance?.inheritedFrom).toBeUndefined()
+  })
+
   it('reports the console as read-only when no overlay directory is configured', async () => {
     const config = { ...deployment(ADMIN_AND_MEMBER), consoleOverlayDir: '' }
     const payload = (await call(config, 'ann', request('GET', '/__gw/admin/api/roles'))).json()

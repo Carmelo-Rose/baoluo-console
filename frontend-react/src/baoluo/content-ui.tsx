@@ -1,0 +1,126 @@
+import { RefreshCw } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+
+export function ContentHead({
+  title,
+  description,
+  refresh,
+  loading,
+}: {
+  title: string
+  description: string
+  refresh: () => void
+  loading: boolean
+}) {
+  return (
+    <div className='mb-6 flex flex-wrap items-start justify-between gap-3'>
+      <div>
+        <h1 className='text-2xl font-semibold tracking-tight'>{title}</h1>
+        <p className='mt-1 text-sm text-muted-foreground'>{description}</p>
+      </div>
+      <Button variant='outline' onClick={refresh} disabled={loading}>
+        <RefreshCw className={loading ? 'animate-spin' : ''} /> 刷新
+      </Button>
+    </div>
+  )
+}
+export function Notice({
+  children,
+  error = false,
+}: {
+  children: React.ReactNode
+  error?: boolean
+}) {
+  return (
+    <div
+      role={error ? 'alert' : 'status'}
+      className={
+        'mb-4 rounded-md border px-4 py-3 text-sm ' +
+        (error
+          ? 'border-destructive/30 bg-destructive/5 text-destructive'
+          : 'bg-muted/40 text-muted-foreground')
+      }
+    >
+      {children}
+    </div>
+  )
+}
+export function Empty({
+  children = '暂无数据',
+}: {
+  children?: React.ReactNode
+}) {
+  return (
+    <div className='py-12 text-center text-sm text-muted-foreground'>
+      {children}
+    </div>
+  )
+}
+export function Metrics({ items }: { items: [string, string | number][] }) {
+  return (
+    <div className='mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4'>
+      {items.map(([label, value]) => (
+        <Card key={label}>
+          <CardContent className='p-4'>
+            <div className='text-sm text-muted-foreground'>{label}</div>
+            <div className='mt-1 text-2xl font-semibold tabular-nums'>
+              {value}
+            </div>
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  )
+}
+export function GridTable({
+  headers,
+  rows,
+}: {
+  headers: string[]
+  rows: React.ReactNode[][]
+}) {
+  if (!rows.length) return <Empty>没有符合条件的记录</Empty>
+  return (
+    <div className='overflow-x-auto'>
+      <table className='w-full text-left text-sm'>
+        <thead>
+          <tr className='border-b text-muted-foreground'>
+            {headers.map((h) => (
+              <th key={h} className='px-3 py-3 font-medium whitespace-nowrap'>
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={i} className='border-b last:border-0 hover:bg-muted/40'>
+              {row.map((cell, j) => (
+                <td key={j} className='px-3 py-3 align-top'>
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+export function DetailBlock({
+  title,
+  children,
+}: {
+  title: string
+  children: React.ReactNode
+}) {
+  return (
+    <section className='mt-4'>
+      <h3 className='mb-2 text-sm font-semibold'>{title}</h3>
+      <div className='rounded-md bg-muted/50 p-3 text-sm break-words whitespace-pre-wrap'>
+        {children}
+      </div>
+    </section>
+  )
+}

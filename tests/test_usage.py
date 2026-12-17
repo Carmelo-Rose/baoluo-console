@@ -46,6 +46,7 @@ def write_tenant_fixture(root: Path, now_ms: int) -> None:
             "j5": {"createdAt": now_ms, "model": {"model": "zero-model"}, "snapshot": {"succeeded": 0, "failed": 1}},
             "j6": {"createdAt": now_ms, "model": {"model": "  "}, "snapshot": {"model": "legacy-space", "succeeded": 0}},
             "j7": {"createdAt": now_ms, "model": {"model": ""}, "snapshot": {"model": " ", "succeeded": 0}},
+            "j8": {"createdAt": now_ms, "model": {"model": "missing-output"}},
         },
     }
     for user, jobs in histories.items():
@@ -119,6 +120,8 @@ def test_usage_scan_requires_login_runs_the_scanner_and_serves_the_cached_report
         assert ["image2ModelImages", "legacy-model", 3, 0] in tenants["bob"]["features"]
         assert ["image2ModelImages", "未知模型", 1, 0] in tenants["bob"]["features"]
         assert ["image2ModelImages", "zero-model", 0, 0] in tenants["bob"]["features"]
+        assert ["image2ModelImagesMissing", "missing-output", 1, 0] in tenants["bob"]["features"]
+        assert not any(row[:2] == ["image2ModelImages", "missing-output"] for row in tenants["bob"]["features"])
         assert ["image2Model", "legacy-space", 1, 1] in tenants["bob"]["features"]
         assert ["image2Model", "未知模型", 2, 1] in tenants["bob"]["features"]
         assert ["image2ModelImages", "gpt-image-2.5", 1, 0] in tenants["alice"]["features"]

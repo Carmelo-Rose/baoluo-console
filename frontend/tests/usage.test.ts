@@ -15,7 +15,7 @@ const day = (date: string, extra: Partial<UsageDay>): UsageDay => ({ ...zero, da
 
 const report: UsageReportData = {
   version: 1, generatedAt: NOW, durationMs: 1200, timeZone: 'Asia/Shanghai', scanned: 'D:/tenants', since: null, until: null,
-  categories: { tool: '工具' }, warningCount: 0, warnings: [],
+  categories: { tool: '工具', image2ModelImagesMissing: 'Image2模型出图数缺失' }, warningCount: 0, warnings: [],
   tenants: [
     { user: 'alice', sessionLogVersions: { v4: 2 }, features: [],
       totals: { ...zero, activeDays: 2, firstActive: NOW - 86_400_000 * 20, lastActive: NOW - 3_600_000 },
@@ -99,22 +99,30 @@ it('groups image jobs and output by tenant and selected dates, including zero an
   expect(rankFeatures(month, 'biz').find(item => item.id === 'image2')?.count).toBe(9);
 });
 
-it('prices each image job by the call rate and leaves unknown models unpriced', () => {
+it('prices successful images and keeps missing counts and unknown models unpriced', () => {
   const priced: UsageReportData = {
     ...report,
     tenants: [{ ...report.tenants[0]!, days: [day('2026-10-21', { features: [
       ['image2Model', 'gpt-image-2.5', 1, 0], ['image2ModelImages', 'gpt-image-2.5', 1, 0],
-      ['image2Model', 'nano-banana-2-lite', 3, 0], ['image2Model', 'custom', 2, 0],
+      ['image2Model', 'nano-banana-2-lite', 3, 0], ['image2ModelImages', 'nano-banana-2-lite', 0, 0],
+      ['image2Model', 'custom', 2, 0], ['image2ModelImages', 'custom', 2, 0],
       ['image2Model', 'nano-banana-3', 2, 0], ['image2ModelImages', 'nano-banana-3', 4, 0],
+      ['image2Model', 'gpt-image-2-vip', 1, 0],
+      ['image2Model', 'gpt-image-2.6', 2, 0], ['image2ModelImages', 'gpt-image-2.6', 2, 0],
+      ['image2ModelImagesMissing', 'gpt-image-2.6', 1, 0],
     ] })] }],
   };
   const usage = imageModelUsage(tenantRows(priced, dates(7), members).find(row => row.user === 'alice')!);
   expect(usage.find(item => item.model === 'gpt-image-2.5')?.amount).toBe(30);
-  expect(usage.find(item => item.model === 'nano-banana-2-lite')?.amount).toBe(66);
+  expect(usage.find(item => item.model === 'nano-banana-2-lite')?.amount).toBe(0);
   expect(usage.find(item => item.model === 'nano-banana-3')).toEqual({
-    model: 'nano-banana-3', jobs: 2, images: 4, amount: 140,
+    model: 'nano-banana-3', jobs: 2, images: 4, amount: 280,
   });
   expect(usage.find(item => item.model === 'custom')?.amount).toBeNull();
+  expect(usage.find(item => item.model === 'gpt-image-2-vip')).toMatchObject({ images: null, amount: null });
+  expect(usage.find(item => item.model === 'gpt-image-2.6')).toMatchObject({ images: null, amount: null });
+  const old = { ...priced, categories: { image2ModelImages: 'Image2模型出图' } };
+  expect(imageModelUsage(tenantRows(old, dates(7), members)[0]!).every(item => item.amount === null)).toBe(true);
   expect(formatYuan(30)).toBe('¥0.03');
   expect(formatYuan(22)).toBe('¥0.022');
   expect(formatYuan(120)).toBe('¥0.12');
@@ -206,7 +214,7 @@ it('shows model job counts from an old cache while output waits for refresh', as
   await flushPromises();
   expect(document.body.textContent).toContain('图片生成模型');
   expect(document.body.textContent).toContain('gpt-image-2.5');
-  expect(document.body.textContent).toContain('待刷新');
+  expect(document.body.textContent).toContain('待确认');
 });
 
 it('shows a zero output count after a fresh scan', async () => {
@@ -222,10 +230,9 @@ it('shows a zero output count after a fresh scan', async () => {
   await wrapper.findAll('tr').find(row => row.text().includes('bob'))!.find('button').trigger('click');
   await flushPromises();
   const row = [...document.querySelectorAll('tr')].find(item => item.textContent?.includes('gpt-image-2.5'))!;
-  expect([...row.querySelectorAll('td')].map(cell => cell.textContent?.trim())).toEqual(['gpt-image-2.5', '1', '0', '¥0.03']);
-  expect(document.body.textContent).toContain('合计 ¥0.03');
-  expect(document.body.textContent).not.toContain('待刷新');
-  expect(document.body.textContent).not.toContain('暂无单价');
+  expect([...row.querySelectorAll('td')].map(cell => cell.textContent?.trim())).toEqual(['gpt-image-2.5', '1', '0', '¥0.00']);
+  expect(document.body.textContent).toContain('合计 ¥0.00');
+  expect(document.body.textContent).not.toContain('待确认');
 });
 
 it('offers compact range presets including today', async () => {

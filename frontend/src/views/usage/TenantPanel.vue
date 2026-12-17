@@ -127,7 +127,6 @@ const imageAmountTotal = computed(() => {
   const priced = detailImageModels.value.filter(item => item.amount !== null);
   return priced.length ? priced.reduce((total, item) => total + (item.amount ?? 0), 0) : null;
 });
-const hasImageModelImages = computed(() => Object.hasOwn(report.value?.categories ?? {}, 'image2ModelImages'));
 const imageModelColumns: TableColumnData[] = [
   { title: '模型', dataIndex: 'model' },
   { title: '任务', dataIndex: 'jobs', align: 'right', width: 80 },
@@ -317,11 +316,12 @@ const columns = computed((): TableColumnData[] => {
       </div>
       <a-empty v-if="!detailUi.length" description="无界面操作记录" />
       <div class="usage-drawer-section">图片生成模型</div>
+      <p v-if="detailImageModels.length && !detail.imageCountsVerified" class="secondary small">旧报告无法确认成功张数，请重新扫描。</p>
       <a-table v-if="detailImageModels.length" :data="detailImageModels" :columns="imageModelColumns" row-key="model" :pagination="false" :bordered="false" size="small">
-        <template #images="{ record }">{{ hasImageModelImages ? fmt(record.images) : '待刷新' }}</template>
+        <template #images="{ record }">{{ record.images === null ? '待确认' : fmt(record.images) }}</template>
         <template #amount="{ record }">{{ record.amount === null ? '—' : formatYuan(record.amount) }}</template>
       </a-table>
-      <div v-if="detailImageModels.length" class="secondary small usage-image-total">合计 {{ imageAmountTotal === null ? '—' : formatYuan(imageAmountTotal) }}<template v-if="imageAmountMissing"> · {{ imageAmountMissing }} 个模型暂无单价</template></div>
+      <div v-if="detailImageModels.length" class="secondary small usage-image-total">{{ imageAmountMissing ? '已知费用' : '合计' }} {{ imageAmountTotal === null ? '—' : formatYuan(imageAmountTotal) }}<template v-if="imageAmountMissing"> · {{ imageAmountMissing }} 个模型单价或张数未知</template></div>
       <a-empty v-else description="所选时间内没有图片生成任务" />
       <template v-if="detailShare.length">
         <div class="usage-drawer-section">对话模型占比</div>

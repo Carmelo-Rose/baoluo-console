@@ -162,9 +162,14 @@ function rolesPayload(context: AdminContext): Record<string, unknown> {
     roles: listRoles(config, state).map((role) => {
       const patches = patchesOf(config, role.name, bases)
       const entitlementSources = resolveEntitlementSources(config, patches)
+      // Match resolveRolePatches: finance can inherit a built-in role even
+      // though built-in roles have no console-owned copy base.
+      const inheritedFrom = role.name === 'finance' && config.rolePatches.finance !== undefined
+        && config.financeRoleBase !== undefined ? config.financeRoleBase : role.base
       return {
         name: role.name,
         ...role.base === undefined ? {} : { base: role.base },
+        ...inheritedFrom === undefined ? {} : { inheritedFrom },
         isProtected: role.isProtected,
         isAdmin: config.adminRoles.includes(role.name),
         holders: holders.get(role.name) ?? 0,

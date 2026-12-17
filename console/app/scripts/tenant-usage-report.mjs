@@ -35,6 +35,7 @@ const CATEGORY_LABELS = {
   model: '模型',
   image2Model: 'Image2模型',
   image2ModelImages: 'Image2模型出图',
+  image2ModelImagesMissing: 'Image2模型出图数缺失',
   image2Ratio: 'Image2比例',
   productTemplate: '商品套图模板',
   productRange: '商品套图范围',
@@ -357,7 +358,9 @@ function countImage2(tenant, args, warnings) {
   for (const job of Object.values(jobs)) {
     const time = job.createdAt
     if (!inWindow(time, args)) continue
-    const succeeded = job.snapshot?.succeeded ?? 0
+    const output = job.snapshot?.succeeded
+    const hasOutput = Number.isSafeInteger(output) && output >= 0
+    const succeeded = hasOutput ? output : 0
     const selectedModel = job.model?.model
     const snapshotModel = job.snapshot?.model
     const model = typeof selectedModel === 'string' && selectedModel.trim()
@@ -370,7 +373,8 @@ function countImage2(tenant, args, warnings) {
       ? 'nano-banana-3 透明背景'
       : model
     bump(tenant, time, 'image2Model', usageModel, 1, succeeded === 0 ? 1 : 0)
-    bump(tenant, time, 'image2ModelImages', usageModel, succeeded)
+    if (hasOutput) bump(tenant, time, 'image2ModelImages', usageModel, succeeded)
+    else bump(tenant, time, 'image2ModelImagesMissing', usageModel)
     if (job.aspectRatio) bump(tenant, time, 'image2Ratio', job.aspectRatio)
     markActive(tenant, time)
   }

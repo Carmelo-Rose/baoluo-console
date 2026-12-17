@@ -89,6 +89,8 @@ export function compareText(current: number, previous: number | null) {
 export interface FeatureTotal { count: number; errors: number }
 export interface TenantRow extends UsageCounters {
   user: string; name: string; role: string; hasData: boolean;
+  /** Older scans did not distinguish a missing output count from zero. */
+  imageCountsVerified: boolean;
   activeDays: number; lastActive: number | null;
   /** Last activity inside the selected dates; null when that window has none. */
   rangeLastActive: number | null;
@@ -134,6 +136,7 @@ export function tenantRows(report: UsageReportData, dates: Set<string>, members:
     const row: TenantRow = {
       ...emptyCounters(), user, name: people.get(user)?.displayName || user, role: people.get(user)?.role || '—',
       hasData: tenant !== undefined, activeDays: 0, lastActive: tenant?.totals.lastActive ?? null,
+      imageCountsVerified: Object.hasOwn(report.categories, 'image2ModelImagesMissing'),
       rangeLastActive: rangeLastActive(tenant, dates), uiClicks: 0, features: new Map(), top: [], uiTop: [],
     };
     for (const day of tenant?.days ?? []) {
@@ -260,7 +263,7 @@ export function modelShare(rows: TenantRow[]): ShareItem[] {
   return [...counts].sort((a, b) => b[1] - a[1]).map(([id, count]) => ({ id, count, pct: count / sum * 100 }));
 }
 
-/** Yuan per Image2 call, in milli-yuan (0.022 yuan = 22) so totals stay exact. */
+/** Yuan per successful image, in milli-yuan (0.022 yuan = 22). */
 export const IMAGE_CALL_PRICE_MILLI: Record<string, number> = {
   'gpt-image-2': 30,
   'gpt-image-2.5': 30,
@@ -283,7 +286,7 @@ export const IMAGE_CALL_PRICE_MILLI: Record<string, number> = {
   'nano-banana-pro-4k-vip': 900,
 };
 
-export interface ImageModelUsage { model: string; jobs: number; images: number; amount: number | null }
+export interface ImageModelUsage { model: string; jobs: number; images: number | null; amount: number | null }
 
 /** At least two decimal places, and a third only when the milli-yuan remainder needs it. */
 export function formatYuan(milli: number) {
@@ -292,20 +295,25 @@ export function formatYuan(milli: number) {
 
 /** Image2 jobs and their current output, grouped by the original selected model. */
 export function imageModelUsage(row: TenantRow): ImageModelUsage[] {
-  const models = new Map<string, { model: string; jobs: number; images: number }>();
+  const models = new Map<string, { model: string; jobs: number; images: number; hasImages: boolean; missing: boolean }>();
   for (const [key, total] of row.features) {
     const [category, feature] = key.split('\u0000') as [string, string];
-    if (category !== 'image2Model' && category !== 'image2ModelImages') continue;
+    if (category !== 'image2Model' && category !== 'image2ModelImages' && category !== 'image2ModelImagesMissing') continue;
     const model = feature === '?' || !feature ? '未知模型' : feature;
-    const item = models.get(model) ?? { model, jobs: 0, images: 0 };
+    const item = models.get(model) ?? { model, jobs: 0, images: 0, hasImages: false, missing: false };
     if (category === 'image2Model') item.jobs += total.count;
-    else item.images += total.count;
+    else if (category === 'image2ModelImages') { item.images += total.count; item.hasImages = true; }
+    else if (total.count > 0) item.missing = true;
     models.set(model, item);
   }
   return [...models.values()].filter(item => item.jobs > 0)
     .map(item => {
       const unit = IMAGE_CALL_PRICE_MILLI[item.model];
-      return { ...item, amount: unit === undefined ? null : item.jobs * unit };
+      const images = row.imageCountsVerified && item.hasImages && !item.missing ? item.images : null;
+      // Layer splitting is recorded as an operation and is priced per task.
+      const perJob = item.model.startsWith('nano-banana-3 图层拆分 · ');
+      const quantity = perJob ? item.jobs : images;
+      return { model: item.model, jobs: item.jobs, images, amount: unit === undefined || quantity === null ? null : quantity * unit };
     })
     .sort((a, b) => b.jobs - a.jobs || a.model.localeCompare(b.model, 'en'));
 }

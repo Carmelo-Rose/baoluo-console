@@ -1,0 +1,94 @@
+"""Browser acceptance against the isolated preview. Does not submit any writes."""
+import os
+from decimal import Decimal
+from playwright.sync_api import expect, sync_playwright
+
+
+def check():
+    base = "http://127.0.0.1:5186"
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=os.getenv("BC_BROWSER", "chrome"))
+        page = browser.new_page(viewport={"width": 1440, "height": 940})
+        page.set_default_timeout(8000)
+        assert page.request.get(base + "/api/auth/me").json().get("preview") is True
+        errors = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(base + "/#/overview")
+        main = page.locator("main")
+        text = lambda label: page.get_by_text(label, exact=True).first
+        button = lambda name: page.get_by_role("button", name=name, exact=True).first
+        expect(main.get_by_role("heading", name="工作台")).to_be_visible()
+        button("内容运营").click()
+        expect(page.get_by_role("link", name="版本公告")).to_be_visible()
+        assert page.url.endswith("#/overview")
+        button("查看成功出图").click()
+        expect(page.get_by_role("tab", name="产出")).to_have_attribute("aria-selected", "true")
+        page.get_by_role("tab", name="生图估算").click()
+        search = page.get_by_placeholder("搜索成员、账号或角色")
+        search.fill("陈可")
+        button("详情").click()
+        expect(text("图片生成模型")).to_be_visible()
+        rows = main.locator("tbody tr")
+        assert rows.count() > 0
+        multiple = False
+        for row in rows.all():
+            _, jobs, images, rate, amount = row.locator("td").all_inner_texts()
+            multiple |= int(images) > int(jobs)
+            assert Decimal(rate.split()[0][1:]) * int(images) == Decimal(amount[1:])
+        assert multiple
+        button("返回使用分析").click()
+        expect(search).to_have_value("陈可")
+        assert "usageRange=7" in page.url and "usageView=images" in page.url
+        page.get_by_role("link", name="角色与权限").click()
+        page.get_by_role("switch").first.click()
+        button("预览变更").click()
+        dialog = page.get_by_role("dialog")
+        expect(dialog).to_contain_text("继承成员")
+        dialog.get_by_role("button", name="陈可").click()
+        expect(page.get_by_role("tab", name="权限与授权")).to_have_attribute("aria-selected", "true")
+        button("返回角色与权限").click()
+        expect(dialog).to_contain_text("直接成员")
+        # Intercept this request before it can write. A conflict must not discard edits.
+        def conflict(route):
+            assert route.request.headers.get("if-match")
+            route.fulfill(status=409, json={"detail":"配置有更新"})
+        page.route("**/api/baoluo/roles/member/features", conflict)
+        button("确认保存").click()
+        expect(dialog).to_contain_text("使用最新数据重新预览")
+        button("返回编辑").click()
+        button("撤销").click()
+        page.get_by_role("link", name="待处理").click()
+        button("处理").click()
+        main.get_by_role("button", name="陈可").first.click()
+        expect(page.get_by_role("tab", name="运行状态")).to_have_attribute("aria-selected", "true")
+        button("切换主题").click()
+        expect(page.locator("html")).to_have_class("dark")
+        page.reload()
+        expect(page.locator("html")).to_have_class("dark")
+        button("切换主题").click()
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(main.get_by_role("heading", name="陈可")).to_be_visible()
+        assert main.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        page.set_viewport_size({"width": 1280, "height": 800})
+        for path in ("projects", "baoluo/status"):
+            page.goto(base + "/#/" + path)
+            main.get_by_role("button", name="日志", exact=True).first.click()
+            expect(dialog.locator("pre")).not_to_contain_text("正在连接日志")
+            expect(dialog.locator("pre")).not_to_contain_text("暂无日志")
+            page.keyboard.press("Escape")
+            expect(dialog).not_to_be_visible()
+        page.route("**/api/auth/me", lambda r: r.fulfill(json={"username":"limited", "visibleMenus":["/overview"], "preview":True}))
+        page.goto(base + "/#/baoluo/announcements")
+        page.reload()
+        expect(main).to_contain_text("没有访问权限")
+        expect(page.get_by_role("link", name="版本公告")).to_have_count(0)
+        page.route("**/api/baoluo/roles", lambda r: r.fulfill(status=401, json={"detail":"expired"}))
+        page.reload()
+        expect(page.get_by_label("密码")).to_be_visible()
+        assert not errors, errors
+        browser.close()
+        print("PASS: navigation, usage math, filters, role preview, pending members, theme, mobile, menu restrictions, session expiry")
+
+
+if __name__ == "__main__":
+    check()
