@@ -252,7 +252,8 @@ export async function handleLuopanDelivery(
   if (unregistered.length > 0) {
     console.log(`gateway: luopan lane ${delivery.lane} skipped unregistered recipient(s) ${unregistered.join(', ')}`)
   }
-  if (delivery.lane === 'picks') {
+  if (delivery.lane === 'picks' ||
+      ((delivery.lane === 'main' || delivery.lane === 'acc') && delivery.batchId.startsWith('picks-'))) {
     try {
       recipients = recipients.filter(recipient => {
         const user = registered.get(recipient.user)!
@@ -264,7 +265,7 @@ export async function handleLuopanDelivery(
       sendJson(res, 503, { error: `cannot resolve picks access: ${error instanceof Error ? error.message : String(error)}` })
       return
     }
-    if (denied.length > 0) console.log(`gateway: luopan lane picks skipped recipients without picks access: ${denied.join(', ')}`)
+    if (denied.length > 0) console.log(`gateway: luopan lane ${delivery.lane} skipped recipients without picks access: ${denied.join(', ')}`)
   }
   if (recipients.length === 0) {
     const reasons = [
