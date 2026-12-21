@@ -211,6 +211,27 @@ async function fakeBackend(replyStatus = 200, replyBody = '{"reportId":"r1","ses
 }
 
 describe('handleLuopanDelivery', () => {
+  it.each(['main', 'acc'])('skips unauthorized recipients for %s algorithm picks without blocking later recipients', async lane => {
+    const config = picksDeployment()
+    config.luopan!.lanes[lane] = {
+      recipients: [{ user: 'fupei', workspace: '' }, { user: 'dashen', workspace: '' }],
+      scopePrefixes: [lane === 'main' ? 'video_order' : 'video_acc'],
+    }
+    const seen: string[] = []
+    const { backend } = await fakeBackend()
+    const supervisor = supervisorFor(config, backend, seen)
+    const picks = new Recorder()
+    await handleLuopanDelivery(request('POST', { version: 1, lane, batchId: 'picks-b1' }, { token: TOKEN }), picks, { config, supervisor })
+    expect(picks.status).toBe(200)
+    expect(seen).toEqual(['dashen'])
+
+    seen.length = 0
+    const report = new Recorder()
+    await handleLuopanDelivery(request('POST', { version: 1, lane, batchId: 'report-b1' }, { token: TOKEN }), report, { config, supervisor })
+    expect(report.status).toBe(200)
+    expect(seen).toEqual(['fupei', 'dashen'])
+  })
+
   it('delivers picks only to an enabled inherited role while leaving reports independent', async () => {
     const config = picksDeployment()
     const seen: string[] = []
