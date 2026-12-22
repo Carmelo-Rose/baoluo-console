@@ -9,7 +9,16 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import type { FeedbackItem, FeedbackReport } from '../../../frontend/src/types'
+import type { FeedbackItem, FeedbackReport, FeedbackStatus } from '../../../frontend/src/types'
+import {
+  FEEDBACK_CATEGORIES as categories,
+  FEEDBACK_STATUSES,
+  categoryLabel as category,
+  feedbackImageSource,
+  verdictLabel as verdict,
+} from '../../../frontend/src/feedback'
+import { ApiError, send } from './core'
+import { Textarea } from '@/components/ui/textarea'
 import { dateTime, useRead } from './content-data'
 import {
   ContentHead,
@@ -20,37 +29,63 @@ import {
   Notice,
 } from './content-ui'
 
-const categories: Record<string, string> = {
-  'task-result': '任务结果',
-  'instruction-following': '指令理解与遵循',
-  'product-interaction': '产品功能与交互',
-  'service-stability': '稳定性和速度',
-  'resource-cost': '资源使用与费用',
-  'security-privacy-permission': '安全隐私与权限',
-  other: '其他',
+const statuses = Object.fromEntries(FEEDBACK_STATUSES.map(({ value, label }) => [value, label]))
+const selectClass = 'rounded-md border bg-background px-3 py-2 text-sm'
+
+function TriageEditor({ item, onSaved, onConflict }: {
+  item: FeedbackItem; onSaved: () => void; onConflict: () => void
+}) {
+  const [status, setStatus] = useState<FeedbackStatus>(item.triage.status)
+  const [tags, setTags] = useState(item.triage.tags.join('，'))
+  const [remark, setRemark] = useState(item.triage.remark)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  async function save(e: React.FormEvent) {
+    e.preventDefault()
+    const values = [...new Set(tags.split(/[,，]/).map(tag => tag.trim()).filter(Boolean))]
+    if (values.length > 10) { setError('最多填写 10 个标签'); return }
+    setSaving(true)
+    setError('')
+    try {
+      await send('PUT', '/api/baoluo/feedback/triage', {
+        key: item.key, status, tags: values, remark, expected: item.triage.revision,
+      })
+      onSaved()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '保存失败')
+      if (cause instanceof ApiError && (cause.status === 409 || cause.status === 428)) onConflict()
+    } finally { setSaving(false) }
+  }
+  return (
+    <form onSubmit={save} className='mt-5 grid gap-3'>
+      <h3 className='text-sm font-semibold'>处理反馈</h3>
+      <label className='grid gap-1 text-sm'>处理状态
+        <select value={status} onChange={e => setStatus(e.target.value as FeedbackStatus)} className={selectClass}>
+          {FEEDBACK_STATUSES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
+      <label className='grid gap-1 text-sm'>标签（用逗号分隔，最多 10 个）
+        <Input value={tags} onChange={e => setTags(e.target.value)} />
+      </label>
+      <label className='grid gap-1 text-sm'>处理说明
+        <Textarea value={remark} maxLength={2000} onChange={e => setRemark(e.target.value)} />
+      </label>
+      {item.triage.updatedBy && <p className='text-sm text-muted-foreground'>上次由 {item.triage.updatedBy} 于 {dateTime(item.triage.updatedAt)} 处理</p>}
+      {error && <Notice error>{error}</Notice>}
+      <Button type='submit' disabled={saving}>保存处理</Button>
+    </form>
+  )
 }
-const statuses: Record<string, string> = {
-  new: '待处理',
-  confirmed: '已确认',
-  planned: '已排期',
-  resolved: '已解决',
-  ignored: '忽略',
-}
-const category = (key?: string) => (key ? categories[key] || key : '未分类')
-const verdict = (item: FeedbackItem) =>
-  item.kind === 'session'
-    ? '会话反馈'
-    : item.rating === 'positive'
-      ? '好评'
-      : '差评'
-function FeedbackDetail({ id }: { id: string }) {
+
+function FeedbackDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
   const {
     data: item,
     error,
-    loading,
+    loading, refresh,
   } = useRead<FeedbackItem>(
     '/api/baoluo/feedback/item?key=' + encodeURIComponent(id)
   )
+  const [notice, setNotice] = useState('')
   return (
     <>
       {error && <Notice error>详情读取失败 · {error}</Notice>}
@@ -60,25 +95,29 @@ function FeedbackDetail({ id }: { id: string }) {
           <GridTable
             headers={['项目', '内容']}
             rows={[
-              ['评价', verdict(item)],
+              ['类型 / 评价', verdict(item)],
               ['分类', category(item.category)],
               [
                 '租户',
                 [item.tenantName, item.tenant].filter(Boolean).join(' · '),
               ],
               ['提交时间', dateTime(item.createdAt)],
-              ['会话', item.sessionTitle || item.sessionId],
-              [
-                '模型',
-                [item.provider, item.model].filter(Boolean).join(' / ') || '—',
-              ],
-              ['工具', item.tools?.join('、') || '—'],
+              ...(item.kind === 'product' ? [] : [
+                ['会话', item.sessionTitle || item.sessionId || '—'],
+                ['模型', [item.provider, item.model].filter(Boolean).join(' / ') || '—'],
+                ['工具', item.tools?.join('、') || '—'],
+              ]),
               ['处理状态', statuses[item.triage.status] || item.triage.status],
               ['标签', item.triage.tags.join('、') || '—'],
             ]}
           />
           <DetailBlock title='用户备注'>{item.note || '未填写'}</DetailBlock>
-          <DetailBlock
+          {item.kind === 'product' ? feedbackImageSource(item.screenshot) && (
+            <section className='mt-4'>
+              <h3 className='mb-2 text-sm font-semibold'>附带截图</h3>
+              <img src={feedbackImageSource(item.screenshot)} alt='产品反馈截图' className='max-h-96 max-w-full object-contain' />
+            </section>
+          ) : <><DetailBlock
             title={'提问' + (item.promptTruncated ? '（已截断）' : '')}
           >
             {item.prompt || '台账中没有这轮提问'}
@@ -87,10 +126,11 @@ function FeedbackDetail({ id }: { id: string }) {
             title={'回答' + (item.responseTruncated ? '（已截断）' : '')}
           >
             {item.response || '台账中没有这轮回答'}
-          </DetailBlock>
-          <DetailBlock title='处理说明'>
-            {item.triage.remark || '暂无处理说明'}
-          </DetailBlock>
+          </DetailBlock></>}
+          {notice && <Notice>{notice}</Notice>}
+          <TriageEditor key={item.key + ':' + item.triage.revision} item={item}
+            onSaved={() => { setNotice('处理状态已保存'); refresh(); onChanged() }}
+            onConflict={() => { setNotice('反馈已被其他管理员更新，请查看最新状态'); refresh(); onChanged() }} />
         </>
       )}
     </>
@@ -101,6 +141,7 @@ export function FeedbackContent() {
     q: '',
     tenant: '',
     rating: '',
+    kind: '',
     status: '',
     category: '',
   })
@@ -142,6 +183,7 @@ export function FeedbackContent() {
                 : `${Math.round(stats.positiveRate * 100)}%`,
             ],
             ['待处理', stats.byStatus.new],
+            ['产品反馈', stats.product || 0],
           ]}
         />
       )}
@@ -173,6 +215,17 @@ export function FeedbackContent() {
                 {t.displayName || t.user}
               </option>
             ))}
+          </select>
+          <select
+            aria-label='类型'
+            className={selectClass}
+            value={draft.kind}
+            onChange={(e) => setDraft({ ...draft, kind: e.target.value })}
+          >
+            <option value=''>全部类型</option>
+            <option value='message'>消息评价</option>
+            <option value='session'>会话反馈</option>
+            <option value='product'>产品反馈</option>
           </select>
           <select
             aria-label='评价'
@@ -219,7 +272,7 @@ export function FeedbackContent() {
               headers={[
                 '时间',
                 '租户',
-                '评价',
+                '类型 / 评价',
                 '分类',
                 '内容',
                 '处理状态',
@@ -232,6 +285,7 @@ export function FeedbackContent() {
                 category(item.category),
                 <div className='max-w-sm truncate'>
                   {item.note || item.prompt || item.sessionTitle || '—'}
+                  {item.kind === 'product' && item.hasScreenshot && <span className='ml-2 text-muted-foreground'>附截图</span>}
                 </div>,
                 statuses[item.triage.status] || item.triage.status,
                 <Button
@@ -278,7 +332,7 @@ export function FeedbackContent() {
             <DialogTitle>反馈详情</DialogTitle>
             <DialogDescription>查看原始反馈与处理记录</DialogDescription>
           </DialogHeader>
-          {selected && <FeedbackDetail id={selected} />}
+          {selected && <FeedbackDetail key={selected} id={selected} onChanged={refresh} />}
         </DialogContent>
       </Dialog>
     </>

@@ -62,12 +62,12 @@ export interface FeedbackTriage {
   status: FeedbackStatus; tags: string[]; remark: string; updatedBy?: string; updatedAt?: number; revision: string | null;
 }
 export interface FeedbackItem {
-  key: string; tenant: string; tenantName: string; kind: 'message' | 'session'; rating?: 'positive' | 'negative';
-  category?: string; note?: string; sessionId: string; messageId?: string; seq?: number; createdAt: number; updatedAt: number;
+  key: string; tenant: string; tenantName: string; kind: 'message' | 'session' | 'product'; rating?: 'positive' | 'negative';
+  category?: string; note?: string; screenshot?: string; hasScreenshot?: boolean; sessionId?: string; messageId?: string; seq?: number; createdAt: number; updatedAt: number;
   prompt?: string; promptTruncated?: boolean; response?: string; responseTruncated?: boolean;
   provider?: string; model?: string; tools?: string[]; sessionTitle?: string; cwd?: string; triage: FeedbackTriage;
 }
-export interface FeedbackTally { positive: number; negative: number; session: number }
+export interface FeedbackTally { positive: number; negative: number; session: number; product?: number }
 export interface FeedbackStats extends FeedbackTally {
   total: number; positiveRate: number | null; byStatus: Record<FeedbackStatus, number>;
   byCategory: ({ category: string } & FeedbackTally)[];

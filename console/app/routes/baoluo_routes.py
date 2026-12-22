@@ -80,6 +80,10 @@ async def bridge(path: str, request: Request, actor: str = Depends(auth.require_
     if any(part in (".", "..", "") for part in path.split("/")) or path.split("/")[0] not in {
         "roles", "users", "settings", "status", "audit", "logs", "restart", "login-links", "product-template-usage", "feedback", "product-template-names", "models"}:
         raise HTTPException(404, "未知管理操作")
+    if path.split("/")[0] == "feedback":
+        feedback_routes = {"feedback": "GET", "feedback/item": "GET", "feedback/export": "GET", "feedback/triage": "PUT"}
+        if feedback_routes.get(path) != request.method:
+            raise HTTPException(404, "未知反馈操作")
     chunks = []
     size = 0
     async for chunk in request.stream():

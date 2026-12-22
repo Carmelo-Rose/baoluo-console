@@ -4,7 +4,7 @@ import { Message } from '@arco-design/web-vue';
 import PageHead from '../components/PageHead.vue';
 import { api, send, ApiError } from '../api';
 import type { FeedbackItem, FeedbackReport, FeedbackStatus, FeedbackTally } from '../types';
-import { FEEDBACK_CATEGORIES, FEEDBACK_STATUSES, categoryLabel, download, statusOf, toCsv, toJsonl, verdictLabel } from '../feedback';
+import { FEEDBACK_CATEGORIES, FEEDBACK_STATUSES, categoryLabel, download, feedbackImageSource, statusOf, toCsv, toJsonl, verdictLabel } from '../feedback';
 
 const report = ref<FeedbackReport | null>(null);
 const loading = ref(false);
@@ -54,7 +54,7 @@ watch([() => ({ ...filters }), range], () => {
   typing = setTimeout(() => { page.value = 1; void refresh(); }, 250);
 }, { deep: true });
 onMounted(refresh);
-onBeforeUnmount(() => { pending?.abort(); clearTimeout(typing); });
+onBeforeUnmount(() => { pending?.abort(); detailPending?.abort(); clearTimeout(typing); });
 function changePage(value: number) { page.value = value; void refresh(); }
 function changePageSize(value: number) { pageSize.value = value; page.value = 1; void refresh(); }
 
@@ -63,8 +63,8 @@ const rate = computed(() => stats.value?.positiveRate == null ? null : Math.roun
 const issues = computed(() => (report.value?.tenants || []).filter(item => item.error || item.invalidLines > 0));
 const unrecorded = computed(() => (report.value?.tenants || []).filter(item => !item.recorded && !item.error).length);
 const advancedFilterCount = computed(() => [filters.kind, filters.category, filters.status, filters.tag, filters.model].filter(Boolean).length);
-const dailyMax = computed(() => Math.max(1, ...(stats.value?.daily || []).map(day => day.positive + day.negative + day.session)));
-const total = (row: FeedbackTally) => row.positive + row.negative + row.session;
+const dailyMax = computed(() => Math.max(1, ...(stats.value?.daily || []).map(total)));
+const total = (row: FeedbackTally) => row.positive + row.negative + row.session + (row.product || 0);
 const rowRate = (row: FeedbackTally) => row.positive + row.negative === 0 ? '—' : `${Math.round(row.positive / (row.positive + row.negative) * 100)}%`;
 const time = (value?: number) => value === undefined ? '—' : new Date(value).toLocaleString('zh-CN', { hour12: false });
 const tenantLabel = (item: { tenant: string; tenantName: string }) => item.tenantName ? `${item.tenantName} · ${item.tenant}` : item.tenant;
@@ -72,6 +72,9 @@ const tenantLabel = (item: { tenant: string; tenantName: string }) => item.tenan
 // ── detail drawer ────────────────────────────────────────────────────────────
 const selected = ref<FeedbackItem | null>(null);
 const detailLoading = ref(false);
+const detailReady = ref(false);
+const detailError = ref('');
+let detailPending: AbortController | undefined;
 const saving = ref(false);
 const form = reactive<{ status: FeedbackStatus; tags: string[]; remark: string }>({ status: 'new', tags: [], remark: '' });
 function fill(item: FeedbackItem) {
@@ -79,15 +82,31 @@ function fill(item: FeedbackItem) {
   Object.assign(form, { status: item.triage.status, tags: [...item.triage.tags], remark: item.triage.remark });
 }
 async function open(row: FeedbackItem) {
+  detailPending?.abort();
+  const controller = new AbortController();
+  detailPending = controller;
   fill(row);
+  detailReady.value = false;
+  detailError.value = '';
   detailLoading.value = true;
-  try { fill(await api<FeedbackItem>('/api/baoluo/feedback/item?key=' + encodeURIComponent(row.key))); }
-  catch (cause) { Message.error(cause instanceof Error ? cause.message : '反馈详情读取失败'); }
-  finally { detailLoading.value = false; }
+  try {
+    const item = await api<FeedbackItem>('/api/baoluo/feedback/item?key=' + encodeURIComponent(row.key), { signal: controller.signal });
+    if (!controller.signal.aborted) { fill(item); detailReady.value = true; }
+  } catch (cause) {
+    if (!controller.signal.aborted) detailError.value = cause instanceof Error ? cause.message : '反馈详情读取失败';
+  } finally {
+    if (detailPending === controller) detailLoading.value = false;
+  }
+}
+function closeDetail() {
+  detailPending?.abort();
+  detailPending = undefined;
+  selected.value = null;
+  detailLoading.value = false;
 }
 async function save() {
   const item = selected.value;
-  if (!item) return;
+  if (!item || !detailReady.value) return;
   saving.value = true;
   try {
     const result = await send<{ triage: FeedbackItem['triage'] }>('PUT', '/api/baoluo/feedback/triage', {
@@ -145,6 +164,7 @@ async function exportAs(format: 'jsonl' | 'csv') {
       <a-card :bordered="false"><a-statistic title="好评 / 差评" :value="stats.positive"><template #suffix> / {{ stats.negative }}</template></a-statistic></a-card>
       <a-card :bordered="false"><a-statistic v-if="rate !== null" title="好评率" :value="rate" suffix="%" /><div v-else class="arco-statistic"><div class="arco-statistic-title">好评率</div><div class="arco-statistic-content"><span class="arco-statistic-value">—</span></div></div></a-card>
       <a-card :bordered="false"><a-statistic title="会话反馈" :value="stats.session" /></a-card>
+      <a-card :bordered="false"><a-statistic title="产品反馈" :value="stats.product || 0" /></a-card>
       <a-card :bordered="false"><a-statistic title="待处理" :value="stats.byStatus.new" /></a-card>
     </div>
     <a-card :bordered="false" class="section-card">
@@ -155,6 +175,7 @@ async function exportAs(format: 'jsonl' | 'csv') {
               <a-table-column title="分类"><template #cell="{record}">{{ categoryLabel(record.category) }}</template></a-table-column>
               <a-table-column title="好评" data-index="positive" :width="90" /><a-table-column title="差评" data-index="negative" :width="90" />
               <a-table-column title="会话反馈" data-index="session" :width="100" />
+              <a-table-column title="产品反馈" :width="100"><template #cell="{record}">{{ record.product || 0 }}</template></a-table-column>
               <a-table-column title="好评率" :width="90"><template #cell="{record}">{{ rowRate(record) }}</template></a-table-column>
             </template>
           </a-table>
@@ -165,6 +186,7 @@ async function exportAs(format: 'jsonl' | 'csv') {
               <a-table-column title="租户"><template #cell="{record}">{{ record.displayName ? record.displayName + ' · ' + record.user : record.user }}</template></a-table-column>
               <a-table-column title="好评" data-index="positive" :width="90" /><a-table-column title="差评" data-index="negative" :width="90" />
               <a-table-column title="会话反馈" data-index="session" :width="100" />
+              <a-table-column title="产品反馈" :width="100"><template #cell="{record}">{{ record.product || 0 }}</template></a-table-column>
               <a-table-column title="好评率" :width="90"><template #cell="{record}">{{ rowRate(record) }}</template></a-table-column>
             </template>
           </a-table>
@@ -187,8 +209,9 @@ async function exportAs(format: 'jsonl' | 'csv') {
                 <span class="feedback-seg positive" :style="{width: day.positive / dailyMax * 100 + '%'}" />
                 <span class="feedback-seg negative" :style="{width: day.negative / dailyMax * 100 + '%'}" />
                 <span class="feedback-seg session" :style="{width: day.session / dailyMax * 100 + '%'}" />
+                <span class="feedback-seg product" :style="{width: (day.product || 0) / dailyMax * 100 + '%'}" />
               </div>
-              <span class="small">{{ total(day) }}（好 {{ day.positive }} / 差 {{ day.negative }} / 会话 {{ day.session }}）</span>
+              <span class="small">{{ total(day) }}（好 {{ day.positive }} / 差 {{ day.negative }} / 会话 {{ day.session }} / 产品 {{ day.product || 0 }}）</span>
             </div>
           </div>
           <a-empty v-else description="暂无数据" />
@@ -212,7 +235,7 @@ async function exportAs(format: 'jsonl' | 'csv') {
       </a-button>
       <div v-if="advancedFiltersOpen" id="feedback-advanced-filters" class="feedback-advanced-filters">
       <a-select v-model="filters.kind" class="filter-input" aria-label="筛选类型">
-        <a-option value="">全部类型</a-option><a-option value="message">消息评价</a-option><a-option value="session">会话反馈</a-option>
+        <a-option value="">全部类型</a-option><a-option value="message">消息评价</a-option><a-option value="session">会话反馈</a-option><a-option value="product">产品反馈</a-option>
       </a-select>
       <a-select v-model="filters.category" class="filter-input" aria-label="筛选分类">
         <a-option value="">全部分类</a-option><a-option value="none">未分类</a-option>
@@ -237,12 +260,13 @@ async function exportAs(format: 'jsonl' | 'csv') {
       <template #columns>
         <a-table-column title="时间" :width="170"><template #cell="{record}">{{ time(record.updatedAt) }}</template></a-table-column>
         <a-table-column title="租户" :width="150"><template #cell="{record}">{{ tenantLabel(record) }}</template></a-table-column>
-        <a-table-column title="评价" :width="100"><template #cell="{record}">
-          <a-tag :color="record.kind === 'session' ? 'arcoblue' : record.rating === 'positive' ? 'green' : 'red'">{{ verdictLabel(record) }}</a-tag>
+        <a-table-column title="类型 / 评价" :width="110"><template #cell="{record}">
+          <a-tag :color="record.kind === 'product' ? 'purple' : record.kind === 'session' ? 'arcoblue' : record.rating === 'positive' ? 'green' : 'red'">{{ verdictLabel(record) }}</a-tag>
         </template></a-table-column>
         <a-table-column title="分类" :width="130"><template #cell="{record}">{{ categoryLabel(record.category) }}</template></a-table-column>
         <a-table-column title="内容" :width="380"><template #cell="{record}">
           <div v-if="record.note" class="table-name">{{ record.note }}</div>
+          <div v-if="record.kind === 'product' && record.hasScreenshot" class="secondary small">附截图</div>
           <div v-if="record.prompt" class="secondary small">问：{{ record.prompt }}</div>
           <div v-if="record.response" class="secondary small">答：{{ record.response }}</div>
         </template></a-table-column>
@@ -257,24 +281,37 @@ async function exportAs(format: 'jsonl' | 'csv') {
     </a-table>
     <div class="secondary small">更新于 {{ time(report.generatedAt) }}<template v-if="unrecorded"> · {{ unrecorded }} 个租户暂无反馈记录</template></div>
   </a-card>
-  <a-drawer :visible="selected !== null" :width="720" title="反馈详情" :footer="false" @cancel="selected = null">
+  <a-drawer :visible="selected !== null" :width="720" title="反馈详情" :footer="false" @cancel="closeDetail">
     <a-spin v-if="selected" :loading="detailLoading" style="display:block">
+      <a-alert v-if="detailError" type="warning" :title="detailError">
+        <template #action><a-button size="small" @click="open(selected!)">重试</a-button></template>
+      </a-alert>
       <a-descriptions :column="2" size="small" :data="[
-        {label:'评价',value:verdictLabel(selected)},
+        {label:'类型 / 评价',value:verdictLabel(selected)},
         {label:'分类',value:categoryLabel(selected.category)},
         {label:'租户',value:tenantLabel(selected)},
         {label:'提交时间',value:time(selected.createdAt)},
-        {label:'会话标题',value:selected.sessionTitle || '—'},
-        {label:'模型',value:selected.model ? (selected.provider ? selected.provider + ' / ' : '') + selected.model : '—'},
-        {label:'用到的工具',value:selected.tools?.join('、') || '—'},
-        {label:'会话 ID',value:selected.sessionId},
+        ...(selected.kind === 'product' ? [] : [
+          {label:'会话标题',value:selected.sessionTitle || '—'},
+          {label:'模型',value:selected.model ? (selected.provider ? selected.provider + ' / ' : '') + selected.model : '—'},
+          {label:'用到的工具',value:selected.tools?.join('、') || '—'},
+          {label:'会话 ID',value:selected.sessionId || '—'},
+        ]),
       ]" />
       <h4>用户备注</h4>
       <div class="feedback-text">{{ selected.note || '（未填写）' }}</div>
+      <template v-if="selected.kind === 'product'">
+        <template v-if="feedbackImageSource(selected.screenshot)">
+          <h4>附带截图</h4>
+          <img :src="feedbackImageSource(selected.screenshot)" alt="产品反馈截图" class="feedback-screenshot" />
+        </template>
+      </template>
+      <template v-else>
       <h4>提问<span v-if="selected.promptTruncated" class="secondary small">（已截断）</span></h4>
       <div class="feedback-text">{{ selected.prompt || '（台账中没有这轮提问）' }}</div>
       <h4>回答<span v-if="selected.responseTruncated" class="secondary small">（已截断）</span></h4>
       <div class="feedback-text">{{ selected.response || '（台账中没有这轮回答）' }}</div>
+      </template>
       <a-divider />
       <h4>处理</h4>
       <a-form :model="form" layout="vertical">
@@ -292,7 +329,7 @@ async function exportAs(format: 'jsonl' | 'csv') {
           <a-textarea v-model="form.remark" :max-length="2000" show-word-limit :auto-size="{minRows:3,maxRows:8}" placeholder="记录判断、对应的需求或改进措施" />
         </a-form-item>
         <a-space>
-          <a-button type="primary" :loading="saving" @click="save">保存处理</a-button>
+          <a-button type="primary" :loading="saving" :disabled="!detailReady" @click="save">保存处理</a-button>
           <span v-if="selected.triage.updatedBy" class="secondary small">上次由 {{ selected.triage.updatedBy }} 于 {{ time(selected.triage.updatedAt) }} 处理</span>
         </a-space>
       </a-form>
@@ -310,4 +347,6 @@ async function exportAs(format: 'jsonl' | 'csv') {
 .feedback-seg.positive { background: rgb(var(--green-6)); }
 .feedback-seg.negative { background: rgb(var(--red-6)); }
 .feedback-seg.session { background: rgb(var(--arcoblue-6)); }
+.feedback-seg.product { background: rgb(var(--purple-6)); }
+.feedback-screenshot { display: block; max-width: 100%; max-height: 420px; object-fit: contain; margin-bottom: 12px; }
 </style>

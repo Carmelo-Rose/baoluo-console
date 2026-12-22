@@ -67,8 +67,8 @@ it('folds each tenant ledger, keeps the newest line per id, and reports unreadab
   expect(report.items[2]!.response!.length).toBe(161)
   expect(report.stats).toMatchObject({ total: 3, positive: 1, negative: 1, session: 1, positiveRate: 0.5, byStatus: { new: 3 } })
   expect(report.stats.byModel).toEqual([
-    { model: 'deepseek-reasoner', positive: 1, negative: 0, session: 0 },
-    { model: 'deepseek-chat', positive: 0, negative: 1, session: 0 },
+    { model: 'deepseek-reasoner', positive: 1, negative: 0, session: 0, product: 0 },
+    { model: 'deepseek-chat', positive: 0, negative: 1, session: 0, product: 0 },
   ])
   expect(report.tenants).toEqual([
     { user: 'alice', displayName: '小张', recorded: true, entries: 2, invalidLines: 1 },

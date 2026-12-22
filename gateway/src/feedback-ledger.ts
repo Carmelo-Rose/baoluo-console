@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { assertAdmin } from './admin-authorization.ts'
 import { appendAudit } from './admin-audit.ts'
 import type { GatewayConfig } from './config.ts'
+import { listProductFeedback, productScope, readProductScreenshot } from './product-feedback.ts'
 import { loadUsers } from './users.ts'
 
 const MAX_LEDGER_BYTES = 64 * 1024 * 1024
@@ -48,11 +49,15 @@ export interface FeedbackItem {
   key: string
   tenant: string
   tenantName: string
-  kind: 'message' | 'session'
+  kind: 'message' | 'session' | 'product'
   rating?: 'positive' | 'negative'
   category?: string
   note?: string
-  sessionId: string
+  sessionId?: string
+  productId?: string
+  hasScreenshot?: boolean
+  /** Present only on the administrator's individual detail response. */
+  screenshot?: string
   messageId?: string
   seq?: number
   createdAt: number
@@ -70,10 +75,10 @@ export interface FeedbackItem {
 }
 
 /** List row: the exchange is cut to a preview; read the item for full text. */
-export type FeedbackRow = Omit<FeedbackItem, 'prompt' | 'response'> & { prompt?: string; response?: string }
+export type FeedbackRow = Omit<FeedbackItem, 'prompt' | 'response' | 'screenshot'> & { prompt?: string; response?: string }
 
 interface TenantStatus { user: string; displayName: string; recorded: boolean; entries: number; invalidLines: number; error?: string }
-interface Tally { positive: number; negative: number; session: number }
+interface Tally { positive: number; negative: number; session: number; product: number }
 
 /** Filtered statistics; computed over every match, independent of pagination. */
 export interface FeedbackStats extends Tally {
@@ -103,7 +108,7 @@ export interface FeedbackListReport {
 
 export interface FeedbackFilter {
   tenant?: string
-  kind?: 'message' | 'session'
+  kind?: 'message' | 'session' | 'product'
   rating?: 'positive' | 'negative'
   category?: string
   status?: TriageStatus
@@ -187,6 +192,20 @@ async function readLedger(file: string): Promise<ParsedLedger> {
 // ── triage ────────────────────────────────────────────────────────────────────
 
 type TriageStore = Record<string, Required<Omit<FeedbackTriage, 'revision'>> & { revision: string }>
+const triageWrites = new Map<string, Promise<void>>()
+
+async function withTriageWrite<T>(config: GatewayConfig, action: () => Promise<T>): Promise<T> {
+  const file = config.feedbackTriageFile
+  const previous = triageWrites.get(file) ?? Promise.resolve()
+  let release!: () => void
+  const current = new Promise<void>(resolve => { release = resolve })
+  triageWrites.set(file, current)
+  await previous
+  try { return await action() } finally {
+    release()
+    if (triageWrites.get(file) === current) triageWrites.delete(file)
+  }
+}
 
 async function readTriage(config: GatewayConfig): Promise<TriageStore> {
   let content: string
@@ -218,6 +237,19 @@ async function writeTriage(config: GatewayConfig, store: TriageStore): Promise<v
 
 const untriaged = (): FeedbackTriage => ({ status: 'new', tags: [], remark: '', revision: null })
 
+function productKey(user: { name: string; sessionPrincipalId?: string }, id: string): string {
+  return `${user.name}/p:${productScope(user)}:${id}`
+}
+
+/** Return only public status values for the current account's product reports. */
+export async function productStatuses(config: GatewayConfig, user: { name: string; sessionPrincipalId?: string }): Promise<Record<string, TriageStatus>> {
+  const store = await readTriage(config)
+  const prefix = `${user.name}/p:${productScope(user)}:`
+  const statuses: Record<string, TriageStatus> = {}
+  for (const [key, value] of Object.entries(store)) if (key.startsWith(prefix)) statuses[key.slice(prefix.length)] = value.status
+  return statuses
+}
+
 // ── reads ─────────────────────────────────────────────────────────────────────
 
 async function collect(config: GatewayConfig, tenant?: string): Promise<{ items: FeedbackItem[]; tenants: TenantStatus[]; triage: TriageStore }> {
@@ -227,22 +259,36 @@ async function collect(config: GatewayConfig, tenant?: string): Promise<{ items:
   const selected = [...users.values()].filter(user => tenant === undefined || user.name === tenant)
   const reads = await Promise.all(selected.map(async user => {
     const status: TenantStatus = { user: user.name, displayName: user.displayName ?? '', recorded: false, entries: 0, invalidLines: 0 }
+    let entries: LedgerEntry[] = []
     try {
       const parsed = await readLedger(join(config.tenantRoot, user.name, 'storages', 'feedback_ledger.jsonl'))
-      Object.assign(status, { recorded: true, entries: parsed.entries.length, invalidLines: parsed.invalidLines })
-      return { status, entries: parsed.entries }
+      entries = parsed.entries
+      Object.assign(status, { recorded: true, entries: entries.length, invalidLines: parsed.invalidLines })
     } catch (error) {
       if (!object(error) || error.code !== 'ENOENT') status.error = '反馈台账无法读取或格式无效'
-      return { status, entries: [] }
     }
+    let products: Awaited<ReturnType<typeof listProductFeedback>> = []
+    try {
+      products = await listProductFeedback(config, user)
+      if (products.length > 0) status.recorded = true
+      status.entries += products.length
+    } catch { status.error = '产品反馈无法读取或格式无效' }
+    return { status, entries, products, user }
   }))
   const items: FeedbackItem[] = []
-  for (const { status, entries } of reads) {
+  for (const { status, entries, products, user } of reads) {
     for (const { id, ...entry } of entries) {
       const key = `${status.user}/${id}`
       const stored = triage[key]
       items.push({ ...entry, key, tenant: status.user, tenantName: status.displayName,
         triage: stored === undefined ? untriaged() : { ...stored, tags: [...stored.tags] } })
+    }
+    for (const product of products) {
+      const key = productKey(user, product.id)
+      const stored = triage[key]
+      items.push({ key, tenant: user.name, tenantName: status.displayName, kind: 'product', productId: product.id,
+        category: product.category, note: product.note, createdAt: product.createdAt, updatedAt: product.createdAt,
+        hasScreenshot: product.hasScreenshot, triage: stored === undefined ? untriaged() : { ...stored, tags: [...stored.tags] } })
     }
   }
   items.sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
@@ -269,13 +315,14 @@ function matches(item: FeedbackItem, filter: FeedbackFilter): boolean {
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: DAY_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' })
 
 function tally(target: Tally, item: FeedbackItem): void {
-  if (item.kind === 'session') target.session += 1
+  if (item.kind === 'product') target.product += 1
+  else if (item.kind === 'session') target.session += 1
   else if (item.rating === 'positive') target.positive += 1
   else target.negative += 1
 }
 
 function statistics(items: readonly FeedbackItem[]): FeedbackStats {
-  const zero = (): Tally => ({ positive: 0, negative: 0, session: 0 })
+  const zero = (): Tally => ({ positive: 0, negative: 0, session: 0, product: 0 })
   const total = zero()
   const byStatus = Object.fromEntries(TRIAGE_STATUSES.map(status => [status, 0])) as Record<TriageStatus, number>
   const byCategory = new Map<string, Tally>()
@@ -295,7 +342,7 @@ function statistics(items: readonly FeedbackItem[]): FeedbackStats {
     if (item.model !== undefined) group(byModel, item.model, zero)
     group(daily, dayFormat.format(item.createdAt), zero)
   }
-  const ranked = (a: Tally, b: Tally): number => (b.positive + b.negative + b.session) - (a.positive + a.negative + a.session)
+  const ranked = (a: Tally, b: Tally): number => (b.positive + b.negative + b.session + b.product) - (a.positive + a.negative + a.session + a.product)
   return {
     total: items.length, ...total,
     positiveRate: total.positive + total.negative === 0 ? null : total.positive / (total.positive + total.negative),
@@ -326,7 +373,7 @@ export function parseFeedbackFilter(params: URLSearchParams): FeedbackFilter {
   if (tenant !== undefined) filter.tenant = tenant
   const kind = value('kind')
   if (kind !== undefined) {
-    if (kind !== 'message' && kind !== 'session') throw new Error('kind 只能是 message 或 session')
+    if (kind !== 'message' && kind !== 'session' && kind !== 'product') throw new Error('kind 只能是 message、session 或 product')
     filter.kind = kind
   }
   const rating = value('rating')
@@ -412,6 +459,17 @@ function splitKey(key: string): { tenant: string; id: string } {
  */
 export async function readFeedbackItem(config: GatewayConfig, actor: string, key: string): Promise<FeedbackItem> {
   assertAdmin(config, actor)
+  const item = await findFeedbackItem(config, key)
+  if (item.kind === 'product' && item.productId !== undefined && item.hasScreenshot) {
+    const user = loadUsers(config.usersFile).get(item.tenant)
+    if (user === undefined || productKey(user, item.productId) !== key) throw new Error('这条反馈不存在或已被用户撤回')
+    const screenshot = await readProductScreenshot(config, user, item.productId)
+    if (screenshot !== undefined) item.screenshot = screenshot
+  }
+  return item
+}
+
+async function findFeedbackItem(config: GatewayConfig, key: string): Promise<FeedbackItem> {
   const { tenant } = splitKey(key)
   const { items } = await collect(config, tenant)
   const item = items.find(entry => entry.key === key)
@@ -437,7 +495,7 @@ export function parseTriageRequest(body: unknown): { key: string; status: Triage
 }
 
 /**
- * Record triage for one existing entry. Callers serialize writes.
+ * Record triage for one existing entry. Writes in this Gateway are serialized.
  * @param config - deployment paths.
  * @param actor - authenticated Console administrator.
  * @param request - validated request from {@link parseTriageRequest}.
@@ -446,14 +504,16 @@ export function parseTriageRequest(body: unknown): { key: string; status: Triage
  */
 export async function putFeedbackTriage(config: GatewayConfig, actor: string, request: ReturnType<typeof parseTriageRequest>): Promise<FeedbackTriage> {
   assertAdmin(config, actor)
-  await readFeedbackItem(config, actor, request.key)
-  const store = await readTriage(config)
-  const current = store[request.key]
-  if ((current?.revision ?? null) !== request.expected) throw new FeedbackConflictError(current === undefined ? untriaged() : current)
-  const next = { status: request.status, tags: request.tags, remark: request.remark, updatedBy: actor, updatedAt: Date.now(), revision: randomUUID() }
-  store[request.key] = next
-  await writeTriage(config, store)
-  appendAudit(config, { actor, action: 'feedback.triage', target: request.key,
-    summary: `status=${next.status}${next.tags.length === 0 ? '' : ` tags=${next.tags.join(',')}`}` })
-  return next
+  return withTriageWrite(config, async () => {
+    await findFeedbackItem(config, request.key)
+    const store = await readTriage(config)
+    const current = store[request.key]
+    if ((current?.revision ?? null) !== request.expected) throw new FeedbackConflictError(current === undefined ? untriaged() : current)
+    const next = { status: request.status, tags: request.tags, remark: request.remark, updatedBy: actor, updatedAt: Date.now(), revision: randomUUID() }
+    store[request.key] = next
+    await writeTriage(config, store)
+    appendAudit(config, { actor, action: 'feedback.triage', target: request.key,
+      summary: `status=${next.status}${next.tags.length === 0 ? '' : ` tags=${next.tags.join(',')}`}` })
+    return next
+  })
 }
