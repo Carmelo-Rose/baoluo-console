@@ -73,3 +73,37 @@ it('exports JSONL lines and spreadsheet-safe CSV', () => {
   expect(csv).toContain('"说""糊"",看不清\n第二行"');
   expect(csv).toContain('差评,任务结果');
 });
+
+it('shows product feedback without a conversation and saves its status', async () => {
+  const product: FeedbackItem = {
+    key: 'alice/p:scope:123', tenant: 'alice', tenantName: '小张', kind: 'product', category: 'bug',
+    note: '按钮无法使用', createdAt: 1700000000000, updatedAt: 1700000000000,
+    triage: { status: 'new', tags: [], remark: '', revision: null },
+  };
+  const screenshot = 'data:image/png;base64,aGVsbG8=';
+  const calls: { url: string; init?: RequestInit }[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (url.startsWith('/api/baoluo/feedback/item')) return new Response(JSON.stringify({ ...product, screenshot }));
+    if (url === '/api/baoluo/feedback/triage') return new Response(JSON.stringify({
+      ok: true, triage: { ...product.triage, status: 'planned', revision: 'r2' },
+    }));
+    return new Response(JSON.stringify({ ...data, items: [product], stats: {
+      ...data.stats, positive: 0, negative: 0, product: 1, positiveRate: null,
+    } }), { headers: { etag: '"rev"' } });
+  });
+  const wrapper = await render();
+  expect(wrapper.text()).toContain('产品反馈');
+  await wrapper.findAll('button').find(button => button.text() === '查看')!.trigger('click');
+  await flushPromises();
+  expect(document.body.querySelector('img[alt="产品反馈截图"]')?.getAttribute('src')).toBe(screenshot);
+  expect(document.body.textContent).not.toContain('台账中没有这轮提问');
+  const planned = [...document.body.querySelectorAll('label')].find(label => label.textContent === '已排期');
+  planned!.click();
+  await flushPromises();
+  [...document.body.querySelectorAll('button')].find(button => button.textContent?.includes('保存处理'))!.click();
+  await flushPromises();
+  const put = calls.find(call => call.url === '/api/baoluo/feedback/triage')!;
+  expect(JSON.parse(String(put.init!.body))).toEqual({ key: product.key, status: 'planned', tags: [], remark: '', expected: null });
+});

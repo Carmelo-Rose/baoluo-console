@@ -1,5 +1,11 @@
 # Baoluo administration
 
+### Product feedback
+
+Members submit issues and suggestions from Settings and can refresh their own status list. The tenant Gateway serves `GET` and `POST /api/baoluo/product-feedback` on the tenant origin. Its login cookie identifies the account. The `X-Feedback-Scope` header must match the account scope supplied to the tenant process through `DSH_GATEWAY_TENANT_SCOPE`. An older Gateway without this scope leaves the new Settings section hidden.
+
+Administrators use **反馈与评价** to review the description, optional screenshot and status. The member sees the status only, without administrator tags or remarks. Product reports do not affect message ratings. Preserve the Gateway state directory containing `feedback-triage.json` and its sibling `feedback-triage.json.products` directory together when backing up or migrating. Screenshots are stored separately from the list metadata. Removing and recreating an account with a new principal isolates it from the previous account's reports.
+
 The Console exposes `/api/baoluo/*` behind its independent administrator session. Its backend signs requests to `http://127.0.0.1:<management-port>/internal/admin/v1`. The browser cannot supply the Gateway's credential or trusted administrator identity.
 
 Supported operations include users, roles, feature/entitlement settings, templates, Luopan configuration, tenant status/logs/restarts, login links, product-template usage, and audit data. Gateway owns the business data and policy overlays; Console owns administrator accounts, sessions, and operations history.

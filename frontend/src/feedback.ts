@@ -4,7 +4,7 @@ import type { FeedbackItem, FeedbackStatus } from './types';
 export const FEEDBACK_CATEGORIES: Record<string, string> = {
   'task-result': '任务结果', 'instruction-following': '指令理解与遵循', 'product-interaction': '产品功能与交互',
   'service-stability': '稳定性和速度', 'resource-cost': '资源使用与费用', 'security-privacy-permission': '安全隐私与权限',
-  other: '其他',
+  other: '其他', bug: '故障反馈', suggestion: '改进建议',
 };
 export const FEEDBACK_STATUSES: { value: FeedbackStatus; label: string; color: string }[] = [
   { value: 'new', label: '待处理', color: 'orangered' },
@@ -16,8 +16,10 @@ export const FEEDBACK_STATUSES: { value: FeedbackStatus; label: string; color: s
 export const statusOf = (status: FeedbackStatus) => FEEDBACK_STATUSES.find(item => item.value === status)!;
 export const categoryLabel = (category?: string) => category ? FEEDBACK_CATEGORIES[category] ?? category : '未分类';
 export function verdictLabel(item: Pick<FeedbackItem, 'kind' | 'rating'>): string {
-  return item.kind === 'session' ? '会话反馈' : item.rating === 'positive' ? '好评' : '差评';
+  return item.kind === 'product' ? '产品反馈' : item.kind === 'session' ? '会话反馈' : item.rating === 'positive' ? '好评' : '差评';
 }
+/** Only render inline raster images returned by the feedback detail API. */
+export const feedbackImageSource = (value?: string) => value && /^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(value) ? value : undefined;
 
 const iso = (value?: number) => value === undefined ? '' : new Date(value).toISOString();
 

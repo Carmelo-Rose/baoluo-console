@@ -23,6 +23,7 @@ import { isAdminIn } from './admin-authorization.ts'
 import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
 import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, type ReasoningEffort } from './console-settings.ts'
 import { modelProviderLaunch, syncModelCredentials } from './model-providers.ts'
+import { productScope } from './product-feedback.ts'
 import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
 import { currentShareToken, issueShareToken, shareTokenFor, userPrincipal } from './share-token.ts'
 import { isDeleting } from './tenant-lifecycle.ts'
@@ -238,6 +239,7 @@ export function tenantLaunch(
     // replaces this with its policy's immutable key snapshot.
     DSH_QIANWEN_PLAN_KEY_FILE: join(dirname(config.consoleSettingsFile), '.qianwen-plan-api-key'),
     DSH_GATEWAY_ADMIN: String(composition.isAdmin),
+    DSH_GATEWAY_TENANT_SCOPE: productScope({ name: record.user, sessionPrincipalId: userPrincipal(config, record.user) }),
     DSH_GATEWAY_PUBLISHED_DIR: config.publishedDir,
     DSH_LUOPAN_TOKEN_FILE: config.luopan?.tokenFile ?? '',
     ...(config.luopan?.dbPath ? { LUOPAN_DB_PATH: config.luopan.dbPath } : {}),
@@ -325,6 +327,7 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv,
     hash.update('\0')
   }
   hash.update(env.DSH_GATEWAY_ADMIN ?? '').update('\0').update(env.DSH_LUOPAN_SCOPE_PREFIXES ?? '')
+    .update('\0').update(env.DSH_GATEWAY_TENANT_SCOPE ?? '')
     .update('\0').update(env.DSH_FINANCE_ENABLED ?? '0')
     .update('\0').update(env.DSH_FINANCE_ROOT ?? '')
     .update('\0').update(env.DSH_FINANCE_ACTOR ?? '')

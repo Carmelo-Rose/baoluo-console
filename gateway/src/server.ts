@@ -23,11 +23,12 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
-import { effectiveRole } from './admin-authorization.ts'
+import { assertSameOrigin, effectiveRole } from './admin-authorization.ts'
 import { handleAdminRequest, isAdminPath, shouldOfferConsole } from './admin-routes.ts'
 import type { GatewayConfig } from './config.ts'
 import { effectiveLuopan } from './console-settings.ts'
 import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
+import { productStatuses } from './feedback-ledger.ts'
 import { InternalAdmin } from './internal-admin.ts'
 import { consumeLoginLink, LOGIN_LINK_PATH, peekLoginLink } from './login-links.ts'
 import { renderAccountPage, renderLinkConfirmPage, renderLoginPage, renderStatusPage, renderWaitingPage } from './login-page.ts'
@@ -36,10 +37,14 @@ import { handleReportShare, REPORT_SHARES_PATH } from './report-shares.ts'
 import { reportDestination, signLoginReturn, verifyLoginReturn } from './login-return.ts'
 import { proxyHttp, proxyUpgrade } from './proxy.ts'
 import {
+  MAX_PRODUCT_BODY_BYTES, parseProductSubmission, PRODUCT_FEEDBACK_PATH, ProductFeedbackConflictError, ProductFeedbackPageError,
+  productFeedbackPage, productScope, saveProductFeedback,
+} from './product-feedback.ts'
+import {
   clearedSessionCookie, GATEWAY_COOKIE, mintSession, readCookie, serializeSessionCookie, verifySession,
 } from './session-cookie.ts'
 import { BackendsBusyError, Supervisor } from './supervisor.ts'
-import { labelOf, loadUsers, resolveLoginUser, verifyPassword } from './users.ts'
+import { type GatewayUser, labelOf, loadUsers, resolveLoginUser, verifyPassword } from './users.ts'
 import { isVideoRemakePath, sendDisabledVideoRemake, VideoRemake, VIDEO_REMAKE_EVENT_PATH, VIDEO_REMAKE_INBOX_PATH } from './video-remake.ts'
 import { VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyDate } from './video-remake-jalen.ts'
 
@@ -187,8 +192,8 @@ export class Gateway {
     this.videoRemake?.close()
   }
 
-  /** The subject of a valid cookie; a response renews a shorter issued lifetime. */
-  private sessionUser(req: IncomingMessage, res?: ServerResponse): string | undefined {
+  /** The account of a valid cookie; a response renews a shorter issued lifetime. */
+  private sessionAccount(req: IncomingMessage, res?: ServerResponse): GatewayUser | undefined {
     const value = readCookie(req.headers.cookie, GATEWAY_COOKIE)
     if (value === undefined) return undefined
     const session = verifySession(this.secret, value, this.config.sessionMaxAgeMs)
@@ -200,7 +205,11 @@ export class Gateway {
         this.secret, session.user, this.config.sessionMaxAgeMs, account.sessionPrincipalId,
       )))
     }
-    return session.user
+    return account
+  }
+
+  private sessionUser(req: IncomingMessage, res?: ServerResponse): string | undefined {
+    return this.sessionAccount(req, res)?.name
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -289,7 +298,13 @@ export class Gateway {
       return
     }
     // Everything else on this listener requires a signed-in user.
-    const user = this.sessionUser(req, res)
+    const account = this.sessionAccount(req, res)
+    const user = account?.name
+    if (path === PRODUCT_FEEDBACK_PATH) {
+      if (account === undefined) { sendJson(res, 401, { error: 'Authentication required' }); return }
+      await this.productFeedback(req, res, account, requestUrl)
+      return
+    }
     if (user === undefined) {
       this.refuse(req, res, path)
       return
@@ -297,7 +312,6 @@ export class Gateway {
     if (path === WHOAMI_PATH) {
       // Re-read per request, like the console entry used to be: a role or
       // display-name change reaches the next page load, not the next sign-in.
-      const account = loadUsers(this.config.usersFile).get(user)
       const displayName = account?.displayName ?? ''
       const role = effectiveRole(this.config, account)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -325,6 +339,38 @@ export class Gateway {
       }
     }
     await this.forward(req, res, user)
+  }
+
+  /** The authenticated account is the sole owner of every product feedback request. */
+  private async productFeedback(req: IncomingMessage, res: ServerResponse, account: GatewayUser, url: URL): Promise<void> {
+    if (req.method !== 'GET' && req.method !== 'POST') { sendJson(res, 405, { error: 'Method not allowed' }, { allow: 'GET, POST' }); return }
+    if (req.headers['x-feedback-scope'] !== productScope(account)) { sendJson(res, 403, { error: '账户已切换，请刷新页面' }); return }
+    if (req.method === 'GET') {
+      try { sendJson(res, 200, await productFeedbackPage(this.config, account, url.searchParams, productStatuses)) }
+      catch (error) {
+        if (error instanceof ProductFeedbackPageError) sendJson(res, 400, { error: error.message })
+        else sendJson(res, 500, { error: '反馈暂时无法读取，请稍后重试' })
+      }
+      return
+    }
+    try { assertSameOrigin(req.headers, 'POST') }
+    catch { sendJson(res, 403, { error: 'Cross-origin request refused' }); return }
+    if (!/^application\/json(?:\s*;|\s*$)/iu.test(req.headers['content-type'] ?? '')) {
+      sendJson(res, 415, { error: 'JSON body required' }); return
+    }
+    const body = await readBody(req, MAX_PRODUCT_BODY_BYTES)
+    if (body === BODY_TOO_LARGE) { sendPayloadTooLarge(res); return }
+    if (body === undefined) { sendJson(res, 400, { error: '请求无效' }); return }
+    let raw: unknown
+    try { raw = JSON.parse(body) } catch { sendJson(res, 400, { error: 'JSON 格式无效' }); return }
+    let submission: ReturnType<typeof parseProductSubmission>
+    try { submission = parseProductSubmission(raw) }
+    catch (error) { sendJson(res, 400, { error: error instanceof Error ? error.message : '请求无效' }); return }
+    try { sendJson(res, 200, await saveProductFeedback(this.config, account, submission)) }
+    catch (error) {
+      if (error instanceof ProductFeedbackConflictError) { sendJson(res, 409, { error: error.message }); return }
+      sendJson(res, 500, { error: '反馈暂时无法保存，请稍后重试' })
+    }
   }
 
   private async login(req: IncomingMessage, res: ServerResponse): Promise<void> {
