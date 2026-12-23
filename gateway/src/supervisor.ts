@@ -21,7 +21,7 @@ import { loadFeatureCatalog } from './admin-features.ts'
 import { PROVIDER_INFO, type ModelPolicy } from './admin-models.ts'
 import { isAdminIn } from './admin-authorization.ts'
 import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
-import { effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, type ReasoningEffort } from './console-settings.ts'
+import { effectiveHeroEffects, effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, ensureHeroEffectsPatchFile, type ReasoningEffort } from './console-settings.ts'
 import { modelProviderLaunch, syncModelCredentials } from './model-providers.ts'
 import { productScope } from './product-feedback.ts'
 import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
@@ -222,10 +222,12 @@ export function tenantLaunch(
   shareToken?: string,
 ): { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv; readonly cwd?: string } {
   const managedModels = modelProviderLaunch(config, record.home, composition.rolePatches)
+  const heroEffectsPatch = ensureHeroEffectsPatchFile(config)
   const args = [
     config.dshCli ?? join(config.repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'), 'web',
     ...config.patches.flatMap(patch => ['--patch', patch]),
     ...composition.rolePatches.flatMap(patch => ['--patch', patch]),
+    '--patch', heroEffectsPatch,
     ...(managedModels.patch === undefined ? [] : ['--patch', managedModels.patch]),
     // Last, so they follow every role layer, whether hand-written or generated.
     '--patch', join(config.policyRoot ?? config.repoRoot, 'model-selection-policy.cordis.patch.yml'),

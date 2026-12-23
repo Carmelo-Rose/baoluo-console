@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { send, useConsole } from '@/baoluo/core'
 import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
@@ -29,10 +29,12 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { PageHeader } from '@/components/page-header'
 import { StatusTag } from '@/components/status-tag'
 import type {
+  HeroEffectsSettings,
   ModelProvider,
   ReasoningEffort,
   Settings,
@@ -105,6 +107,34 @@ export function SettingsPage() {
   const [effort, setEffort] = useState<ReasoningEffort>('high')
   const [effortSeed, setEffortSeed] = useState('')
   const [effortBusy, setEffortBusy] = useState(false)
+  const [heroDraft, setHeroDraft] = useState<HeroEffectsSettings | null>(null)
+  const [heroBusy, setHeroBusy] = useState(false)
+  useEffect(() => {
+    if (!s?.heroEffects) return
+    const { source: _source, ...fields } = s.heroEffects
+    setHeroDraft(fields)
+  }, [s?.heroEffects])
+  async function saveHeroEffects(reset = false) {
+    if (!reset && !heroDraft) return
+    setHeroBusy(true)
+    try {
+      await send(
+        'PUT',
+        '/api/baoluo/settings/hero-effects',
+        reset ? { reset: true } : heroDraft
+      )
+      await refresh()
+      toast.success(
+        reset
+          ? '已恢复默认首页特效设置（已启用热重载的成员即时生效）'
+          : '首页特效已保存，已启用热重载的成员即时生效'
+      )
+    } catch (cause) {
+      toast.error(errorText(cause))
+    } finally {
+      setHeroBusy(false)
+    }
+  }
   const [providerOpen, setProviderOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [providerForm, setProviderForm] = useState(emptyProvider)
@@ -427,6 +457,211 @@ export function SettingsPage() {
                       variant='outline'
                       disabled={effortBusy}
                       onClick={() => void saveEffort(null)}
+                    >
+                      恢复默认
+                    </Button>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {s.heroEffects && heroDraft && (
+            <Card>
+              <CardHeader className='flex flex-row items-center justify-between gap-3'>
+                <CardTitle>首页特效（热生效）</CardTitle>
+                <StatusTag tone='muted'>
+                  {s.heroEffects.source === 'console' ? '管理台设置' : '默认'}
+                </StatusTag>
+              </CardHeader>
+              <CardContent className='space-y-4'>
+                <p className='text-sm text-muted-foreground'>
+                  实时写入 hero-effects.cordis.patch.yml，由租户端 dsh-hmr 热推送生效，无需重启或刷新页面。已运行的旧成员进程需重启一次以挂载该配置文件。关闭总开关后完全不加载 3D 插件代码与素材。
+                </p>
+                {(
+                  [
+                    [
+                      'enabled',
+                      '启用插件（总开关）',
+                      '关闭后租户端不加载 3D 插件，首页恢复默认 BL 标题。',
+                    ],
+                    ...(heroDraft.enabled
+                      ? [
+                          [
+                            'showWordmark',
+                            '3D 字母 Logo',
+                            '替换空白首页默认 BL 图标与标题。',
+                          ],
+                          [
+                            'showGlow',
+                            '背景光晕',
+                            '空白首页背后的柔和节日径向光晕。',
+                          ],
+                          [
+                            'showGarland',
+                            '顶部彩灯挂饰',
+                            '空白首页顶部的圣诞彩灯挂饰。',
+                          ],
+                          [
+                            'showSnow',
+                            '输入框飘雪与角霜',
+                            '输入框顶沿飘雪、积雪与角落霜雾。',
+                          ],
+                          [
+                            'locked',
+                            '锁定成员设置',
+                            '开启后禁止普通成员在插件页本地覆盖。',
+                          ],
+                        ]
+                      : []),
+                  ] as [keyof HeroEffectsSettings, string, string][]
+                ).map(([key, label, desc]) => (
+                  <div
+                    key={key}
+                    className='flex items-center justify-between gap-4'
+                  >
+                    <div className='min-w-0'>
+                      <div className='text-sm font-medium'>{label}</div>
+                      <p className='text-xs text-muted-foreground'>{desc}</p>
+                    </div>
+                    <Switch
+                      checked={Boolean(heroDraft[key])}
+                      disabled={heroBusy}
+                      aria-label={label}
+                      onCheckedChange={(checked) =>
+                        setHeroDraft((prev) =>
+                          prev ? { ...prev, [key]: checked } : prev
+                        )
+                      }
+                    />
+                  </div>
+                ))}
+                {heroDraft.enabled && (
+                  <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+                    <div className='space-y-1.5'>
+                      <div className='text-xs font-medium text-muted-foreground'>
+                        词标形态
+                      </div>
+                      <Select
+                        value={heroDraft.logoMode}
+                        onValueChange={(value) =>
+                          setHeroDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  logoMode:
+                                    value as HeroEffectsSettings['logoMode'],
+                                }
+                              : prev
+                          )
+                        }
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value='always3d'>常态 3D</SelectItem>
+                          <SelectItem value='hoverpop'>悬停弹出</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className='space-y-1.5'>
+                      <div className='text-xs font-medium text-muted-foreground'>
+                        3D 皮肤
+                      </div>
+                      <Select
+                        value={heroDraft.logoSkin}
+                        onValueChange={(value) =>
+                          setHeroDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  logoSkin:
+                                    value as HeroEffectsSettings['logoSkin'],
+                                }
+                              : prev
+                          )
+                        }
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value='christmas3d'>圣诞 3D</SelectItem>
+                          <SelectItem value='pop3d'>波普 3D</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className='space-y-1.5'>
+                      <div className='text-xs font-medium text-muted-foreground'>
+                        光晕强度
+                      </div>
+                      <Select
+                        value={heroDraft.ambience}
+                        onValueChange={(value) =>
+                          setHeroDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  ambience:
+                                    value as HeroEffectsSettings['ambience'],
+                                }
+                              : prev
+                          )
+                        }
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value='subtle'>精致</SelectItem>
+                          <SelectItem value='festive'>浓厚</SelectItem>
+                          <SelectItem value='winter'>冬日</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className='space-y-1.5'>
+                      <div className='text-xs font-medium text-muted-foreground'>
+                        渲染引擎
+                      </div>
+                      <Select
+                        value={heroDraft.renderEngine}
+                        onValueChange={(value) =>
+                          setHeroDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  renderEngine:
+                                    value as HeroEffectsSettings['renderEngine'],
+                                }
+                              : prev
+                          )
+                        }
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value='auto'>自动检测</SelectItem>
+                          <SelectItem value='force3d'>强制 3D</SelectItem>
+                          <SelectItem value='fallback'>静态精灵</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                )}
+                <div className='flex flex-wrap gap-2'>
+                  <Button
+                    disabled={heroBusy}
+                    onClick={() => void saveHeroEffects(false)}
+                  >
+                    保存并立即生效
+                  </Button>
+                  {s.heroEffects.source === 'console' && (
+                    <Button
+                      variant='outline'
+                      disabled={heroBusy}
+                      onClick={() => void saveHeroEffects(true)}
                     >
                       恢复默认
                     </Button>

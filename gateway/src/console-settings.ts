@@ -25,10 +25,39 @@
  * field added here survives edits made through the others.
  */
 
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import yaml from 'js-yaml'
 import type { GatewayConfig, LuopanConfig, LuopanLaneConfig, LuopanRecipientConfig } from './config.ts'
+
+/** Per-layer hero effect settings pushed live to tenant backends via `hero-effects.cordis.patch.yml`. */
+export interface HeroEffectsSettings {
+  readonly enabled: boolean
+  readonly showWordmark: boolean
+  readonly showGlow: boolean
+  readonly showGarland: boolean
+  readonly showSnow: boolean
+  readonly locked: boolean
+  readonly logoMode: 'always3d' | 'hoverpop'
+  readonly logoSkin: 'christmas3d' | 'pop3d'
+  readonly ambience: 'subtle' | 'festive' | 'winter'
+  readonly renderEngine: 'auto' | 'force3d' | 'fallback'
+}
+
+/** Default hero effect settings (plugin unloaded until an operator enables it). */
+export const DEFAULT_HERO_EFFECTS: HeroEffectsSettings = Object.freeze({
+  enabled: false,
+  showWordmark: true,
+  showGlow: true,
+  showGarland: false,
+  showSnow: true,
+  locked: true,
+  logoMode: 'always3d',
+  logoSkin: 'christmas3d',
+  ambience: 'subtle',
+  renderEngine: 'auto',
+})
 
 /** The console settings file contents. Absent fields fall back to gateway.config.yaml. */
 export interface ConsoleSettings {
@@ -38,6 +67,50 @@ export interface ConsoleSettings {
   readonly luopanRecipients?: Readonly<Record<string, readonly LuopanRecipientConfig[]>>
   /** Thinking effort for non-administrator tenants; absent means DeepSeek's default (`high`). */
   readonly reasoningEffort?: ReasoningEffort
+  /** Live hero-effect toggles materialized to `hero-effects.cordis.patch.yml`. */
+  readonly heroEffects?: HeroEffectsSettings
+}
+
+const HERO_LOGO_MODES = ['always3d', 'hoverpop'] as const
+const HERO_LOGO_SKINS = ['christmas3d', 'pop3d'] as const
+const HERO_AMBIENCE_TIERS = ['subtle', 'festive', 'winter'] as const
+const HERO_RENDER_ENGINES = ['auto', 'force3d', 'fallback'] as const
+
+/**
+ * Validate a candidate hero-effects object from JSON or YAML.
+ * @param value - candidate settings object.
+ * @returns validated settings, or undefined when any required field is missing or invalid.
+ */
+export function parseHeroEffects(value: unknown): HeroEffectsSettings | undefined {
+  if (!isRecord(value)) return undefined
+  const {
+    enabled, showWordmark, showGlow, showGarland, showSnow, locked,
+    logoMode, logoSkin, ambience, renderEngine,
+  } = value
+  if (typeof enabled !== 'boolean'
+    || typeof showWordmark !== 'boolean'
+    || typeof showGlow !== 'boolean'
+    || typeof showGarland !== 'boolean'
+    || typeof showSnow !== 'boolean'
+    || typeof locked !== 'boolean'
+    || typeof logoMode !== 'string' || !(HERO_LOGO_MODES as readonly string[]).includes(logoMode)
+    || typeof logoSkin !== 'string' || !(HERO_LOGO_SKINS as readonly string[]).includes(logoSkin)
+    || typeof ambience !== 'string' || !(HERO_AMBIENCE_TIERS as readonly string[]).includes(ambience)
+    || typeof renderEngine !== 'string' || !(HERO_RENDER_ENGINES as readonly string[]).includes(renderEngine)) {
+    return undefined
+  }
+  return {
+    enabled,
+    showWordmark,
+    showGlow,
+    showGarland,
+    showSnow,
+    locked,
+    logoMode: logoMode as HeroEffectsSettings['logoMode'],
+    logoSkin: logoSkin as HeroEffectsSettings['logoSkin'],
+    ambience: ambience as HeroEffectsSettings['ambience'],
+    renderEngine: renderEngine as HeroEffectsSettings['renderEngine'],
+  }
 }
 
 /** DeepSeek's thinking efforts, in increasing order; the gateway accepts no other value. */
@@ -88,9 +161,16 @@ export function loadConsoleSettings(config: GatewayConfig): ConsoleSettings {
   }
   const parsed: unknown = yaml.load(content)
   if (!isRecord(parsed)) return {}
-  const settings: { tenantTemplate?: string; luopanRecipients?: Record<string, LuopanRecipientConfig[]>; reasoningEffort?: ReasoningEffort } = {}
+  const settings: {
+    tenantTemplate?: string
+    luopanRecipients?: Record<string, LuopanRecipientConfig[]>
+    reasoningEffort?: ReasoningEffort
+    heroEffects?: HeroEffectsSettings
+  } = {}
   if (typeof parsed.tenantTemplate === 'string') settings.tenantTemplate = parsed.tenantTemplate
   if (isReasoningEffort(parsed.reasoningEffort)) settings.reasoningEffort = parsed.reasoningEffort
+  const parsedHeroEffects = parseHeroEffects(parsed.heroEffects)
+  if (parsedHeroEffects !== undefined) settings.heroEffects = parsedHeroEffects
   if (isRecord(parsed.luopanRecipients)) {
     const lanes: Record<string, LuopanRecipientConfig[]> = {}
     for (const [lane, value] of Object.entries(parsed.luopanRecipients)) {
@@ -220,4 +300,75 @@ export function effectiveLuopan(config: GatewayConfig): LuopanConfig | undefined
     lanes[name] = recipients === undefined ? lane : { ...lane, recipients }
   }
   return { ...luopan, lanes }
+}
+
+/** Path of the generated live-reloading Cordis patch file for homepage effects. */
+export function heroEffectsPatchFile(config: GatewayConfig): string {
+  return join(dirname(config.consoleSettingsFile), 'hero-effects.cordis.patch.yml')
+}
+
+/** Effective hero-effect settings, defaulting to unloaded (`enabled: false`). */
+export function effectiveHeroEffects(config: GatewayConfig): HeroEffectsSettings {
+  return loadConsoleSettings(config).heroEffects ?? DEFAULT_HERO_EFFECTS
+}
+
+/** Render the Cordis patch YAML watched by `dsh-hmr` on running tenant backends. */
+export function renderHeroEffectsPatch(settings: HeroEffectsSettings): string {
+  const header = '# GENERATED by the DSH gateway admin console. Do not edit by hand.\n'
+  if (!settings.enabled) return `${header}[]\n`
+  const entries = [
+    {
+      insert: [
+        {
+          id: 'ui-hero-baoluo-3d',
+          name: '@deepseek-ai/dsh-client-ui-hero-baoluo-3d',
+          config: {
+            showWordmark: settings.showWordmark,
+            showGlow: settings.showGlow,
+            showGarland: settings.showGarland,
+            showSnow: settings.showSnow,
+            locked: settings.locked,
+            logoMode: settings.logoMode,
+            logoSkin: settings.logoSkin,
+            ambience: settings.ambience,
+            renderEngine: settings.renderEngine,
+          },
+        },
+      ],
+    },
+  ]
+  return header + yaml.dump(entries, { lineWidth: 160, noRefs: true })
+}
+
+/** Atomically write `hero-effects.cordis.patch.yml` so running `dsh-hmr` tenants hot-reload safely. */
+export function writeHeroEffectsPatchFile(config: GatewayConfig, settings: HeroEffectsSettings): void {
+  const file = heroEffectsPatchFile(config)
+  mkdirSync(dirname(file), { recursive: true })
+  const staging = `${file}.${randomBytes(4).toString('hex')}.tmp`
+  writeFileSync(staging, renderHeroEffectsPatch(settings), { mode: 0o600 })
+  renameSync(staging, file)
+}
+
+/** Ensure `hero-effects.cordis.patch.yml` exists on disk and return its absolute path. */
+export function ensureHeroEffectsPatchFile(config: GatewayConfig): string {
+  const file = heroEffectsPatchFile(config)
+  try {
+    readFileSync(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    writeHeroEffectsPatchFile(config, effectiveHeroEffects(config))
+  }
+  return file
+}
+
+/** Persist hero-effect settings in `console-settings.yaml` and update the live-watched patch file. */
+export function setHeroEffects(config: GatewayConfig, next: HeroEffectsSettings | undefined): HeroEffectsSettings {
+  const { heroEffects: _previous, ...rest } = loadConsoleSettings(config)
+  saveConsoleSettings(config, {
+    ...rest,
+    ...next === undefined ? {} : { heroEffects: next },
+  })
+  const effective = next ?? DEFAULT_HERO_EFFECTS
+  writeHeroEffectsPatchFile(config, effective)
+  return effective
 }

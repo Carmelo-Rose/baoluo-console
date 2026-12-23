@@ -979,6 +979,7 @@ const actionNames: Record<string, string> = {
   'role.capabilities-review': '确认新版本权限',
   'settings.template': '更新新员工模板',
   'settings.luopan': '更新罗盘收件人',
+  'settings.hero-effects': '更新首页特效',
   'luopan.backfill': '补发罗盘历史报告',
   'settings.model-provider': '更新模型供应商',
   'tenant.restart': '重启租户后端',
