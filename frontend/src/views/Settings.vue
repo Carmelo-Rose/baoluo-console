@@ -56,7 +56,7 @@ async function saveEffort(value:ReasoningEffort|null){
 const heroBusy=ref(false);
 const heroForm=ref<HeroEffectsSettings>({
   enabled:false,showWordmark:true,showGlow:true,showGarland:false,showSnow:true,locked:true,
-  logoMode:'always3d',logoSkin:'christmas3d',ambience:'subtle',renderEngine:'auto',
+  logoMode:'always3d',randomLogoMode:false,logoSkin:'christmas3d',randomLogoSkin:false,ambience:'subtle',renderEngine:'auto',
 });
 watch(()=>store.settings?.heroEffects,value=>{
   if(value){
@@ -111,8 +111,10 @@ async function saveHero(reset=false){
           <a-form-item label="顶部彩灯挂饰"><a-switch v-model="heroForm.showGarland" /></a-form-item>
           <a-form-item label="输入框飘雪与角霜"><a-switch v-model="heroForm.showSnow" /></a-form-item>
           <a-form-item label="锁定成员设置"><a-switch v-model="heroForm.locked" /></a-form-item>
-          <a-form-item label="词标形态"><a-radio-group v-model="heroForm.logoMode" type="button"><a-radio value="always3d">常态 3D</a-radio><a-radio value="hoverpop">悬停弹出</a-radio></a-radio-group></a-form-item>
-          <a-form-item label="3D 皮肤"><a-radio-group v-model="heroForm.logoSkin" type="button"><a-radio value="christmas3d">圣诞 3D</a-radio><a-radio value="pop3d">波普 3D</a-radio></a-radio-group></a-form-item>
+          <a-form-item label="刷新随机交互模式"><a-switch v-model="heroForm.randomLogoMode" /></a-form-item>
+          <a-form-item label="刷新随机 3D 皮肤"><a-switch v-model="heroForm.randomLogoSkin" /></a-form-item>
+          <a-form-item label="词标形态"><a-radio-group v-model="heroForm.logoMode" type="button" :disabled="heroForm.randomLogoMode"><a-radio value="always3d">常态 3D</a-radio><a-radio value="hoverpop">悬停弹出</a-radio></a-radio-group></a-form-item>
+          <a-form-item label="3D 皮肤"><a-radio-group v-model="heroForm.logoSkin" type="button" :disabled="heroForm.randomLogoSkin"><a-radio value="christmas3d">圣诞 3D</a-radio><a-radio value="pop3d">波普 3D</a-radio></a-radio-group></a-form-item>
           <a-form-item label="光晕强度"><a-radio-group v-model="heroForm.ambience" type="button"><a-radio value="subtle">精致</a-radio><a-radio value="festive">浓厚</a-radio><a-radio value="winter">冬日</a-radio></a-radio-group></a-form-item>
           <a-form-item label="渲染引擎"><a-radio-group v-model="heroForm.renderEngine" type="button"><a-radio value="auto">自动检测</a-radio><a-radio value="force3d">强制 3D</a-radio><a-radio value="fallback">静态精灵</a-radio></a-radio-group></a-form-item>
         </template>

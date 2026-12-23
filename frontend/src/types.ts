@@ -33,7 +33,9 @@ export interface HeroEffectsSettings {
   showSnow: boolean;
   locked: boolean;
   logoMode: 'always3d' | 'hoverpop';
+  randomLogoMode: boolean;
   logoSkin: 'christmas3d' | 'pop3d';
+  randomLogoSkin: boolean;
   ambience: 'subtle' | 'festive' | 'winter';
   renderEngine: 'auto' | 'force3d' | 'fallback';
 }

@@ -40,7 +40,9 @@ export interface HeroEffectsSettings {
   readonly showSnow: boolean
   readonly locked: boolean
   readonly logoMode: 'always3d' | 'hoverpop'
+  readonly randomLogoMode: boolean
   readonly logoSkin: 'christmas3d' | 'pop3d'
+  readonly randomLogoSkin: boolean
   readonly ambience: 'subtle' | 'festive' | 'winter'
   readonly renderEngine: 'auto' | 'force3d' | 'fallback'
 }
@@ -54,7 +56,9 @@ export const DEFAULT_HERO_EFFECTS: HeroEffectsSettings = Object.freeze({
   showSnow: true,
   locked: true,
   logoMode: 'always3d',
+  randomLogoMode: false,
   logoSkin: 'christmas3d',
+  randomLogoSkin: false,
   ambience: 'subtle',
   renderEngine: 'auto',
 })
@@ -85,7 +89,7 @@ export function parseHeroEffects(value: unknown): HeroEffectsSettings | undefine
   if (!isRecord(value)) return undefined
   const {
     enabled, showWordmark, showGlow, showGarland, showSnow, locked,
-    logoMode, logoSkin, ambience, renderEngine,
+    logoMode, randomLogoMode, logoSkin, randomLogoSkin, ambience, renderEngine,
   } = value
   if (typeof enabled !== 'boolean'
     || typeof showWordmark !== 'boolean'
@@ -93,6 +97,8 @@ export function parseHeroEffects(value: unknown): HeroEffectsSettings | undefine
     || typeof showGarland !== 'boolean'
     || typeof showSnow !== 'boolean'
     || typeof locked !== 'boolean'
+    || (randomLogoMode !== undefined && typeof randomLogoMode !== 'boolean')
+    || (randomLogoSkin !== undefined && typeof randomLogoSkin !== 'boolean')
     || typeof logoMode !== 'string' || !(HERO_LOGO_MODES as readonly string[]).includes(logoMode)
     || typeof logoSkin !== 'string' || !(HERO_LOGO_SKINS as readonly string[]).includes(logoSkin)
     || typeof ambience !== 'string' || !(HERO_AMBIENCE_TIERS as readonly string[]).includes(ambience)
@@ -107,7 +113,9 @@ export function parseHeroEffects(value: unknown): HeroEffectsSettings | undefine
     showSnow,
     locked,
     logoMode: logoMode as HeroEffectsSettings['logoMode'],
+    randomLogoMode: randomLogoMode ?? false,
     logoSkin: logoSkin as HeroEffectsSettings['logoSkin'],
+    randomLogoSkin: randomLogoSkin ?? false,
     ambience: ambience as HeroEffectsSettings['ambience'],
     renderEngine: renderEngine as HeroEffectsSettings['renderEngine'],
   }
@@ -329,7 +337,9 @@ export function renderHeroEffectsPatch(settings: HeroEffectsSettings): string {
             showSnow: settings.showSnow,
             locked: settings.locked,
             logoMode: settings.logoMode,
+            randomLogoMode: settings.randomLogoMode,
             logoSkin: settings.logoSkin,
+            randomLogoSkin: settings.randomLogoSkin,
             ambience: settings.ambience,
             renderEngine: settings.renderEngine,
           },

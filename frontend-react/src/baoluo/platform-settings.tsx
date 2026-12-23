@@ -508,6 +508,16 @@ export function SettingsPage() {
                             '输入框顶沿飘雪、积雪与角落霜雾。',
                           ],
                           [
+                            'randomLogoMode',
+                            '刷新随机交互模式',
+                            '开启后每次刷新页面随机切换常态 3D 或悬停弹出。',
+                          ],
+                          [
+                            'randomLogoSkin',
+                            '刷新随机 3D 皮肤',
+                            '开启后每次刷新页面随机切换圣诞 3D 或波普 3D。',
+                          ],
+                          [
                             'locked',
                             '锁定成员设置',
                             '开启后禁止普通成员在插件页本地覆盖。',
@@ -544,6 +554,7 @@ export function SettingsPage() {
                       </div>
                       <Select
                         value={heroDraft.logoMode}
+                        disabled={heroBusy || heroDraft.randomLogoMode}
                         onValueChange={(value) =>
                           setHeroDraft((prev) =>
                             prev
@@ -571,6 +582,7 @@ export function SettingsPage() {
                       </div>
                       <Select
                         value={heroDraft.logoSkin}
+                        disabled={heroBusy || heroDraft.randomLogoSkin}
                         onValueChange={(value) =>
                           setHeroDraft((prev) =>
                             prev
