@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { Member, Tenant } from '../../../frontend/src/types'
-import { summarizeTenantStatus, tenantStateLabel } from './tenant-status'
+import {
+  summarizeTenantStatus,
+  tenantMatchesStatus,
+  tenantStateLabel,
+} from './tenant-status'
 
 const tenant = (partial: Partial<Tenant> & Pick<Tenant, 'user'>): Tenant => ({
   role: 'member',
@@ -32,6 +36,9 @@ describe('summarizeTenantStatus', () => {
       'starting',
     ])
     expect(tenantStateLabel(tenants[1]!)).toBe('待重启')
+    expect(tenantMatchesStatus(tenants[0]!, 'ready')).toBe(true)
+    expect(tenantMatchesStatus(tenants[1]!, 'stale')).toBe(true)
+    expect(tenantMatchesStatus(tenants[2]!, 'starting')).toBe(true)
   })
   it('returns empty counts when status data is missing', () => {
     expect(summarizeTenantStatus(null, null)).toEqual({

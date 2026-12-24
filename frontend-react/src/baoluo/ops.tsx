@@ -44,6 +44,8 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { StatusTag } from '@/components/status-tag'
+import { displayRoleName } from './role-labels'
+import { tenantMatchesStatus } from './tenant-status'
 
 type ConsoleData = ReturnType<typeof useConsole>
 type Project = ConsoleData['projects'][number]
@@ -671,8 +673,14 @@ function Projects({ store, confirm, logs }: { store: ConsoleData } & Actions) {
   )
 }
 
-function Tenants({ store, confirm, logs }: { store: ConsoleData } & Actions) {
+function Tenants({
+  store,
+  confirm,
+  logs,
+  embedded = false,
+}: { store: ConsoleData; embedded?: boolean } & Actions) {
   const [query, setQuery] = useState('')
+  const [status, setStatus] = useState('')
   const gateway = store.gateway
   const stale = gateway?.tenants.filter((t) => t.stale) || []
   const restart = (names: string[]) =>
@@ -692,19 +700,33 @@ function Tenants({ store, confirm, logs }: { store: ConsoleData } & Actions) {
         await store.refresh()
       },
     })
-  const tenants = (gateway?.tenants || []).filter((t) =>
-    [t.user, t.displayName, t.role]
-      .join(' ')
-      .toLowerCase()
-      .includes(query.toLowerCase())
+  const tenants = (gateway?.tenants || []).filter(
+    (t) =>
+      tenantMatchesStatus(t, status) &&
+      [t.user, t.displayName, t.role, displayRoleName(t.role)]
+        .join(' ')
+        .toLowerCase()
+        .includes(query.toLowerCase())
   )
   return (
     <>
-      <PageHeading
-        title='租户状态'
-        description='查看成员后端的连接、进程与配置状态。'
-        refresh={() => void store.refresh()}
-      />
+      {embedded ? (
+        <div className='flex flex-wrap items-center justify-between gap-3'>
+          <p className='text-sm text-muted-foreground'>
+            查看成员后端的连接、进程与配置状态。
+          </p>
+          <Button variant='outline' onClick={() => void store.refresh()}>
+            <RefreshCw />
+            刷新
+          </Button>
+        </div>
+      ) : (
+        <PageHeading
+          title='租户状态'
+          description='查看成员后端的连接、进程与配置状态。'
+          refresh={() => void store.refresh()}
+        />
+      )}
       <Notice>{store.errors.gateway}</Notice>
       {gateway && (
         <>
@@ -766,11 +788,23 @@ function Tenants({ store, confirm, logs }: { store: ConsoleData } & Actions) {
               </CardDescription>
             </CardHeader>
             <CardContent className='space-y-4'>
-              <SearchBox
-                value={query}
-                onChange={setQuery}
-                placeholder='搜索成员或角色'
-              />
+              <div className='flex flex-wrap items-center gap-2'>
+                <SearchBox
+                  value={query}
+                  onChange={setQuery}
+                  placeholder='搜索成员或角色'
+                />
+                <Filter
+                  value={status}
+                  onChange={setStatus}
+                  label='全部状态'
+                  options={[
+                    { value: 'ready', label: '就绪' },
+                    { value: 'stale', label: '待重启' },
+                    { value: 'starting', label: '启动中' },
+                  ]}
+                />
+              </div>
               <DataTable
                 headers={[
                   '成员',
@@ -792,7 +826,7 @@ function Tenants({ store, confirm, logs }: { store: ConsoleData } & Actions) {
                         {t.user}
                       </div>
                     </div>,
-                    t.role,
+                    displayRoleName(t.role),
                     <StateBadge
                       key='state'
                       tone={!t.ready || t.stale ? 'warn' : 'good'}
@@ -835,6 +869,30 @@ function Tenants({ store, confirm, logs }: { store: ConsoleData } & Actions) {
         </>
       )}
     </>
+  )
+}
+
+export function TenantStatusPage({ embedded = false }: { embedded?: boolean }) {
+  const store = useConsole()
+  const [action, setAction] = useState<Confirmation | null>(null)
+  const [log, setLog] = useState<LogTarget | null>(null)
+  return (
+    <div className='space-y-5'>
+      <Tenants
+        store={store}
+        embedded={embedded}
+        confirm={setAction}
+        logs={setLog}
+      />
+      <ConfirmDialog action={action} close={() => setAction(null)} />
+      {log && (
+        <LogDialog
+          key={log.kind + ':' + log.id}
+          target={log}
+          close={() => setLog(null)}
+        />
+      )}
+    </div>
   )
 }
 

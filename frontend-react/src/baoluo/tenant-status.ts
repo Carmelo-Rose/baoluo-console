@@ -30,3 +30,11 @@ export function tenantStateLabel(tenant: Tenant): string {
   if (tenant.stale) return '待重启'
   return '就绪'
 }
+
+export function tenantMatchesStatus(tenant: Tenant, status: string): boolean {
+  if (!status) return true
+  if (status === 'ready') return tenant.ready && !tenant.stale
+  if (status === 'stale') return tenant.ready && tenant.stale
+  if (status === 'starting') return !tenant.ready
+  return true
+}

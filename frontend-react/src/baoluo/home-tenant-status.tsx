@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { go, useConsole } from '@/baoluo/core'
+import { go, setParams, useConsole } from '@/baoluo/core'
 import { ArrowRight, RefreshCw, Server } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -57,9 +57,16 @@ export function HomeTenantStatus() {
           <Button
             size='sm'
             variant='ghost'
+            onClick={() => setParams({ view: 'status' })}
+          >
+            查看完整状态 <ArrowRight />
+          </Button>
+          <Button
+            size='sm'
+            variant='ghost'
             onClick={() => go('/baoluo/status')}
           >
-            完整状态 <ArrowRight />
+            独立页面
           </Button>
         </div>
       </CardHeader>
