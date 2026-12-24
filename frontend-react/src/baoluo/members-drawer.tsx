@@ -125,6 +125,7 @@ export function MemberDrawer({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [leaveOpen, setLeaveOpen] = useState(false)
+  const [leaveTarget, setLeaveTarget] = useState<'close' | 'profile'>('close')
   const [request, setRequest] = useState<ActionRequest | null>(null)
   const [seed, setSeed] = useState(
     member ? `${member.name}\0${member.displayName || ''}\0${member.role}` : ''
@@ -144,14 +145,29 @@ export function MemberDrawer({
     (displayName.trim() !== (member.displayName || '') ||
       roleName !== member.role)
 
+  function closeDrawer() {
+    if (onClose) onClose()
+    else backToList()
+  }
+
   function requestClose() {
     if (busy) return
     if (dirty) {
+      setLeaveTarget('close')
       setLeaveOpen(true)
       return
     }
-    if (onClose) onClose()
-    else backToList()
+    closeDrawer()
+  }
+
+  function requestFullProfile() {
+    if (busy) return
+    if (dirty) {
+      setLeaveTarget('profile')
+      setLeaveOpen(true)
+      return
+    }
+    openMember(user, tab)
   }
 
   async function save() {
@@ -227,7 +243,7 @@ export function MemberDrawer({
                     <Button
                       variant='outline'
                       size='sm'
-                      onClick={() => openMember(user, tab)}
+                      onClick={requestFullProfile}
                     >
                       打开完整档案
                     </Button>
@@ -442,8 +458,8 @@ export function MemberDrawer({
               variant='destructive'
               onClick={() => {
                 setLeaveOpen(false)
-                if (onClose) onClose()
-                else backToList()
+                if (leaveTarget === 'profile') openMember(user, tab)
+                else closeDrawer()
               }}
             >
               放弃修改

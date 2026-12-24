@@ -15,3 +15,14 @@ export function memberDrawerPath(hash: string) {
 export function staysOnPage(currentHash: string, nextHash: string) {
   return memberDrawerPath(currentHash) === memberDrawerPath(nextHash)
 }
+
+/** Drop in-place drawer query keys before opening the full member archive. */
+export function archiveFromRoute(current: string) {
+  const [path, query] = current.replace(/^#/, '').split('?')
+  const params = new URLSearchParams(query)
+  if (params.has('member')) {
+    params.delete('member')
+    params.delete('tab')
+  }
+  return path + (params.size ? '?' + params.toString() : '')
+}
