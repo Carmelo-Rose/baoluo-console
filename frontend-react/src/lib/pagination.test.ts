@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   clampPage,
   pageCount,
+  showPageSize,
   showPager,
   slicePage,
 } from './pagination'
@@ -20,5 +21,13 @@ describe('pagination helpers', () => {
     expect(slicePage(rows, 2, 20)).toEqual([21, 22, 23, 24, 25])
     expect(showPager(20, 20)).toBe(false)
     expect(showPager(21, 20)).toBe(true)
+  })
+
+  it('keeps the page-size selector after switching to a larger page size', () => {
+    expect(showPageSize(20)).toBe(false)
+    expect(showPageSize(21)).toBe(true)
+    expect(showPageSize(30)).toBe(true)
+    expect(showPager(30, 50)).toBe(false)
+    expect(showPageSize(30, [20, 50, 100])).toBe(true)
   })
 })

@@ -437,11 +437,11 @@ export function SettingsPage() {
           <Card>
             <CardHeader className='flex flex-row items-center justify-between gap-3'>
               <CardTitle>运行参数</CardTitle>
-              <StatusTag tone='muted'>只读</StatusTag>
+              <StatusTag tone='muted'>只读（改配置并重启生效）</StatusTag>
             </CardHeader>
             <CardContent className='space-y-3'>
               <p className='text-sm text-muted-foreground'>
-                只读
+                只读（改配置并重启生效）
               </p>
               {runtime.length ? (
                 <dl className='divide-y rounded-md border'>
@@ -564,7 +564,9 @@ export function SettingsPage() {
                 autoComplete='new-password'
                 value={providerForm.apiKey}
                 disabled={providerBusy}
-                placeholder={editingId ? '留空保留原密钥' : ''}
+                placeholder={
+                  editingId ? '留空保留原密钥，不回显' : '不回显'
+                }
                 onChange={(event) =>
                   setProviderForm((previous) => ({
                     ...previous,

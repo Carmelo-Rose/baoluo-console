@@ -84,7 +84,7 @@ function MenuPicker({
         全部菜单（含日后新增）
       </label>
       <p className='text-xs text-muted-foreground'>
-        仅控制侧栏显示，不限制访问
+        仅控制侧栏显示，不限制访问。不勾选为空菜单
       </p>
       {!allMenus && (
         <div className='space-y-3 rounded-md border p-3'>

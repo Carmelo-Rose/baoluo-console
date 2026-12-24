@@ -6,7 +6,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { PAGE_SIZES, pageCount, showPager } from '@/lib/pagination'
+import { PAGE_SIZES, pageCount, showPageSize, showPager } from '@/lib/pagination'
 
 export function DataPagination({
   total,
@@ -26,11 +26,13 @@ export function DataPagination({
   const pages = pageCount(total, pageSize)
   const current = Math.min(Math.max(1, page), pages)
   const pager = showPager(total, pageSize)
+  const pageSizeSelect =
+    Boolean(onPageSizeChange) && showPageSize(total, pageSizes)
 
   return (
     <div className='flex flex-wrap items-center justify-end gap-2 text-sm text-muted-foreground'>
       <span>共 {total} 条</span>
-      {pager && onPageSizeChange ? (
+      {pageSizeSelect && onPageSizeChange ? (
         <Select
           value={String(pageSize)}
           onValueChange={(value) => onPageSizeChange(Number(value))}

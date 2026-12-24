@@ -23,8 +23,10 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { DataPagination } from '@/components/data-pagination'
 import { PageHeader } from '@/components/page-header'
 import { StatusTag } from '@/components/status-tag'
+import { useClientPagination } from '@/hooks/use-client-pagination'
 import {
   automaticDefault,
   cloneSelectionDraft,
@@ -444,6 +446,9 @@ export function ModelPage() {
     selectionDraft?.tenants,
     tenantQuery,
   ])
+  const tenantPager = useClientPagination(filteredUsers, {
+    resetKey: `${tenantQuery.trim()}|${authorizedOnly ? 'authorized' : 'all'}`,
+  })
 
   function effectiveTenantModels(name: string): ModelRoute[] {
     const entry = selectionDraft?.tenants[name]
@@ -557,7 +562,7 @@ export function ModelPage() {
                   <Input
                     type='password'
                     autoComplete='new-password'
-                    placeholder='输入新密钥以保存或替换'
+                    placeholder='输入新密钥以保存或替换，保存后不回显'
                     disabled={editingDisabled}
                     aria-label={provider.label + ' API Key'}
                     value={apiKeys[provider.id] ?? ''}
@@ -894,7 +899,7 @@ export function ModelPage() {
                     </p>
                   )}
                   <div className='divide-y divide-border'>
-                    {filteredUsers.map((user) => {
+                    {tenantPager.pageRows.map((user) => {
                       const entry = selectionDraft.tenants[user.name]
                       const models = effectiveTenantModels(user.name)
                       return (
@@ -1183,12 +1188,21 @@ export function ModelPage() {
                       )
                     })}
                   </div>
+                  <DataPagination
+                    total={tenantPager.total}
+                    page={tenantPager.page}
+                    pageSize={tenantPager.pageSize}
+                    onPageChange={tenantPager.setPage}
+                    onPageSizeChange={tenantPager.setPageSize}
+                  />
                 </div>
                 <div className='flex flex-wrap items-center justify-between gap-2 border-t pt-4'>
                   {validation ? (
                     <p className='text-sm text-warning'>{validation}</p>
                   ) : (
-                    <span />
+                    <p className='text-sm text-muted-foreground'>
+                      保存后立即生效
+                    </p>
                   )}
                   <Button
                     disabled={selectionSaveDisabled}

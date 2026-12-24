@@ -21,3 +21,11 @@ export function slicePage<T>(rows: readonly T[], page: number, pageSize: number)
 export function showPager(total: number, pageSize: number) {
   return total > pageSize
 }
+
+export function showPageSize(
+  total: number,
+  pageSizes: readonly number[] = PAGE_SIZES
+) {
+  const minSize = Math.min(...pageSizes)
+  return Number.isFinite(minSize) && total > minSize
+}

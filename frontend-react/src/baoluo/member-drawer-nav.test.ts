@@ -40,5 +40,8 @@ describe('in-place member drawer navigation', () => {
     expect(archiveFromRoute('/baoluo/users?q=chen&page=2')).toBe(
       '/baoluo/users?q=chen&page=2'
     )
+    expect(
+      archiveFromRoute('#/baoluo/roles?member=chenke&tab=basic')
+    ).toBe('/baoluo/roles')
   })
 })
