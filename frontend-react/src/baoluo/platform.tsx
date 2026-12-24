@@ -42,6 +42,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { StatusTag } from '@/components/status-tag'
 import { menuCatalog } from '../../../frontend/src/menu-layout'
 import type { Admin, Settings } from '../../../frontend/src/types'
 
@@ -106,12 +107,12 @@ function PageHeader({
   refresh: () => void
   busy: boolean
 }) {
+  void description
   return (
-    <div className='flex flex-wrap items-center justify-between gap-3'>
-      <div>
-        <h1 className='text-2xl font-semibold tracking-tight'>{title}</h1>
-        <p className='text-sm text-muted-foreground'>{description}</p>
-      </div>
+    <div className='flex min-h-8 flex-wrap items-center justify-between gap-3'>
+      <h1 className='text-[20px] leading-7 font-semibold tracking-tight'>
+        {title}
+      </h1>
       <Button variant='outline' onClick={refresh} disabled={busy}>
         <RefreshCw className={busy ? 'animate-spin' : ''} />
         刷新
@@ -203,9 +204,9 @@ function Fields({ entries }: { entries: [string, ReactNode][] }) {
   )
 }
 const status = (enabled: boolean, yes = '启用', no = '停用') => (
-  <Badge variant={enabled ? 'default' : 'secondary'}>
+  <StatusTag tone={enabled ? 'success' : 'muted'}>
     {enabled ? yes : no}
-  </Badge>
+  </StatusTag>
 )
 const normalize = (value: string) => value.trim().toLocaleLowerCase()
 function useResource<T>(path: string, native = false) {
@@ -805,7 +806,7 @@ function AdminPage() {
   return (
     <div className='space-y-6'>
       <PageHeader
-        title='管理员'
+        title='管理台账号'
         description='管理台账号独立于 Baoluo 业务成员。'
         refresh={() => void admins.load()}
         busy={admins.busy}

@@ -32,6 +32,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { PageHeader } from '@/components/page-header'
 import {
   formatMs,
   formatYuan,
@@ -272,30 +273,27 @@ export function UsagePage() {
   }
   return (
     <div className='space-y-6'>
-      <div className='flex flex-wrap items-center justify-between gap-3'>
-        <div>
-          <h1 className='text-2xl font-semibold tracking-tight'>使用分析</h1>
-          <p className='text-sm text-muted-foreground'>
-            按上海时间汇总成员使用记录
-          </p>
-        </div>
-        <div className='flex items-center gap-2'>
-          <PeriodPicker value={span} />
-          <Button
-            variant='outline'
-            disabled={
-              preview ||
-              !usage?.status.configured ||
-              usage.status.running ||
-              starting
-            }
-            onClick={() => void rescan()}
-          >
-            <RefreshCw />
-            {usage?.status.running ? '扫描中' : '重新扫描'}
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title='使用分析'
+        actions={
+          <>
+            <PeriodPicker value={span} />
+            <Button
+              variant='outline'
+              disabled={
+                preview ||
+                !usage?.status.configured ||
+                usage.status.running ||
+                starting
+              }
+              onClick={() => void rescan()}
+            >
+              <RefreshCw />
+              {usage?.status.running ? '扫描中' : '重新扫描'}
+            </Button>
+          </>
+        }
+      />
       {errors.usage && (
         <p role='alert' className='text-sm text-destructive'>
           {errors.usage}

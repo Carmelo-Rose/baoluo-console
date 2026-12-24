@@ -97,6 +97,6 @@ export function App() {
 createRoot(document.getElementById('root')!).render(
   <ThemeProvider defaultTheme='light' storageKey='baoluo-react-theme'>
     <App />
-    <Toaster richColors />
+    <Toaster />
   </ThemeProvider>
 )

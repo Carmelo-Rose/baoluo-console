@@ -13,12 +13,12 @@ export function ContentHead({
   refresh: () => void
   loading: boolean
 }) {
+  void description
   return (
-    <div className='mb-6 flex flex-wrap items-start justify-between gap-3'>
-      <div>
-        <h1 className='text-2xl font-semibold tracking-tight'>{title}</h1>
-        <p className='mt-1 text-sm text-muted-foreground'>{description}</p>
-      </div>
+    <div className='mb-4 flex min-h-8 flex-wrap items-center justify-between gap-3'>
+      <h1 className='text-[20px] leading-7 font-semibold tracking-tight'>
+        {title}
+      </h1>
       <Button variant='outline' onClick={refresh} disabled={loading}>
         <RefreshCw className={loading ? 'animate-spin' : ''} /> 刷新
       </Button>

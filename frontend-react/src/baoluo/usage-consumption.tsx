@@ -25,6 +25,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { PageHeader } from '@/components/page-header'
 import {
   bindingLabel,
   categoryLabel,
@@ -143,45 +144,42 @@ export function ConsumptionPage() {
   const hasAttribution = !!stats && stats.aggregateRows > 0
   return (
     <div className='space-y-6'>
-      <div className='flex flex-wrap items-center justify-between gap-3'>
-        <div>
-          <h1 className='text-2xl font-semibold tracking-tight'>Grsai 消费</h1>
-          <p className='text-sm text-muted-foreground'>
-            平台消费积分与人民币参考金额
-          </p>
-        </div>
-        <div className='flex items-center gap-2'>
-          <Select
-            value={String(span)}
-            onValueChange={(v) => {
-              setNow(Date.now())
-              setParams({ grsaiRange: v })
-            }}
-          >
-            <SelectTrigger aria-label='消费周期'>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {spans.map((n) => (
-                <SelectItem key={n} value={String(n)}>
-                  {labels[n]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button
-            variant='outline'
-            disabled={loading}
-            onClick={() => {
-              setNow(Date.now())
-              setReload((n) => n + 1)
-            }}
-          >
-            <RefreshCw />
-            重新读取
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title='平台消费'
+        actions={
+          <>
+            <Select
+              value={String(span)}
+              onValueChange={(v) => {
+                setNow(Date.now())
+                setParams({ grsaiRange: v })
+              }}
+            >
+              <SelectTrigger aria-label='消费周期'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {spans.map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {labels[n]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              variant='outline'
+              disabled={loading}
+              onClick={() => {
+                setNow(Date.now())
+                setReload((n) => n + 1)
+              }}
+            >
+              <RefreshCw />
+              重新读取
+            </Button>
+          </>
+        }
+      />
       {error && (
         <p role='alert' className='text-sm text-destructive'>
           {error}

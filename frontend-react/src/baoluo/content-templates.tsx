@@ -118,7 +118,7 @@ export function TemplatesContent() {
   return (
     <>
       <ContentHead
-        title='商品模板统计'
+        title='商品模板'
         description='查看模板使用次数、租户分布和创建者。'
         refresh={refresh}
         loading={usage.loading || names.loading}

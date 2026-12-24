@@ -1,28 +1,23 @@
 import { useState } from 'react'
 import {
-  backToList,
   openMember,
   setParams,
   useConsole,
   useParams,
+  useRoute,
 } from '@/baoluo/core'
 import {
-  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
   CircleCheck,
-  CircleMinus,
   KeyRound,
   MoreHorizontal,
   RotateCw,
   Search,
-  Shield,
-  UserRound,
   UsersRound,
   Upload,
 } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -55,51 +50,17 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { PageHeader } from '@/components/page-header'
 import type { Member } from '../../../frontend/src/types'
 import { MemberActionDialog, type ActionRequest } from './members-actions'
-import { MemberPermissions } from './members-permissions'
-import { MemberUsage } from './usage'
+import { MemberDrawer, MemberStatusTag } from './members-drawer'
 
-type Status = 'online' | 'stale' | 'offline'
-function statusOf(member: Member): Status {
+function statusOf(member: Member) {
   return !member.running ? 'offline' : member.stale ? 'stale' : 'online'
 }
-function StatusBadge({ member }: { member: Member }) {
-  const status = statusOf(member)
-  const Icon =
-    status === 'stale'
-      ? CircleAlert
-      : status === 'online'
-        ? CircleCheck
-        : CircleMinus
+function MemberAvatar({ member }: { member: Member }) {
   return (
-    <Badge
-      variant='outline'
-      className={
-        status === 'stale'
-          ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400'
-          : status === 'online'
-            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-            : 'text-muted-foreground'
-      }
-    >
-      <Icon />
-      {status === 'stale' ? '待重启' : status === 'online' ? '在线' : '离线'}
-    </Badge>
-  )
-}
-function MemberAvatar({
-  member,
-  large = false,
-}: {
-  member: Member
-  large?: boolean
-}) {
-  return (
-    <div
-      className={`flex shrink-0 items-center justify-center rounded-full border border-primary/10 bg-primary/10 font-semibold text-primary ${large ? 'size-16 text-2xl' : 'size-9 text-sm'}`}
-    >
+    <div className='flex size-9 shrink-0 items-center justify-center rounded-full border border-primary/10 bg-primary/10 text-sm font-semibold text-primary'>
       {(member.displayName || member.name).slice(0, 1).toUpperCase()}
     </div>
   )
@@ -142,16 +103,30 @@ const PAGE_SIZE = 20
 export function MembersPage() {
   const { roles, gateway, errors, refresh, can } = useConsole()
   const params = useParams()
+  const route = useRoute()
+  const path = route.split('?')[0]
+  const drawerUser = path.startsWith('/member/')
+    ? (() => {
+        try {
+          return decodeURIComponent(path.slice(8))
+        } catch {
+          return ''
+        }
+      })()
+    : ''
   const [selected, setSelected] = useState<string[]>([])
   const [request, setRequest] = useState<ActionRequest | null>(null)
-  const query = params.get('q') || ''
-  const roleFilter = params.get('role') || ''
-  const status =
-    params.get('stale') === '1' ? 'stale' : params.get('status') || ''
-  const page = Math.max(1, Number(params.get('page')) || 1)
   const users = roles?.users ?? []
   const stale = users.filter((user) => statusOf(user) === 'stale')
   const online = users.filter((user) => user.running)
+  const listQuery = path.startsWith('/member/')
+    ? new URLSearchParams((params.get('from') || '').split('?')[1] || '')
+    : params
+  const query = listQuery.get('q') || ''
+  const roleFilter = listQuery.get('role') || ''
+  const status =
+    listQuery.get('stale') === '1' ? 'stale' : listQuery.get('status') || ''
+  const page = Math.max(1, Number(listQuery.get('page')) || 1)
   const filtered = users
     .filter((user) => {
       const term = query.trim().toLocaleLowerCase()
@@ -206,18 +181,15 @@ export function MembersPage() {
   }
   return (
     <div className='flex flex-col gap-5'>
-      <div className='flex flex-wrap items-end justify-between gap-3'>
-        <div>
-          <h1 className='text-2xl font-bold tracking-tight'>成员管理</h1>
-          <p className='mt-1 text-sm text-muted-foreground'>
-            管理成员账号与角色，查看权限、使用情况和运行状态。
-          </p>
-        </div>
-        <Button disabled={!roles} onClick={() => action('import', [])}>
-          <Upload />
-          导入成员
-        </Button>
-      </div>
+      <PageHeader
+        title='成员管理'
+        actions={
+          <Button disabled={!roles} onClick={() => action('import', [])}>
+            <Upload />
+            导入成员
+          </Button>
+        }
+      />
       {errors.roles && (
         <div
           role='alert'
@@ -284,8 +256,8 @@ export function MembersPage() {
             ))}
           </div>
           {stale.length > 0 && (
-            <div className='flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-sm'>
-              <CircleAlert className='size-4 text-amber-600' />
+            <div className='flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted p-3 text-sm'>
+              <CircleAlert className='size-4 text-warning' />
               <span className='flex-1'>
                 {stale.length} 位在线成员的配置待生效，重启后端后应用最新配置。
               </span>
@@ -490,7 +462,7 @@ export function MembersPage() {
                             onClick={() => openMember(user.name, 'runtime')}
                             aria-label={'查看 ' + user.name + ' 的运行状态'}
                           >
-                            <StatusBadge member={user} />
+                            <MemberStatusTag member={user} />
                           </button>
                         </TableCell>
                         <TableCell className='text-end'>
@@ -622,281 +594,7 @@ export function MembersPage() {
           }}
         />
       )}
-    </div>
-  )
-}
-
-function DetailField({
-  label,
-  children,
-}: {
-  label: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className='space-y-1'>
-      <div className='text-sm text-muted-foreground'>{label}</div>
-      <div className='text-sm font-medium'>{children}</div>
-    </div>
-  )
-}
-export function MemberPage({ user }: { user: string }) {
-  const { roles, gateway, errors, refresh, can } = useConsole()
-  const params = useParams()
-  const [request, setRequest] = useState<ActionRequest | null>(null)
-  const member = roles?.users.find((item) => item.name === user)
-  const tenant = gateway?.tenants.find((item) => item.user === user)
-  const role = roles?.roles.find((item) => item.name === member?.role)
-  const from = params.get('from') || ''
-  const backLabel = from.startsWith('/baoluo/usage')
-    ? '返回使用分析'
-    : from.startsWith('/baoluo/roles')
-      ? '返回角色与权限'
-      : from.startsWith('/overview')
-        ? '返回工作台'
-        : from.startsWith('/baoluo/status')
-          ? '返回租户状态'
-          : '返回成员列表'
-  const requestedTab = params.get('tab') || 'basic'
-  const allowed = {
-    basic: true,
-    usage: can('/baoluo/usage'),
-    permissions: can('/baoluo/roles'),
-    runtime: can('/baoluo/status'),
-  }
-  const tab =
-    Object.hasOwn(allowed, requestedTab) &&
-    allowed[requestedTab as keyof typeof allowed]
-      ? requestedTab
-      : 'basic'
-  function action(kind: ActionRequest['kind'], value?: string) {
-    if (member)
-      setRequest({ kind, names: [member.name], ...(value ? { value } : {}) })
-  }
-  if (!roles || !member)
-    return (
-      <div className='space-y-4'>
-        <Button variant='outline' onClick={backToList}>
-          <ArrowLeft />
-          {backLabel}
-        </Button>
-        <Card>
-          <CardContent className='py-8 text-sm text-muted-foreground'>
-            {!roles ? errors.roles || '正在加载成员…' : '未找到该成员。'}
-          </CardContent>
-        </Card>
-        {errors.roles && (
-          <Button variant='outline' onClick={refresh}>
-            重试
-          </Button>
-        )}
-      </div>
-    )
-  return (
-    <div className='flex flex-col gap-5'>
-      <div>
-        <Button
-          variant='ghost'
-          size='sm'
-          className='-ms-2 mb-3'
-          onClick={backToList}
-        >
-          <ArrowLeft />
-          {backLabel}
-        </Button>
-        <div className='flex flex-wrap items-center gap-4'>
-          <MemberAvatar member={member} large />
-          <div className='min-w-0 flex-1'>
-            <div className='flex flex-wrap items-center gap-2'>
-              <h1 className='text-2xl font-bold tracking-tight'>
-                {member.displayName || member.name}
-              </h1>
-              <StatusBadge member={member} />
-            </div>
-            <p className='mt-1 text-sm text-muted-foreground'>
-              {member.name} · 成员档案
-            </p>
-          </div>
-          <Button variant='outline' onClick={() => action('links')}>
-            <KeyRound />
-            生成登录链接
-          </Button>
-        </div>
-      </div>
-      <Tabs value={tab} onValueChange={(value) => setParams({ tab: value })}>
-        <TabsList className='mb-3 flex h-auto max-w-full flex-wrap'>
-          <TabsTrigger value='basic'>
-            <UserRound />
-            基本信息
-          </TabsTrigger>
-          {allowed.usage && <TabsTrigger value='usage'>使用统计</TabsTrigger>}
-          {allowed.permissions && (
-            <TabsTrigger value='permissions'>
-              <Shield />
-              权限与授权
-            </TabsTrigger>
-          )}
-          {allowed.runtime && (
-            <TabsTrigger value='runtime'>
-              <RotateCw />
-              运行状态
-            </TabsTrigger>
-          )}
-        </TabsList>
-        <TabsContent value='basic' className='space-y-4'>
-          <Card>
-            <CardHeader>
-              <CardTitle>账号信息</CardTitle>
-              <CardDescription>成员的登录信息与角色设置。</CardDescription>
-            </CardHeader>
-            <CardContent className='space-y-5'>
-              <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-                <DetailField label='显示姓名'>
-                  {member.displayName || '未设置'}
-                </DetailField>
-                <DetailField label='登录名'>{member.name}</DetailField>
-                <DetailField label='密码状态'>
-                  {member.hasPassword ? '已设置' : '未设置'}
-                </DetailField>
-              </div>
-              <div className='flex flex-wrap gap-2 border-t pt-4'>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() => action('rename')}
-                >
-                  修改姓名
-                </Button>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() =>
-                    action(member.hasPassword ? 'reset' : 'password')
-                  }
-                >
-                  {member.hasPassword ? '重置密码' : '设置密码'}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle>角色</CardTitle>
-              <CardDescription>
-                角色决定功能权限与配额，在线成员重启后端后生效。
-              </CardDescription>
-            </CardHeader>
-            <CardContent className='flex flex-wrap items-center gap-3'>
-              <RolePicker
-                value={member.role}
-                roles={roles.roles.map((item) => item.name)}
-                label='成员角色'
-                onChange={(value) => action('role', value)}
-              />
-              {!member.explicit && <Badge variant='secondary'>默认角色</Badge>}
-              {role?.isAdmin && <Badge variant='outline'>业务管理员</Badge>}
-              {allowed.permissions && (
-                <Button
-                  variant='link'
-                  size='sm'
-                  onClick={() => setParams({ tab: 'permissions' })}
-                >
-                  查看权限
-                </Button>
-              )}
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle>删除成员</CardTitle>
-              <CardDescription>
-                永久删除账号及个人工作区，操作不可恢复。
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Button
-                variant='destructive'
-                size='sm'
-                onClick={() => action('delete')}
-              >
-                删除成员
-              </Button>
-            </CardContent>
-          </Card>
-        </TabsContent>
-        <TabsContent value='usage'>
-          <MemberUsage user={user} />
-        </TabsContent>
-        <TabsContent value='permissions'>
-          <MemberPermissions key={user} user={user} role={role} data={roles} />
-        </TabsContent>
-        <TabsContent value='runtime' className='space-y-4'>
-          <Card>
-            <CardHeader>
-              <CardTitle>后端运行状态</CardTitle>
-              <CardDescription>
-                查看当前成员后端与网关连接信息。
-              </CardDescription>
-            </CardHeader>
-            <CardContent className='space-y-4'>
-              <StatusBadge member={member} />
-              {member.stale && member.running && (
-                <div className='rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-sm'>
-                  配置待生效。重启后端后应用最新角色与权限。
-                </div>
-              )}
-              {!gateway ? (
-                <p className='text-sm text-muted-foreground'>
-                  {errors.gateway || '网关状态暂不可用。'}
-                </p>
-              ) : !tenant ? (
-                <p className='text-sm text-muted-foreground'>
-                  网关当前没有此成员的后端进程记录。
-                </p>
-              ) : (
-                <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-                  <DetailField label='网关状态'>
-                    {!tenant.ready
-                      ? '启动中'
-                      : tenant.stale
-                        ? '待重启'
-                        : '就绪'}
-                  </DetailField>
-                  <DetailField label='运行角色'>
-                    {tenant.role || '—'}
-                  </DetailField>
-                  <DetailField label='活动连接'>
-                    {tenant.activeSockets}
-                  </DetailField>
-                  <DetailField label='空闲时长'>
-                    {tenant.idleFor || '—'}
-                  </DetailField>
-                  <DetailField label='端口'>{tenant.port || '—'}</DetailField>
-                  <DetailField label='进程 ID'>{tenant.pid || '—'}</DetailField>
-                </div>
-              )}
-              <div className='flex flex-wrap gap-2 border-t pt-4'>
-                <Button variant='outline' size='sm' onClick={refresh}>
-                  刷新状态
-                </Button>
-                {member.running && (
-                  <Button size='sm' onClick={() => action('restart')}>
-                    <RotateCw />
-                    重启后端
-                  </Button>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
-      {request && (
-        <MemberActionDialog
-          key={request.kind + (request.value || '')}
-          request={request}
-          onClose={() => setRequest(null)}
-        />
-      )}
+      {drawerUser ? <MemberDrawer key={drawerUser} user={drawerUser} /> : null}
     </div>
   )
 }
