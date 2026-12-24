@@ -2,8 +2,15 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { basename, dirname, join, resolve } from 'node:path'
 import { resolveTenantLaunch, tenantRootFromDeploymentsFile } from './tenant-deployments.ts'
+import { createWindowsTenantJob, type WindowsTenantJob } from './windows-tenant-job.ts'
+import { observeUntilEmpty, startObservedJob } from './windows-job-observer.ts'
 
-const [node, ...rawArgs] = process.argv.slice(2)
+if (process.argv[2] === '--observe-tenant-job') {
+  try { await observeUntilEmpty(); process.exit(0) }
+  catch (error) { console.error('tenant Job observer:', error); process.exit(1) }
+}
+const managed = process.platform === 'win32' && process.argv[2] === '--managed-job'
+const [node, ...rawArgs] = process.argv.slice(managed ? 5 : 2)
 if (!node || !process.send) throw new Error('tenant runner requires a Gateway IPC owner and Node executable')
 
 // dsh shutdown ≤5s, this wait ~7s, the supervisor's budget is 10s.
@@ -76,6 +83,7 @@ try {
 // ponytail: a grandchild that calls setsid leaves the group; the deleted-login
 // record outside the home is what still refuses that late directory.
 const win = runnerPlatform() === 'win32'
+let tenantJob: WindowsTenantJob | undefined
 let child: ChildProcess | undefined
 let stopping = false
 let finished = false
@@ -84,6 +92,7 @@ let gracefulStopSent = false
 let stopRequested = false
 let retryTimer: NodeJS.Timeout | undefined
 let retryDeadline: NodeJS.Timeout | undefined
+let jobPoll: NodeJS.Timeout | undefined
 
 function clearRetry(): void {
   clearInterval(retryTimer)
@@ -95,8 +104,9 @@ function report(ok: boolean, code: number | null, graceful: boolean): void {
   if (finished) return
   finished = true
   clearRetry()
+  clearInterval(jobPoll)
   const status = ok ? (code ?? 0) : 1
-  const payload = { type: 'tenant-tree-exit', ok, code, graceful }
+  const payload = { type: 'tenant-tree-exit', ok, code, graceful, ...(tenantJob === undefined ? {} : { scope: 'win32-job-v1' }) }
   try {
     if (typeof process.send === 'function') {
       process.send(payload, () => { process.exit(status) })
@@ -110,6 +120,12 @@ function report(ok: boolean, code: number | null, graceful: boolean): void {
 function forceKill(target: ChildProcess): void {
   if (target.pid === undefined) return
   forced = true
+  if (tenantJob !== undefined) {
+    // Exiting closes this runner's Job handle. A numeric child PID may have
+    // been reused even if Node has not yet delivered its exit event.
+    report(false, null, false)
+    return
+  }
   if (runnerPlatform() === 'win32') {
     spawnSync('taskkill', ['/PID', String(target.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
     return
@@ -152,8 +168,19 @@ function sendGracefulStop(target: ChildProcess): void {
 function watchExit(target: ChildProcess, killTimer: NodeJS.Timeout, giveUp: NodeJS.Timeout): void {
   const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
     clearTimeout(killTimer)
-    clearTimeout(giveUp)
-    report(true, code, !forced && code === 0 && signal === null)
+    const settle = (): void => {
+      try {
+        if (tenantJob !== undefined && tenantJob.activeProcesses() !== 1) return
+        clearTimeout(giveUp)
+        report(true, code, !forced && code === 0 && signal === null)
+      } catch (error) {
+        process.stderr.write(`tenant runner: cannot confirm Windows tenant Job: ${String(error)}\n`)
+        clearTimeout(giveUp)
+        report(false, null, false)
+      }
+    }
+    settle()
+    if (!finished) { jobPoll = setInterval(settle, 25); jobPoll.unref() }
   }
   target.once('exit', onExit)
   if (target.exitCode !== null || target.signalCode !== null) onExit(target.exitCode, target.signalCode)
@@ -163,9 +190,8 @@ function stop(): void {
   const target = child
   if (stopping || target === undefined) return
   stopping = true
-  if (target.pid === undefined || target.exitCode !== null || target.signalCode !== null) {
-    const exited = target.exitCode !== null || target.signalCode !== null
-    report(exited, target.exitCode, exited && !forced && target.exitCode === 0 && target.signalCode === null)
+  if (target.pid === undefined) {
+    report(false, null, false)
     return
   }
   if (runnerPlatform() === 'win32') {
@@ -211,6 +237,17 @@ process.on('disconnect', requestStop)
 process.on('SIGTERM', requestStop)
 process.on('SIGINT', requestStop)
 
+if (win && process.platform === 'win32') {
+  try {
+    tenantJob = managed
+      ? await startObservedJob(process.argv[3]!, process.argv[4]!, process.env.DSH_GATEWAY_TENANT_GENERATION!)
+      : createWindowsTenantJob()
+  } catch (error) {
+    console.error('tenant runner: could not establish Windows tenant Job:', error)
+    process.exit(1)
+  }
+}
+if (managed && (!process.connected || stopRequested)) process.exit(1)
 child = spawn(node, args, {
   stdio: win ? ['ignore', 'inherit', 'inherit', 'ipc'] : ['ignore', 'inherit', 'inherit'],
   env: win ? { ...env, DSH_PARENT_IPC_SHUTDOWN: '1' } : env,

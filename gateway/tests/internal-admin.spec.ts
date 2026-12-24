@@ -8,6 +8,7 @@ import { beforeEach, afterEach, describe, it, expect } from 'vitest'
 import { loadGatewayConfig, type GatewayConfig } from '../src/config.ts'
 import { InternalAdmin } from '../src/internal-admin.ts'
 import { Supervisor } from '../src/supervisor.ts'
+import { beginLuopanHold, hasLuopanHold } from '../src/luopan-holds.ts'
 import { loadUsers, verifyPassword } from '../src/users.ts'
 import { initializeModelPolicy, PLAN_MODEL_CATALOG } from '../src/admin-models.ts'
 import { withConversationSelectionRemoved } from '../src/admin-model-selection.ts'
@@ -44,6 +45,22 @@ beforeEach(async () => {
 })
 afterEach(() => {server.close();supervisor.shutdown();rmSync(root,{recursive:true,force:true})})
 describe('signed independent management API', () => {
+  it('exposes recovery through authenticated internal administration with revision and audit', async () => {
+    beginLuopanHold(join(config.tenantRoot, 'member'), 'member', '{"batchId":"b"}', 123, 1)
+    const listPath = '/luopan/holds'
+    expect((await fetch(base + listPath)).status).toBe(401)
+    const list = await fetch(base + listPath, { headers: signed('GET', listPath) })
+    expect(list.status).toBe(200)
+    const value = await list.json() as { holds: { user: string, version: string }[] }
+    const path = '/luopan/holds/recover'
+    const body = JSON.stringify({ user: 'member', version: value.holds[0]!.version, treeExited: true, batchChecked: true, batchState: 'absent', treeEvidence: 'runner and process tree exited', batchEvidence: 'reopened journal does not contain b' })
+    expect((await fetch(base + path, { method: 'POST', body, headers: signed('POST', path, body) })).status).toBe(428)
+    expect(hasLuopanHold(config.tenantRoot, 'member')).toBe(true)
+    const result = await fetch(base + path, { method: 'POST', body, headers: signed('POST', path, body, list.headers.get('etag')!) })
+    expect(result.status).toBe(200)
+    expect(hasLuopanHold(config.tenantRoot, 'member')).toBe(false)
+    expect(readFileSync(config.auditFile, 'utf8')).toContain('reopened journal does not contain b')
+  })
   it('protects preview and targeted backfill behind signed management requests and revision checks', async () => {
     const cfg = config
     const dbPath = join(root, 'compass.db'), token = join(root, 'luopan-token')

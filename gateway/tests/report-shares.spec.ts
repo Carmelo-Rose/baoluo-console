@@ -167,9 +167,9 @@ function postReport(port: number, token: string, body: string): Promise<{ status
 }
 
 async function stop(gateway: Gateway): Promise<void> {
-  gateway['supervisor'].shutdown()
-  gateway['server'].closeAllConnections()
-  await new Promise<void>(resolve => { gateway['server'].close(() => { resolve() }) })
+  const closed = new Promise<void>(resolve => { gateway['server'].once('close', () => { resolve() }) })
+  gateway.close()
+  await Promise.all([closed, gateway.awaitShutdown()])
 }
 
 describe('GET /__gw/directory', () => {

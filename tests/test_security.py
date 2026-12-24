@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "console"))
-os.environ["CONSOLE_PROJECTS"] = str(Path(__file__).resolve().parents[1] / "console/projects.yaml")
+os.environ["CONSOLE_PROJECTS"] = str(Path(__file__).resolve().parents[1] / "console/projects.example.yaml")
 os.environ["CONSOLE_CONFIG"] = str(Path(tempfile.mkdtemp()) / "missing.yaml")
 os.environ["DATABASE_URL"] = "postgresql://invalid-host/does-not-exist"
 
@@ -146,6 +146,32 @@ def test_luopan_backfill_bridge_authenticates_and_signs_job_requests(tmp_path, m
         assert started.status_code == 200 and started.json()["job"]["id"] == "job1"
         assert client.get("/api/baoluo/settings/luopan/backfill/job1").status_code == 200
         assert len(calls) == 2
+
+
+def test_luopan_recovery_bridge_is_narrow_and_authenticated(monkeypatch, tmp_path):
+    import httpx
+    from app.routes import baoluo_routes
+
+    admin_accounts.create_admin("operator", "fixture-password", "<bootstrap>")
+    credential = tmp_path / "service-key"
+    credential.write_text("fixture-key-with-at-least-thirty-two-characters", encoding="utf-8")
+    monkeypatch.setattr(get_config().baoluo, "credential_file", str(credential))
+    monkeypatch.setattr(get_config().baoluo, "admin_url", "http://127.0.0.1:9091/internal/admin/v1")
+    calls = []
+    def upstream(request):
+        calls.append((request.method, request.url.path, request.headers["x-baoluo-actor"]))
+        return httpx.Response(200, json={"ok": True})
+    original = httpx.AsyncClient
+    monkeypatch.setattr(baoluo_routes.httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(upstream), **kwargs))
+    with TestClient(app) as client:
+        assert client.get('/api/baoluo/luopan/holds').status_code == 401
+        assert client.post('/api/auth/login', headers={'origin': 'http://testserver'}, json={'username': 'operator', 'password': 'fixture-password'}).status_code == 200
+        assert client.post('/api/baoluo/luopan/holds/recover', json={}).status_code == 403
+        assert client.get('/api/baoluo/luopan/holds').status_code == 200
+        assert client.post('/api/baoluo/luopan/holds/recover', headers={'origin': 'http://testserver', 'if-match': '"rev"'}, json={}).status_code == 200
+        assert client.get('/api/baoluo/luopan/arbitrary').status_code == 404
+        assert client.post('/api/baoluo/luopan/holds', headers={'origin': 'http://testserver'}, json={}).status_code == 404
+        assert calls == [('GET', '/internal/admin/v1/luopan/holds', 'operator'), ('POST', '/internal/admin/v1/luopan/holds/recover', 'operator')]
 
 
 @pytest.fixture(autouse=True)

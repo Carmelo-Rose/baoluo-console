@@ -86,9 +86,8 @@ describe('account names and Chinese names', () => {
       expect((await fetch(base + '/__gw/whoami', { headers: { cookie }, redirect: 'manual' })).status).not.toBe(200)
       expect((await fetch(base + '/__gw/link?' + new URLSearchParams({ t: link.token }))).status).toBe(410)
     } finally {
-      gateway['supervisor'].shutdown()
-      gateway['server'].closeAllConnections()
-      await new Promise<void>(resolve => { gateway['server'].close(() => resolve()) })
+      gateway.close()
+      await gateway.awaitShutdown()
     }
   })
 
@@ -137,9 +136,8 @@ describe('account names and Chinese names', () => {
       expect(duplicate.headers.get('set-cookie')).toBeNull()
       expect((await login('linchenggou')).status).toBe(302)
     } finally {
-      gateway['supervisor'].shutdown()
-      gateway['server'].closeAllConnections()
-      await new Promise<void>(resolve => { gateway['server'].close(() => resolve()) })
+      gateway.close()
+      await gateway.awaitShutdown()
     }
   })
 })

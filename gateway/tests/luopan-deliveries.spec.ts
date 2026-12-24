@@ -11,6 +11,7 @@
 import { createServer, IncomingMessage, Server, ServerResponse, type OutgoingHttpHeader, type OutgoingHttpHeaders } from 'node:http'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { Socket } from 'node:net'
+import type { ChildProcess } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AddressInfo } from 'node:net'
@@ -198,9 +199,12 @@ async function fakeBackend(replyStatus = 200, replyBody = '{"reportId":"r1","ses
   servers.push(server)
   await new Promise<void>(settle => { server.listen(0, '127.0.0.1', settle) })
   const { port } = server.address() as AddressInfo
+  const root = mkdtempSync(join(tmpdir(), 'dsh-gw-backend-'))
+  roots.push(root)
   const backend: TenantBackend = {
     user: 'dashen',
-    home: '',
+    home: join(root, 'dashen'),
+    child: {} as ChildProcess,
     port,
     cookies: new Map([['dsh-auth-x', 'backend-cookie']]),
     activeSockets: 0,
@@ -211,6 +215,54 @@ async function fakeBackend(replyStatus = 200, replyBody = '{"reportId":"r1","ses
 }
 
 describe('handleLuopanDelivery', () => {
+  it('returns failure when a later recipient workspace changes while the first waits', async () => {
+    const config = deployment()
+    setLuopanRecipients(config, 'main', [{ user: 'admin', workspace: 'old-a' }, { user: 'jalen', workspace: 'old-b' }])
+    const first = await fakeBackend(), second = await fakeBackend()
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+    class WaitingSupervisor extends FakeSupervisor {
+      override async ensureReady(user: string): Promise<TenantBackend> {
+        if (user === 'admin') { entered.resolve(); await release.promise }
+        return super.ensureReady(user)
+      }
+    }
+    const pool = new WaitingSupervisor(config, user => user === 'admin' ? first.backend : second.backend)
+    const res = new Recorder()
+    try {
+      const pending = handleLuopanDelivery(request('POST', { version: 1, lane: 'main', batchId: 'batch-one' }, { token: TOKEN }), res, { config, supervisor: pool })
+      await entered.promise
+      setLuopanRecipients(config, 'main', [{ user: 'admin', workspace: 'old-a' }, { user: 'jalen', workspace: 'new-b' }])
+      release.resolve(); await pending
+      expect(first.captured.body).not.toBe('')
+      expect(second.captured.body).toBe('')
+      expect(res.status).toBe(502)
+      expect(res.body).toContain('workspace changed')
+    } finally { release.resolve(); pool.shutdown() }
+  })
+  it('rechecks a later recipient grant after the first backend waits', async () => {
+    const config = picksDeployment()
+    writeFileSync(config.usersFile, 'users:\n  - name: dashen\n    role: enabled-child\n  - name: fupei\n    role: enabled-child\n')
+    const first = await fakeBackend(), second = await fakeBackend()
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+    class WaitingSupervisor extends FakeSupervisor {
+      override async ensureReady(user: string): Promise<TenantBackend> {
+        if (user === 'dashen') { entered.resolve(); await release.promise }
+        return super.ensureReady(user)
+      }
+    }
+    const pool = new WaitingSupervisor(config, user => user === 'dashen' ? first.backend : second.backend)
+    const res = new Recorder()
+    try {
+      const pending = handleLuopanDelivery(request('POST', { version: 1, lane: 'picks', batchId: 'picks-one' }, { token: TOKEN }), res, { config, supervisor: pool })
+      await entered.promise
+      writeFileSync(config.usersFile, 'users:\n  - name: dashen\n    role: enabled-child\n  - name: fupei\n    role: member\n')
+      release.resolve()
+      await pending
+      expect(res.status).toBe(200)
+      expect(first.captured.body).not.toBe('')
+      expect(second.captured.body).toBe('')
+    } finally { release.resolve(); pool.shutdown() }
+  })
   it.each(['main', 'acc'])('skips unauthorized recipients for %s algorithm picks without blocking later recipients', async lane => {
     const config = picksDeployment()
     config.luopan!.lanes[lane] = {
@@ -474,6 +526,59 @@ describe('handleLuopanDelivery', () => {
     expect(first.captured.body).not.toBe('')
     expect(res.status).toBe(400)
     expect(res.body).toBe('{"error":"workspace resolves to nothing"}')
+  })
+
+  it('continues to later recipients after a backend rejects a delivery but keeps the batch pending', async () => {
+    const first = await fakeBackend()
+    const blocked = await fakeBackend(405, '')
+    const last = await fakeBackend()
+    const seen: string[] = []
+    const config = deployment({ lanes: { tokenFile: '', lanes: {
+      acc: { recipients: [
+        { user: 'admin', workspace: '' }, { user: 'dashen', workspace: '' }, { user: 'jalen', workspace: '' },
+      ], scopePrefixes: ['video_acc'] },
+    } } })
+    const supervisor = new FakeSupervisor(config, user => user === 'admin' ? first.backend : user === 'dashen' ? blocked.backend : last.backend, seen)
+    const res = new Recorder()
+    await handleLuopanDelivery(request('POST', { version: 1, lane: 'acc', batchId: 'b1' }, { token: TOKEN }), res, { config, supervisor })
+    expect(seen).toEqual(['admin', 'dashen', 'jalen'])
+    expect(JSON.parse(last.captured.body)).toMatchObject({ user: 'jalen', batchId: 'b1' })
+    expect(res.status).toBe(405)
+  })
+
+  it('retries a recipient after a temporary startup failure', async () => {
+    const { backend } = await fakeBackend()
+    const config = deployment({ lanes: { tokenFile: '', lanes: {
+      main: { recipients: [{ user: 'admin', workspace: '' }], scopePrefixes: ['video_order'] },
+    } } })
+    let attempts = 0
+    const supervisor = new FakeSupervisor(config, () => {
+      if (++attempts === 1) throw new Error('temporary failure')
+      return backend
+    })
+    const envelope = { version: 1, lane: 'main', batchId: 'recover-batch' }
+    const failed = new Recorder()
+    await handleLuopanDelivery(request('POST', envelope, { token: TOKEN }), failed, { config, supervisor })
+    const recovered = new Recorder()
+    await handleLuopanDelivery(request('POST', envelope, { token: TOKEN }), recovered, { config, supervisor })
+    expect(failed.status).toBe(502)
+    expect(recovered.status).toBe(200)
+    expect(attempts).toBe(2)
+  })
+
+  it('continues to later recipients after a backend fails to start', async () => {
+    const { backend, captured } = await fakeBackend()
+    const config = deployment({ lanes: { tokenFile: '', lanes: {
+      acc: { recipients: [{ user: 'admin', workspace: '' }, { user: 'jalen', workspace: '' }], scopePrefixes: ['video_acc'] },
+    } } })
+    const supervisor = new FakeSupervisor(config, user => {
+      if (user === 'admin') throw new Error('backend unavailable')
+      return backend
+    })
+    const res = new Recorder()
+    await handleLuopanDelivery(request('POST', { version: 1, lane: 'acc', batchId: 'b1' }, { token: TOKEN }), res, { config, supervisor })
+    expect(JSON.parse(captured.body)).toMatchObject({ user: 'jalen', batchId: 'b1' })
+    expect(res.status).toBe(502)
   })
 
   it('skips a recipient who is not in users.yaml yet and delivers to the rest', async () => {

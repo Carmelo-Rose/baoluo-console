@@ -18,16 +18,16 @@ import { GATEWAY_DIR, type GatewayConfig } from '../src/config.ts'
 import { Gateway } from '../src/server.ts'
 import { GATEWAY_COOKIE, mintSession } from '../src/session-cookie.ts'
 import {
-  setKillTreeForTests,
   setRunnerStopWaitForTests,
   setSupervisorPlatformForTests,
   Supervisor,
 } from '../src/supervisor.ts'
 import { isDeleting, resetTenantLifecycleForTests } from '../src/tenant-lifecycle.ts'
 import { loadUsers } from '../src/users.ts'
+import { beginLuopanHold, endLuopanHold, hasLuopanHold, beginStopHold, confirmStopHold, readStopHolds } from '../src/luopan-holds.ts'
 
 const HOST = 'lan.example:9090'
-const ENV_KEYS = ['FAKE_DSH_MARKER', 'FAKE_DSH_MODE', 'FAKE_DSH_DRAIN_MS', 'PATH']
+const ENV_KEYS = ['FAKE_DSH_MARKER', 'FAKE_DSH_MODE', 'FAKE_DSH_DRAIN_MS', 'DSH_GATEWAY_TENANT_GENERATION', 'PATH']
 const savedEnv = new Map(ENV_KEYS.map(key => [key, process.env[key]]))
 const roots: string[] = []
 const pools: Supervisor[] = []
@@ -78,8 +78,15 @@ process.on('message', accept)
 process.on('SIGTERM', () => { note('sigterm'); drain('sigterm') })
 process.on('disconnect', () => { note('parent-disconnect'); drain('disconnect') })
 setInterval(() => {}, 1000)
+if (mode === 'descendant') {
+  const writer = require('node:child_process').spawn(process.execPath, ['-e',
+    'const fs = require("node:fs"); setInterval(() => fs.appendFileSync(process.env.FAKE_DSH_MARKER, "pulse" + String.fromCharCode(10)), 35); setTimeout(() => process.exit(0), 12000)'
+  ], { detached: true, windowsHide: true, stdio: 'ignore' })
+  writer.unref()
+}
 note('pid ' + process.pid)
 note('ipc ' + String(process.env.DSH_PARENT_IPC_SHUTDOWN))
+note('generation ' + String(process.env.DSH_GATEWAY_TENANT_GENERATION))
 if (mode === 'junk') {
   setTimeout(() => {
     try { process.send({ type: 'dsh-draining', extra: true }) } catch (error) {}
@@ -92,6 +99,16 @@ if (portAt !== -1) {
   const port = Number(process.argv[portAt + 1])
   server = createServer((req, res) => {
     if (drains > 0) { res.writeHead(503); res.end(); return }
+    if (mode === 'pending' && !require('node:fs').existsSync(marker + '.ready')) {
+      note('handshake')
+      const poll = setInterval(() => {
+        if (!require('node:fs').existsSync(marker + '.ready')) return
+        clearInterval(poll)
+        res.writeHead(200, { 'set-cookie': 'dsh-auth=abc; Path=/' })
+        res.end('ok')
+      }, 15)
+      return
+    }
     res.writeHead(200, { 'set-cookie': 'dsh-auth=abc; Path=/' })
     res.end('ok')
   })
@@ -102,17 +119,18 @@ if (portAt !== -1) {
 }
 `
 
-afterEach(() => {
-  for (const gateway of gateways.splice(0)) gateway.close()
+afterEach(async () => {
+  const closing = gateways.splice(0)
+  for (const gateway of closing) gateway.close()
   resetTenantLifecycleForTests()
   setSupervisorPlatformForTests(undefined)
   setRunnerStopWaitForTests(undefined)
-  setKillTreeForTests(undefined)
   for (const pool of pools.splice(0)) pool.shutdown()
   for (const runner of runners.splice(0)) {
     try { runner.kill('SIGKILL') } catch { /* already gone */ }
   }
   for (const marker of markers.splice(0)) killMarked(marker)
+  await Promise.all(closing.map(gateway => gateway.awaitShutdown()))
   for (const [key, value] of savedEnv) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
@@ -294,18 +312,33 @@ function plant(pool: Supervisor, child: ChildProcess): void {
   })
 }
 
-type Reply = 'graceful' | 'forced' | 'silent' | 'invalid' | 'posix-graceful' | 'posix-forced'
+type Reply =
+  | 'graceful'
+  | 'forced'
+  | 'silent'
+  | 'invalid'
+  | 'late-graceful'
+  | 'disconnect-first'
+  | 'disconnect-silent'
+  | 'disconnect-first-silent'
+  | 'exit-no-disconnect'
+  | 'posix-graceful'
+  | 'posix-forced'
 
-function fakeRunner(kind: Reply): { child: ChildProcess, sent: unknown[], flags: { killed: boolean } } {
+function fakeRunner(kind: Reply): { child: ChildProcess, sent: unknown[], flags: { killed: boolean, disconnected: boolean, exited: boolean } } {
   const sent: unknown[] = []
-  const flags = { killed: false }
+  const flags = { killed: false, disconnected: false, exited: false }
   const emitter = new EventEmitter()
   const child = emitter as unknown as ChildProcess
   Object.defineProperty(child, 'pid', { value: 424242 })
+  const emitExitEvent = (): void => { flags.exited = true; emitter.emit('exit', 0, null) }
+  const emitDisconnectEvent = (): void => { flags.disconnected = true; emitter.emit('disconnect') }
   const emitExit = (graceful: boolean): void => {
     setImmediate(() => {
       emitter.emit('message', { type: 'tenant-tree-exit', ok: true, code: graceful ? 0 : 1, graceful })
+      flags.exited = true
       emitter.emit('exit', graceful ? 0 : 1, null)
+      emitDisconnectEvent()
     })
   }
   child.kill = () => {
@@ -318,12 +351,45 @@ function fakeRunner(kind: Reply): { child: ChildProcess, sent: unknown[], flags:
     sent.push(message)
     if (kind === 'graceful') emitExit(true)
     if (kind === 'forced') emitExit(false)
+    if (kind === 'late-graceful') {
+      setImmediate(() => {
+        flags.exited = true
+        emitter.emit('exit', 0, null)
+        setTimeout(() => {
+          emitter.emit('message', { type: 'tenant-tree-exit', ok: true, code: 0, graceful: true })
+          emitDisconnectEvent()
+        }, 100)
+      })
+    }
+    if (kind === 'disconnect-first') {
+      setImmediate(() => {
+        emitter.emit('message', { type: 'tenant-tree-exit', ok: true, code: 0, graceful: true })
+        emitDisconnectEvent()
+        setTimeout(emitExitEvent, 10)
+      })
+    }
+    if (kind === 'disconnect-silent') {
+      setImmediate(() => {
+        emitExitEvent()
+        emitDisconnectEvent()
+      })
+    }
+    if (kind === 'disconnect-first-silent') {
+      setImmediate(() => {
+        emitDisconnectEvent()
+        setTimeout(emitExitEvent, 100)
+      })
+    }
+    if (kind === 'exit-no-disconnect') {
+      setImmediate(emitExitEvent)
+    }
     if (kind === 'invalid') {
       setImmediate(() => {
         emitter.emit('message', { type: 'tenant-tree-exit', ok: true, code: 0 })
         emitter.emit('message', { type: 'tenant-tree-exit', ok: true, code: 0, graceful: true, extra: 1 })
         emitter.emit('message', null)
-        emitter.emit('exit', 0, null)
+        emitExitEvent()
+        emitDisconnectEvent()
       })
     }
     return true
@@ -343,7 +409,7 @@ describe('tenant runner graceful stop', () => {
     await markerText(marker, /^pid /m)
     const reported = nextMessage(child)
     sendStop(child)
-    expect(await reported).toEqual({ type: 'tenant-tree-exit', ok: true, code: 0, graceful: true })
+    expect(await reported).toEqual({ type: 'tenant-tree-exit', ok: true, code: 0, graceful: true, ...(process.platform === 'win32' ? { scope: 'win32-job-v1' } : {}) })
     const text = readFileSync(marker, 'utf8')
     expect(text).toContain('ipc 1')
     expect(text).toContain('drain graceful-stop')
@@ -467,23 +533,23 @@ describe('supervisor platform branches', () => {
   async function remove(kind: Reply, platform: NodeJS.Platform, waitMs = 80): Promise<{
     removed: Recorder
     sent: unknown[]
-    flags: { killed: boolean }
+    flags: { killed: boolean, disconnected: boolean, exited: boolean }
     kills: number[]
     home: string
     config: GatewayConfig
+    pool: Supervisor
   }> {
     const root = rootDir()
     const config = deployment(root, join(root, 'missing.cjs'))
     const kills: number[] = []
     setSupervisorPlatformForTests(platform)
-    setKillTreeForTests(pid => { kills.push(pid) })
     const pool = new FastExit(config)
     pools.push(pool)
     Object.defineProperty(pool, 'backendExitWaitMs', { value: () => waitMs })
     const fake = fakeRunner(kind)
     plant(pool, fake.child)
     const removed = await adminDelete(config, pool)
-    return { removed, sent: fake.sent, flags: fake.flags, kills, home: join(config.tenantRoot, 'nils'), config }
+    return { removed, sent: fake.sent, flags: fake.flags, kills, home: join(config.tenantRoot, 'nils'), config, pool }
   }
 
   it('sends tenant-stop on win32 and deletes the home only when the exit is graceful', async () => {
@@ -495,10 +561,65 @@ describe('supervisor platform branches', () => {
     expect(existsSync(done.home)).toBe(false)
   })
 
-  it('force-kills and keeps the home when win32 reports graceful false', async () => {
+  it('accepts a graceful proof delivered more than 50ms after runner exit, before IPC disconnect', async () => {
+    const done = await remove('late-graceful', 'win32', 500)
+    expect(done.removed.json().ok).toBe(true)
+    expect(done.kills).toEqual([])
+    expect(existsSync(done.home)).toBe(false)
+  })
+
+  it('waits for runner exit when disconnect arrives first', async () => {
+    const done = await remove('disconnect-first', 'win32', 500)
+    expect(done.removed.json().ok).toBe(true)
+    expect(done.kills).toEqual([])
+    expect(existsSync(done.home)).toBe(false)
+  })
+
+  it('rejects a disconnected IPC channel without a graceful exit proof', async () => {
+    const done = await remove('disconnect-silent', 'win32', 500)
+    expect(done.removed.json().ok).toBe(false)
+    expect(done.kills).toEqual([])
+    expect(existsSync(join(done.home, 'report.json'))).toBe(true)
+  })
+
+  it('does not taskkill before exit after an unproved disconnect, then keeps the stop hold', async () => {
+    const root = rootDir()
+    const config = deployment(root, join(root, 'missing.cjs'))
+    const kills: number[] = []
+    setSupervisorPlatformForTests('win32')
+    const pool = new FastExit(config)
+    pools.push(pool)
+    Object.defineProperty(pool, 'backendExitWaitMs', { value: () => 500 })
+    const fake = fakeRunner('disconnect-first-silent')
+    plant(pool, fake.child)
+    const disconnected = new Promise<void>(resolve => { fake.child.once('disconnect', resolve) })
+    const removed = adminDelete(config, pool)
+
+    await disconnected
+    expect(fake.flags.disconnected).toBe(true)
+    expect(fake.flags.exited).toBe(false)
+    expect(kills).toEqual([])
+    expect(pool.unresolvedStops().map(row => row.user)).toContain('nils')
+
+    expect((await removed).json().ok).toBe(false)
+    expect(kills).toEqual([])
+    expect(fake.flags.exited).toBe(true)
+    expect(pool.unresolvedStops().map(row => row.user)).toContain('nils')
+  })
+
+  it('keeps the stop hold after exit times out without disconnect or proof, without taskkilling the old PID', async () => {
+    const done = await remove('exit-no-disconnect', 'win32', 500)
+    expect(done.flags.exited).toBe(true)
+    expect(done.flags.disconnected).toBe(false)
+    expect(done.kills).toEqual([])
+    expect(done.removed.json().ok).toBe(false)
+    expect(done.pool.unresolvedStops().map(row => row.user)).toContain('nils')
+  })
+
+  it('keeps the home without signalling a PID when win32 reports graceful false', async () => {
     const done = await remove('forced', 'win32')
     expect(done.flags.killed).toBe(false)
-    expect(done.kills).toEqual([424242])
+    expect(done.kills).toEqual([])
     expect(done.removed.json().ok).toBe(false)
     expect((done.removed.json().warnings as string[]).join('\n')).toMatch(/后端未退出/u)
     expect(existsSync(join(done.home, 'report.json'))).toBe(true)
@@ -507,11 +628,11 @@ describe('supervisor platform branches', () => {
     expect(readFileSync(done.config.usersFile, 'utf8')).not.toMatch(/^ {2}- name: nils$/m)
   })
 
-  it('force-kills and keeps the home when win32 never reports', async () => {
+  it('keeps the home without signalling a PID when win32 never reports', async () => {
     const done = await remove('silent', 'win32', 60)
     expect(done.sent).toHaveLength(1)
     expect(done.flags.killed).toBe(false)
-    expect(done.kills).toEqual([424242])
+    expect(done.kills).toEqual([])
     expect(done.removed.json().ok).toBe(false)
     expect(existsSync(join(done.home, 'report.json'))).toBe(true)
     expect(existsSync(join(done.config.tenantRoot, '.home-delete-failed-nils'))).toBe(true)
@@ -850,6 +971,123 @@ describe('real runner exit generations', () => {
     const text = existsSync(marker) ? readFileSync(marker, 'utf8') : ''
     return [...text.matchAll(/^pid (\d+)$/gm)].map(match => match[1] ?? '')
   }
+
+  it('starts a real backend after recovering a previously confirmed stop', async () => {
+    const started = await boot('win32', '40')
+    process.env.DSH_GATEWAY_TENANT_GENERATION = 'inherited-value-must-not-win'
+    const oldId = beginStopHold(started.config.tenantRoot, 'nils', 12345)
+    confirmStopHold(started.config.tenantRoot, 'nils', oldId, 12345)
+    const backend = await started.pool.ensureReady('nils')
+    expect(backend.ready).toBe(true)
+    expect(backend.child?.pid).toBeGreaterThan(0)
+    expect(readStopHolds(started.config.tenantRoot)[0]?.id).not.toBe(oldId)
+    expect(readFileSync(started.marker, 'utf8')).toContain(`generation ${readStopHolds(started.config.tenantRoot)[0]?.id ?? ''}`)
+    expect(readFileSync(started.config.auditFile, 'utf8')).toContain(oldId)
+    const closed = new Promise<void>(resolve => backend.child!.once('close', () => { resolve() }))
+    started.pool.shutdown()
+    await started.pool.awaitShutdown()
+    await closed
+  }, 15_000)
+
+  it('shares an in-progress handshake after the runner reservation is persisted', async () => {
+    const started = await boot(undefined, '40')
+    process.env.FAKE_DSH_MODE = 'pending'
+    const first = started.pool.ensureReady('nils')
+    await markerText(started.marker, /handshake/)
+    expect(readStopHolds(started.config.tenantRoot)).toHaveLength(1)
+    const second = started.pool.ensureReady('nils')
+    writeFileSync(started.marker + '.ready', 'continue')
+    const results = await Promise.allSettled([first, second])
+    started.pool.shutdown()
+    await started.pool.awaitShutdown()
+    expect(results.map(row => row.status)).toEqual(['fulfilled', 'fulfilled'])
+    expect(pids(started.marker)).toHaveLength(1)
+    expect(readStopHolds(started.config.tenantRoot)).toEqual([])
+  }, 15000)
+
+  it.runIf(process.platform === 'win32')('drains a detached writer and preserves an independent delivery hold', async () => {
+    const started = await boot(undefined, '40')
+    process.env.FAKE_DSH_MODE = 'descendant'
+    const backend = await started.pool.ensureReady('nils')
+    await markerText(started.marker, /pulse/)
+    const runner = backend.child!
+    const delivery = beginLuopanHold(started.home, 'nils', '{"batchId":"pending"}', runner.pid!, 1)
+    const exited = exitCode(runner)
+    runner.kill('SIGKILL')
+    await exited
+    await expect.poll(() => readStopHolds(started.config.tenantRoot)[0]?.jobDrained).toBe(true)
+    const text = readFileSync(started.marker, 'utf8')
+    await expect(started.pool.ensureReady('nils')).rejects.toThrow()
+    expect(hasLuopanHold(started.config.tenantRoot, 'nils')).toBe(true)
+    expect(readStopHolds(started.config.tenantRoot)).toHaveLength(1)
+    await pause(160)
+    expect(readFileSync(started.marker, 'utf8')).toBe(text)
+    endLuopanHold(started.home, 'nils', delivery)
+    process.env.FAKE_DSH_MODE = 'graceful'
+    expect((await started.pool.ensureReady('nils')).ready).toBe(true)
+    started.pool.shutdown()
+    await started.pool.awaitShutdown()
+  }, 15000)
+
+  it.runIf(process.platform === 'win32')('recovers an unresponsive Windows backend without granting graceful deletion', async () => {
+    const started = await boot(undefined, '40')
+    setRunnerStopWaitForTests(250)
+    process.env.FAKE_DSH_MODE = 'hang'
+    const backend = await started.pool.ensureReady('nils')
+    const old = readStopHolds(started.config.tenantRoot)[0]!
+    const closed = new Promise<void>(resolve => backend.child!.once('close', () => resolve()))
+    started.pool.stopTenant('nils', 'hung backend')
+    expect(await started.pool.awaitTenantExit('nils')).toBe(false)
+    process.env.FAKE_DSH_MODE = 'graceful'
+    const next = await started.pool.ensureReady('nils')
+    await closed
+    expect(next.ready).toBe(true)
+    expect(readStopHolds(started.config.tenantRoot)[0]?.id).not.toBe(old.id)
+    expect(readFileSync(started.config.auditFile, 'utf8')).toContain('Windows Job empty')
+    started.pool.shutdown()
+    await started.pool.awaitShutdown()
+  }, 15000)
+
+  it.runIf(process.platform === 'win32')('recovers a crashed Windows runner only after Job drain, including after restart', async () => {
+    const started = await boot(undefined, '40')
+    const backend = await started.pool.ensureReady('nils')
+    const old = readStopHolds(started.config.tenantRoot)[0]!
+    const runner = backend.child!
+    const exited = exitCode(runner)
+    runner.kill('SIGKILL')
+    await exited
+    const restarted = new Supervisor(started.config)
+    pools.push(restarted)
+    await expect.poll(() => {
+      const hold = readStopHolds(started.config.tenantRoot)[0]
+      return hold?.confirmed ?? [hold, readFileSync(join(started.home, 'gateway-backend.log'), 'utf8').slice(-800)]
+    }, { timeout: 4000 }).toBe(true)
+    const next = await restarted.ensureReady('nils')
+    expect(next.ready).toBe(true)
+    expect(readStopHolds(started.config.tenantRoot)[0]?.id).not.toBe(old.id)
+    expect(readFileSync(started.config.auditFile, 'utf8')).toContain(old.id)
+    restarted.shutdown()
+    await restarted.awaitShutdown()
+  }, 15000)
+
+  it('quarantines an unexpected real runner exit across supervisors', async () => {
+    const started = await boot('win32', '40')
+    started.config.maxActiveBackends = 1
+    const backend = await started.pool.ensureReady('nils')
+    const runner = backend.child!
+    const exited = exitCode(runner)
+    runner.kill('SIGKILL')
+    await exited
+    const backendPid = Number(pids(started.marker).at(-1))
+    expect(backendPid).toBeGreaterThan(0)
+    await expect(started.pool.ensureReady('nils')).rejects.toThrow()
+    const restarted = new Supervisor(started.config)
+    pools.push(restarted)
+    await expect(restarted.ensureReady('nils')).rejects.toThrow('unconfirmed backend stop')
+    const next = restarted as unknown as { makeRoom(user: string): Promise<void> }
+    await expect(next.makeRoom('other')).rejects.toThrow('busy')
+    expect(restarted.unresolvedStops()).toMatchObject([{ user: 'nils' }])
+  }, 15_000)
 
   for (const platform of ['win32', 'linux'] as const) {
     it(`restart then delete on a real ${platform} runner waits out the current dsh`, async () => {

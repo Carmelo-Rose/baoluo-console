@@ -7,7 +7,7 @@ import { appendAudit } from './admin-audit.ts'
 import { atomicWrite, modelSecretFile, readModelPolicy, type ModelPolicy, type ModelProvider } from './admin-models.ts'
 import type { GatewayConfig } from './config.ts'
 import { isValidUsername, loadUsers } from './users.ts'
-import { readTenantDeployments, validateTenantDeploymentAssets, validateTenantDeployments, validateTenantGatewayCli, type TenantAssignment, type TenantDeploymentRegistry } from './tenant-deployments.ts'
+import { readTenantDeployments, validateTenantDeploymentAssets, validateTenantDeployments, validateTenantGatewayCli, validateWindowsTenantRuntime, type TenantAssignment, type TenantDeploymentRegistry } from './tenant-deployments.ts'
 
 export const tenantDeploymentsFile = (config: GatewayConfig): string => config.tenantDeploymentsFile ?? join(dirname(config.consoleSettingsFile), 'tenant-deployments.json')
 
@@ -112,6 +112,7 @@ function publishSnapshot(config: GatewayConfig, file: string, registry: TenantDe
       .filter(assignment => assignment.policyRevision === policyRevision)
     for (const releaseId of new Set(selected.map(assignment => assignment.releaseId))) {
       const verified = validateTenantDeploymentAssets(next, releaseId, policyRevision)
+      if (process.platform === 'win32') validateWindowsTenantRuntime(releaseId, verified.releases[releaseId]!)
       validateTenantGatewayCli(verified.releases[releaseId]!, config.dshCli ?? join(config.repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'))
     }
     save(file, next)
@@ -242,10 +243,13 @@ export function assignNewTenantDefault(config: GatewayConfig, tenant: string, ho
     const selected = registry.defaults.newTenants
     // A broken canary must not block a first launch onto another approved
     // default. Validate only the assets that this new tenant would receive.
-    validateTenantDeployments({ ...registry,
+    const verified = validateTenantDeployments({ ...registry,
       releases: { [selected.releaseId]: registry.releases[selected.releaseId] },
       policies: { [selected.policyRevision]: registry.policies[selected.policyRevision] },
       assignments: { [tenant]: selected }, defaults: { newTenants: selected } })
+    const release = verified.releases[selected.releaseId]!
+    validateTenantGatewayCli(release, config.dshCli ?? join(config.repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'))
+    if (process.platform === 'win32') validateWindowsTenantRuntime(selected.releaseId, release)
     save(file, { ...registry, revision: registry.revision + 1,
       assignments: { ...registry.assignments, [tenant]: { ...registry.defaults.newTenants } } })
   })

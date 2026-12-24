@@ -119,7 +119,8 @@ async function runJob(config: GatewayConfig, supervisor: Supervisor, actor: stri
         if (supervisor.isStale(backend)) throw new Error('成员后端设置已变化，请先重启该成员后端再补发')
         // Account or authorization may have changed while startup was pending.
         const current = recipientOf(config, job.lane, job.user)
-        const reply = await postToBackend(backend, token, backendPayload({ lane: job.lane, batchId: batch.batchId }, current.lane, current.recipient))
+        supervisor.assertRootIdentity()
+        const reply = await postToBackend(backend, token, backendPayload({ lane: job.lane, batchId: batch.batchId }, current.lane, current.recipient), undefined, () => supervisor.assertRootIdentity())
         supervisor.touch(backend)
         if (reply.status !== 200) throw new Error(`报告后端返回 ${reply.status}: ${reply.body.toString('utf8').slice(0, 300)}`)
         const parsed: unknown = JSON.parse(reply.body.toString('utf8'))

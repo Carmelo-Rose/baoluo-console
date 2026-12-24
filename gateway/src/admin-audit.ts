@@ -13,7 +13,7 @@
  * history from the page that displays it.
  */
 
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, closeSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import type { GatewayConfig } from './config.ts'
 
 /** What kind of change one audit line records. */
@@ -53,6 +53,7 @@ export type AuditAction =
   | 'settings.luopan'
   /** Historical frozen reports were replayed for one recipient. */
   | 'luopan.backfill'
+  | 'luopan.recovery'
   /** The non-administrator thinking effort was changed in the console. */
   | 'settings.reasoning'
   | 'settings.model-provider'
@@ -94,6 +95,15 @@ export function appendAudit(config: GatewayConfig, entry: Omit<AuditEntry, 'ts'>
   } catch (error) {
     console.error(`gateway admin: could not append to the audit log: ${error instanceof Error ? error.message : String(error)}`)
   }
+}
+
+/** Record recovery evidence before releasing an unknown delivery. */
+export function appendRecoveryAudit(config: GatewayConfig, entry: Omit<AuditEntry, 'ts'>): void {
+  const fd = openSync(config.auditFile, 'a', 0o600)
+  try {
+    writeFileSync(fd, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`)
+    fsyncSync(fd)
+  } finally { closeSync(fd) }
 }
 
 /**

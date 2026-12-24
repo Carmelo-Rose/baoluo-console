@@ -43,9 +43,8 @@ describe('authenticated gateway identity', () => {
       writeUsers('member')
       expect(await (await read('alice')).json()).toEqual({ name: 'alice', displayName: 'Alice', role: 'member', console: false })
     } finally {
-      gateway['supervisor'].shutdown()
-      gateway['server'].closeAllConnections()
-      await new Promise<void>(resolve => { gateway['server'].close(() => { resolve() }) })
+      gateway.close()
+      await gateway.awaitShutdown()
       rmSync(root, { recursive: true, force: true })
     }
   })

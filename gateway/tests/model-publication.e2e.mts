@@ -254,6 +254,7 @@ async function smoke(registry) {
     const exits = children.filter(child => child.exitCode === null && child.signalCode === null).map(child => once(child, 'exit'))
     control?.close()
     gateway.close()
+    await gateway.awaitShutdown()
     await Promise.allSettled(exits)
     if (passed && dirname(dir) === realpathSync.native(tmpdir()) && basename(dir).startsWith('bc-conversation-smoke-')) {
       rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })

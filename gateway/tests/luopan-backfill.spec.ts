@@ -1,13 +1,16 @@
 import { createServer, type Server } from 'node:http'
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { AddressInfo } from 'node:net'
+import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { GatewayConfig } from '../src/config.ts'
 import { getLuopanBackfill, previewLuopanBackfill, startLuopanBackfill } from '../src/luopan-backfill.ts'
 import { postToBackend } from '../src/luopan-deliveries.ts'
+import { readLuopanHolds, recoverLuopanHold } from '../src/luopan-holds.ts'
+import { appendRecoveryAudit } from '../src/admin-audit.ts'
 import { Supervisor, type TenantBackend } from '../src/supervisor.ts'
 
 const roots: string[] = [], servers: Server[] = []
@@ -36,6 +39,7 @@ function setup() {
   return { root, config }
 }
 async function backend(abort = false): Promise<{ backend: TenantBackend; payloads: Record<string, unknown>[] }> {
+  const root = mkdtempSync(join(tmpdir(), 'backfill-backend-')); roots.push(root)
   const payloads: Record<string, unknown>[] = []
   const server = createServer((req, res) => {
     let raw = ''; req.on('data', c => { raw += String(c) }); req.on('end', () => {
@@ -49,7 +53,7 @@ async function backend(abort = false): Promise<{ backend: TenantBackend; payload
     })
   })
   servers.push(server); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  return { payloads, backend: { user: 'new', home: '', port: (server.address() as AddressInfo).port, cookies: new Map(), activeSockets: 0, lastActivity: 0, ready: true } }
+  return { payloads, backend: { user: 'new', home: join(root, 'new'), child: {} as ChildProcess, port: (server.address() as AddressInfo).port, cookies: new Map(), activeSockets: 0, lastActivity: 0, ready: true } }
 }
 class FakeSupervisor extends Supervisor {
   asked: string[] = []
@@ -101,12 +105,19 @@ describe('targeted Luopan backfill', () => {
     expect(() => start(config, supervisor, 'admin', 'main', 'new')).toThrow()
     expect(fake.payloads).toEqual([])
   })
-  it('allows safe retry of the same batches after completion', async () => {
+  it('requires verification after a 500 before retrying the same batches', async () => {
     const { config } = setup(), fake = await backend(), supervisor = new FakeSupervisor(config, fake.backend)
     const now = Date.parse('2026-11-01T05:00:00Z')
     const first = start(config, supervisor, 'admin', 'main', 'new', now)
     expect(startLuopanBackfill(config, supervisor, 'admin', 'main', 'new', 'obsolete', now)).toBe(first)
     await wait(first)
+    const blocked = start(config, supervisor, 'admin', 'main', 'new', now)
+    await wait(blocked)
+    expect(fake.payloads).toHaveLength(3)
+    expect(blocked.counts.failed).toBe(3)
+    const root = dirname(fake.backend.home)
+    const hold = readLuopanHolds(root)[0]!
+    recoverLuopanHold(root, 'new', hold.version, () => appendRecoveryAudit(config, { actor: 'admin', action: 'luopan.recovery', target: 'new', summary: 'test verified stopped fake backend and absent batch' }))
     const retry = start(config, supervisor, 'admin', 'main', 'new', now)
     await wait(retry)
     expect(fake.payloads).toHaveLength(6)
@@ -149,7 +160,8 @@ describe('targeted Luopan backfill', () => {
       ready.resolve()
     })
     servers.push(server); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const backend: TenantBackend = { user: 'new', home: '', port: (server.address() as AddressInfo).port, cookies: new Map(), activeSockets: 0, lastActivity: 0, ready: true }
+    const root = mkdtempSync(join(tmpdir(), 'backfill-backend-')); roots.push(root)
+    const backend: TenantBackend = { user: 'new', home: join(root, 'new'), child: {} as ChildProcess, port: (server.address() as AddressInfo).port, cookies: new Map(), activeSockets: 0, lastActivity: 0, ready: true }
     const response = postToBackend(backend, 'token', '{}')
     await ready.promise
     expect(backend.activeSockets).toBe(1)
