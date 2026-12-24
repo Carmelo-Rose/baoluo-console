@@ -1,12 +1,21 @@
 import { useEffect, useMemo, useState } from 'react'
+import { openMember, send, setParams, useConsole, useParams } from '@/baoluo/core'
+import { toast } from 'sonner'
 import {
-  openMember,
-  send,
-  setParams,
-  useConsole,
-  useParams,
-} from '@/baoluo/core'
-import { ArrowUpDown, RefreshCw, Search } from 'lucide-react'
+  ArrowUpDown,
+  Download,
+  RefreshCw,
+  Search,
+} from 'lucide-react'
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -24,6 +33,13 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
+import {
   Table,
   TableBody,
   TableCell,
@@ -33,77 +49,79 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageHeader } from '@/components/page-header'
+import { StatusTag } from '@/components/status-tag'
 import {
+  categoryShare,
+  compareDelta,
+  dailyTrend,
+  dayOf,
+  downloadCsv,
+  filterMembers,
+  formatCount,
   formatMs,
-  formatYuan,
+  formatRate,
   imageModelUsage,
-  IMAGE_CALL_PRICE_MILLI,
+  modelShare,
   presetDays,
+  presetLabel,
+  previousAvailable,
+  previousDays,
   rangeLastActiveText,
-  rankFeatures,
-  rankUiActions,
+  rankByKind,
+  readUsageRange,
+  rowsCsv,
+  siteTotals,
+  sortMembers,
   tenantRows,
-  trend,
+  topShareText,
+  USAGE_RANGES,
+  type MemberFocus,
+  type MemberSort,
+  type RankKind,
   type TenantRow,
-} from '../../../frontend/src/usage'
+} from './usage-logic'
 
-type View = 'activity' | 'output' | 'images'
-type Sort =
-  | 'name'
-  | 'messages'
-  | 'days'
-  | 'last'
-  | 'calls'
-  | 'images'
-  | 'products'
-  | 'failed'
-  | 'cuts'
-  | 'jobs'
-  | 'imageFailed'
-  | 'amount'
-const ranges = [1, -1, 7, 14, 30, 90]
-const rangeLabels: Record<number, string> = {
-  1: '今日',
-  '-1': '昨天',
-  7: '7 天',
-  14: '14 天',
-  30: '30 天',
-  90: '90 天',
-}
-const views: View[] = ['activity', 'output', 'images']
-const fmt = (n: number) => n.toLocaleString('zh-CN')
+const rankTabs: { id: RankKind; label: string }[] = [
+  { id: 'tool', label: '工具' },
+  { id: 'skill', label: '技能' },
+  { id: 'ui', label: '界面点击' },
+  { id: 'model', label: '对话模型' },
+  { id: 'image2Model', label: '生图模型' },
+]
 
-function estimate(row: TenantRow): number | null {
-  const models = imageModelUsage(row)
-  if (!models.length) return row.image2Jobs || row.image2Images ? null : 0
-  if (models.reduce((sum, model) => sum + model.jobs, 0) !== row.image2Jobs)
-    return null
-  if (models.some((model) => model.amount === null)) return null
-  return models.reduce((total, model) => total + (model.amount ?? 0), 0)
-}
+const sortColumns: { key: MemberSort; label: string }[] = [
+  { key: 'activeDays', label: '活跃天数' },
+  { key: 'last', label: '最近活跃' },
+  { key: 'sessions', label: '会话数' },
+  { key: 'turns', label: '对话轮次' },
+  { key: 'toolCalls', label: '工具调用' },
+  { key: 'toolRate', label: '出错率' },
+  { key: 'image2Jobs', label: '生图任务' },
+  { key: 'image2Images', label: '出图张数' },
+  { key: 'imageRate', label: '生图失败率' },
+  { key: 'product', label: '商品套图' },
+  { key: 'cuts', label: '视频剪辑' },
+]
 
-function money(amount: number | null) {
-  return amount === null ? '未知' : formatYuan(amount)
-}
-
-function readRange(params: URLSearchParams) {
-  const value = Number(params.get('usageRange') ?? 30)
-  return ranges.includes(value) ? value : 30
-}
-
-function PeriodPicker({ value }: { value: number }) {
+function PeriodPicker({
+  value,
+  param,
+}: {
+  value: number
+  param: string
+}) {
   return (
     <Select
       value={String(value)}
-      onValueChange={(v) => setParams({ usageRange: v })}
+      onValueChange={(next) => setParams({ [param]: next })}
     >
       <SelectTrigger aria-label='统计周期'>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {ranges.map((n) => (
-          <SelectItem key={n} value={String(n)}>
-            {rangeLabels[n]}
+        {USAGE_RANGES.map((span) => (
+          <SelectItem key={span} value={String(span)}>
+            {presetLabel(span)}
           </SelectItem>
         ))}
       </SelectContent>
@@ -115,10 +133,12 @@ function Metric({
   title,
   value,
   note,
+  delta,
 }: {
   title: string
   value: string
   note: string
+  delta?: string
 }) {
   return (
     <Card className='gap-2 py-4'>
@@ -126,75 +146,135 @@ function Metric({
         <CardDescription>{title}</CardDescription>
         <CardTitle className='text-2xl tabular-nums'>{value}</CardTitle>
       </CardHeader>
-      <CardContent className='text-xs text-muted-foreground'>
-        {note}
+      <CardContent className='space-y-1 text-xs text-muted-foreground'>
+        <div>{note}</div>
+        {delta ? <div>{delta}</div> : null}
       </CardContent>
     </Card>
   )
 }
 
-function sortValue(row: TenantRow, key: Sort): string | number | null {
-  switch (key) {
-    case 'name':
-      return row.name
-    case 'messages':
-      return row.userMessages
-    case 'days':
-      return row.activeDays
-    case 'last':
-      return row.rangeLastActive
-    case 'calls':
-      return row.toolCalls
-    case 'images':
-      return row.image2Images
-    case 'products':
-      return row.productOk
-    case 'failed':
-      return row.productFailed
-    case 'cuts':
-      return row.scriptCutTasks
-    case 'jobs':
-      return row.image2Jobs
-    case 'imageFailed':
-      return row.image2Failed
-    case 'amount':
-      return estimate(row)
+function ShareList({
+  title,
+  items,
+  empty,
+  framed = true,
+}: {
+  title: string
+  items: { id: string; label: string; count: number; pct: number }[]
+  empty: string
+  framed?: boolean
+}) {
+  const body = items.length ? (
+    items.slice(0, 8).map((item) => (
+      <div key={item.id} className='space-y-1'>
+        <div className='flex justify-between gap-3 text-sm'>
+          <span className='truncate'>{item.label}</span>
+          <span className='tabular-nums text-muted-foreground'>
+            {formatCount(item.count)} · {Math.round(item.pct)}%
+          </span>
+        </div>
+        <div className='h-1.5 overflow-hidden rounded-full bg-muted'>
+          <div
+            className='h-full rounded-full bg-primary'
+            style={{ width: `${Math.max(2, item.pct)}%` }}
+          />
+        </div>
+      </div>
+    ))
+  ) : (
+    <p className='text-sm text-muted-foreground'>{empty}</p>
+  )
+  if (!framed) {
+    return (
+      <div className='space-y-2'>
+        <div className='text-sm font-medium'>{title}</div>
+        {body}
+      </div>
+    )
   }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent className='space-y-2'>{body}</CardContent>
+    </Card>
+  )
 }
 
-const columns: Record<View, { key: Sort; label: string }[]> = {
-  activity: [
-    { key: 'messages', label: '用户消息' },
-    { key: 'days', label: '活跃天数' },
-    { key: 'calls', label: '工具调用' },
-    { key: 'last', label: '最后活跃' },
-  ],
-  output: [
-    { key: 'images', label: '成功出图' },
-    { key: 'imageFailed', label: '生图失败' },
-    { key: 'products', label: '套图成功' },
-    { key: 'failed', label: '套图失败' },
-    { key: 'cuts', label: '剪辑任务' },
-  ],
-  images: [
-    { key: 'jobs', label: '任务数' },
-    { key: 'images', label: '成功张数' },
-    { key: 'amount', label: '生图估算' },
-  ],
-}
-
-function cell(row: TenantRow, key: Sort) {
-  if (key === 'last')
-    return rangeLastActiveText(row.rangeLastActive, row.hasData, Date.now())
-  const value = sortValue(row, key)
-  if (key === 'amount') return money(typeof value === 'number' ? value : null)
-  return typeof value === 'number' ? fmt(value) : (value ?? '—')
+function MemberDetail({
+  row,
+  now,
+}: {
+  row: TenantRow
+  now: number
+}) {
+  const models = imageModelUsage(row)
+  const ratios = categoryShare([row], 'image2Ratio')
+  const templates = categoryShare([row], 'productTemplate')
+  const ranges = categoryShare([row], 'productRange')
+  const modes = categoryShare([row], 'scriptCutMode')
+  const chats = modelShare([row])
+  return (
+    <div className='space-y-4'>
+      <div className='grid gap-3 sm:grid-cols-2'>
+        <div>
+          <div className='text-xs text-muted-foreground'>首次活跃</div>
+          <div className='text-sm font-medium'>{formatMs(row.firstActive)}</div>
+        </div>
+        <div>
+          <div className='text-xs text-muted-foreground'>最近活跃</div>
+          <div className='text-sm font-medium'>
+            {rangeLastActiveText(row.rangeLastActive, row.hasData, now)}
+          </div>
+        </div>
+      </div>
+      <ShareList title='对话模型占比' items={chats} empty='所选周期没有对话模型记录' />
+      <ShareList title='生图画面比例' items={ratios} empty='所选周期没有画面比例记录' />
+      <Card>
+        <CardHeader>
+          <CardTitle>生图模型分布</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>模型</TableHead>
+                <TableHead>任务</TableHead>
+                <TableHead>出图</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {models.map((item) => (
+                <TableRow key={item.model}>
+                  <TableCell>{item.model}</TableCell>
+                  <TableCell className='tabular-nums'>{formatCount(item.jobs)}</TableCell>
+                  <TableCell className='tabular-nums'>
+                    {item.images === null ? '未知' : formatCount(item.images)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          {!models.length && (
+            <p className='text-sm text-muted-foreground'>所选周期没有生图任务</p>
+          )}
+        </CardContent>
+      </Card>
+      <ShareList title='套图模板' items={templates} empty='所选周期没有套图模板记录' />
+      <ShareList title='套图范围' items={ranges} empty='所选周期没有套图范围记录' />
+      <ShareList title='视频剪辑模式' items={modes} empty='所选周期没有剪辑模式记录' />
+    </div>
+  )
 }
 
 export function UsagePage() {
-  const { usage, roles, errors, refresh, preview, can } = useConsole()
+  const { usage, roles, errors, refresh, can } = useConsole()
   const [scanError, setScanError] = useState('')
   const [starting, setStarting] = useState(false)
+  const [detailUser, setDetailUser] = useState<string | null>(null)
+  const [rankKind, setRankKind] = useState<RankKind>('tool')
   useEffect(() => {
     if (!usage?.status.running) return
     const timer = window.setInterval(() => void refresh(), 2000)
@@ -203,8 +283,9 @@ export function UsagePage() {
   async function rescan() {
     setStarting(true)
     try {
-      await send('POST', '/api/usage/refresh')
+      const result = await send<{ started: boolean }>('POST', '/api/usage/refresh')
       setScanError('')
+      toast.success(result.started ? '已开始扫描' : '正在扫描中')
       await refresh()
     } catch (cause) {
       setScanError(cause instanceof Error ? cause.message : '扫描失败')
@@ -213,63 +294,60 @@ export function UsagePage() {
     }
   }
   const params = useParams()
-  const span = readRange(params)
-  const rawView = params.get('usageView') as View | null
-  const view: View = rawView && views.includes(rawView) ? rawView : 'activity'
+  const span = readUsageRange(params.get('usageRange'))
   const search = params.get('usageSearch') ?? ''
-  const rawSort = params.get('usageSort') as Sort | null
-  const validKeys: Sort[] = ['name', ...columns[view].map((c) => c.key)]
-  const sort: Sort =
-    rawSort && validKeys.includes(rawSort) ? rawSort : columns[view][0].key
+  const focus = (params.get('usageFocus') as MemberFocus | null) ?? 'all'
+  const safeFocus: MemberFocus =
+    focus === 'silent' || focus === 'errors' ? focus : 'all'
+  const rawSort = params.get('usageSort') as MemberSort | null
+  const validSort: MemberSort[] = ['name', ...sortColumns.map((item) => item.key)]
+  const sort: MemberSort =
+    rawSort && validSort.includes(rawSort) ? rawSort : 'turns'
   const direction = params.get('usageDir') === 'asc' ? 'asc' : 'desc'
   const report = usage?.report
+  const now = report?.generatedAt ?? usage?.status.generatedAt ?? 0
+  const days = useMemo(() => (report ? presetDays(now, span) : []), [report, now, span])
   const rows = useMemo(
     () =>
       report
-        ? tenantRows(
-            report,
-            new Set(presetDays(report.generatedAt, span).map((d) => d.date)),
-            roles?.users ?? []
-          )
+        ? tenantRows(report, new Set(days.map((day) => day.date)), roles?.users ?? [])
         : [],
-    [report, span, roles?.users]
+    [report, days, roles?.users]
   )
-  const visible = useMemo(() => {
-    const term = search.trim().toLocaleLowerCase()
-    return rows
-      .filter(
-        (row) =>
-          !term ||
-          [row.name, row.user, row.role].some((v) =>
-            v.toLocaleLowerCase().includes(term)
-          )
-      )
-      .sort((a, b) => {
-        const x = sortValue(a, sort),
-          y = sortValue(b, sort)
-        if (x === null || y === null)
-          return x === y ? a.user.localeCompare(b.user) : x === null ? 1 : -1
-        const diff =
-          typeof x === 'number' && typeof y === 'number'
-            ? x - y
-            : String(x).localeCompare(String(y), 'zh-CN')
-        return (
-          (direction === 'asc' ? diff : -diff) || a.user.localeCompare(b.user)
-        )
-      })
-  }, [rows, search, sort, direction])
-  const active = rows.filter((row) => row.activeDays > 0).length
-  const messages = rows.reduce((sum, row) => sum + row.userMessages, 0)
-  const images = rows.reduce((sum, row) => sum + row.image2Images, 0)
-  const amounts = rows.map(estimate)
-  const amount = amounts.some((n) => n === null)
-    ? null
-    : amounts.reduce<number>((sum, n) => sum + (n ?? 0), 0)
-  function sortBy(key: Sort) {
+  const spanDays = span === -1 ? 1 : span
+  const windowDays = usage?.status.days ?? 90
+  const prevRows = useMemo(() => {
+    if (!report || !previousAvailable(spanDays, windowDays)) return null
+    const prev = previousDays(days)
+    if (report.since && prev[0] && prev[0].date < dayOf(report.since)) return null
+    return tenantRows(report, new Set(prev.map((day) => day.date)), roles?.users ?? [])
+  }, [report, spanDays, windowDays, days, roles?.users])
+  const totals = siteTotals(rows)
+  const prior = prevRows ? siteTotals(prevRows) : null
+  const visible = useMemo(
+    () => sortMembers(filterMembers(rows, search, safeFocus), sort, direction),
+    [rows, search, safeFocus, sort, direction]
+  )
+  const trend = report ? dailyTrend(report, days) : []
+  const ranks = rankByKind(rows, rankKind, 12)
+  const imageModels = categoryShare(rows, 'image2Model')
+  const imageRatios = categoryShare(rows, 'image2Ratio')
+  const productTemplates = categoryShare(rows, 'productTemplate')
+  const productRanges = categoryShare(rows, 'productRange')
+  const cutModes = categoryShare(rows, 'scriptCutMode')
+  const detail = rows.find((row) => row.user === detailUser) ?? null
+  function sortBy(key: MemberSort) {
     setParams({
       usageSort: key,
       usageDir: sort === key && direction === 'desc' ? 'asc' : 'desc',
     })
+  }
+  function exportCsv() {
+    if (!report) return
+    downloadCsv(
+      `租户用量-${presetLabel(span)}-${formatMs(now).slice(0, 5).replace('-', '')}.csv`,
+      rowsCsv(visible, now)
+    )
   }
   return (
     <div className='space-y-6'>
@@ -277,19 +355,20 @@ export function UsagePage() {
         title='使用分析'
         actions={
           <>
-            <PeriodPicker value={span} />
+            <PeriodPicker value={span} param='usageRange' />
             <Button
               variant='outline'
               disabled={
-                preview ||
-                !usage?.status.configured ||
-                usage.status.running ||
-                starting
+                !usage?.status.configured || usage.status.running || starting
               }
               onClick={() => void rescan()}
             >
               <RefreshCw />
-              {usage?.status.running ? '扫描中' : '重新扫描'}
+              {usage?.status.running || starting ? '刷新中' : '手动刷新'}
+            </Button>
+            <Button variant='outline' disabled={!report} onClick={exportCsv}>
+              <Download />
+              导出 CSV
             </Button>
           </>
         }
@@ -315,134 +394,282 @@ export function UsagePage() {
         </Card>
       ) : (
         <>
-          <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
+          <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-5'>
             <Metric
               title='活跃成员'
-              value={fmt(active)}
-              note={`共 ${fmt(rows.filter((r) => r.hasData).length)} 个租户有记录`}
+              value={formatCount(totals.active)}
+              note={`已开通 ${formatCount(totals.opened)} 人`}
+              delta={compareDelta(totals.active, prior ? prior.active : null).text}
             />
             <Metric
-              title='用户消息'
-              value={fmt(messages)}
-              note='所选周期内的用户消息'
+              title='会话 / 对话轮次'
+              value={`${formatCount(totals.sessions)} / ${formatCount(totals.turns)}`}
+              note='所选周期内的会话与轮次'
+              delta={compareDelta(totals.turns, prior ? prior.turns : null).text}
             />
             <Metric
-              title='成功出图'
-              value={fmt(images)}
-              note='Image2 成功生成的张数'
+              title='工具调用 / 出错率'
+              value={`${formatCount(totals.toolCalls)} / ${formatRate(totals.toolErrors, totals.toolCalls)}`}
+              note={`出错 ${formatCount(totals.toolErrors)} 次`}
+              delta={compareDelta(totals.toolCalls, prior ? prior.toolCalls : null).text}
             />
             <Metric
-              title='生图费用估算'
-              value={money(amount)}
-              note='成功张数 × 模型单价，特殊任务按次'
+              title='生图任务 / 出图'
+              value={`${formatCount(totals.image2Jobs)} / ${formatCount(totals.image2Images)}`}
+              note={`失败率 ${formatRate(totals.image2Failed, totals.image2Jobs)}`}
+              delta={compareDelta(totals.image2Images, prior ? prior.image2Images : null).text}
+            />
+            <Metric
+              title='套图 / 视频剪辑'
+              value={`${formatCount(totals.productOk + totals.productFailed + totals.productOther)} / ${formatCount(totals.scriptCutTasks)}`}
+              note={`套图成功 ${formatCount(totals.productOk)} · 失败 ${formatCount(totals.productFailed)}`}
+              delta={compareDelta(
+                totals.productOk + totals.scriptCutTasks,
+                prior ? prior.productOk + prior.scriptCutTasks : null
+              ).text}
             />
           </div>
           <Card>
             <CardHeader>
-              <CardTitle>成员使用明细</CardTitle>
+              <CardTitle>全站每日趋势</CardTitle>
               <CardDescription>
-                选择视图查看不同指标，点击表头排序。
+                按上海日期汇总活跃成员、对话轮次、出图、生图失败、工具调用与出错。
               </CardDescription>
             </CardHeader>
+            <CardContent className='h-64'>
+              <ResponsiveContainer width='100%' height='100%'>
+                <LineChart data={trend}>
+                  <CartesianGrid stroke='var(--border)' strokeDasharray='3 3' />
+                  <XAxis dataKey='label' tick={{ fontSize: 11 }} minTickGap={16} />
+                  <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
+                  <Tooltip />
+                  <Line type='monotone' dataKey='active' name='活跃成员' stroke='var(--chart-1)' dot={false} />
+                  <Line type='monotone' dataKey='turns' name='对话轮次' stroke='var(--chart-2)' dot={false} />
+                  <Line type='monotone' dataKey='image2Images' name='出图张数' stroke='var(--chart-3)' dot={false} />
+                  <Line type='monotone' dataKey='image2Failed' name='生图失败' stroke='var(--chart-5)' dot={false} />
+                  <Line type='monotone' dataKey='toolCalls' name='工具调用' stroke='var(--chart-4)' dot={false} />
+                  <Line type='monotone' dataKey='toolErrors' name='工具出错' stroke='var(--destructive)' dot={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>功能 / 技能 / 界面点击排行</CardTitle>
+              <CardDescription>调用次数、使用人数与出错率均来自扫描结果。</CardDescription>
+            </CardHeader>
             <CardContent className='space-y-4'>
-              <div className='flex flex-wrap items-center justify-between gap-3'>
-                <Tabs
-                  value={view}
-                  onValueChange={(v) =>
-                    setParams({ usageView: v, usageSort: '', usageDir: 'desc' })
-                  }
-                >
-                  <TabsList>
-                    <TabsTrigger value='activity'>活跃</TabsTrigger>
-                    <TabsTrigger value='output'>产出</TabsTrigger>
-                    <TabsTrigger value='images'>生图估算</TabsTrigger>
-                  </TabsList>
-                </Tabs>
-                <div className='relative'>
-                  <Search className='absolute top-2.5 left-3 size-4 text-muted-foreground' />
-                  <Input
-                    className='pl-9'
-                    placeholder='搜索成员、账号或角色'
-                    value={search}
-                    onChange={(e) => setParams({ usageSearch: e.target.value })}
-                  />
-                </div>
-              </div>
+              <Tabs value={rankKind} onValueChange={(value) => setRankKind(value as RankKind)}>
+                <TabsList className='flex h-auto flex-wrap'>
+                  {rankTabs.map((tab) => (
+                    <TabsTrigger key={tab.id} value={tab.id}>
+                      {tab.label}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>
-                      <Button
-                        variant='ghost'
-                        size='sm'
-                        onClick={() => sortBy('name')}
-                      >
-                        成员
-                        <ArrowUpDown />
-                      </Button>
-                    </TableHead>
-                    <TableHead>角色</TableHead>
-                    {columns[view].map((c) => (
-                      <TableHead key={c.key}>
-                        <Button
-                          variant='ghost'
-                          size='sm'
-                          onClick={() => sortBy(c.key)}
-                        >
-                          {c.label}
-                          <ArrowUpDown
-                            className={
-                              sort === c.key
-                                ? 'text-foreground'
-                                : 'text-muted-foreground'
-                            }
-                          />
-                        </Button>
-                      </TableHead>
-                    ))}
-                    <TableHead />
+                    <TableHead>名称</TableHead>
+                    <TableHead>调用次数</TableHead>
+                    <TableHead>使用人数</TableHead>
+                    <TableHead>出错率</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {visible.map((row) => (
-                    <TableRow key={row.user}>
-                      <TableCell>
-                        {can('/baoluo/users') ? (
-                          <Button
-                            variant='link'
-                            className='h-auto p-0 font-medium'
-                            onClick={() => openMember(row.user, 'usage')}
-                          >
-                            {row.name}
-                          </Button>
-                        ) : (
-                          row.name
-                        )}
-                        <div className='text-xs text-muted-foreground'>
-                          {row.user}
-                        </div>
-                      </TableCell>
-                      <TableCell>{row.role}</TableCell>
-                      {columns[view].map((c) => (
-                        <TableCell key={c.key} className='tabular-nums'>
-                          {cell(row, c.key)}
-                        </TableCell>
-                      ))}
-                      <TableCell>
-                        {can('/baoluo/users') && (
-                          <Button
-                            variant='outline'
-                            size='sm'
-                            onClick={() => openMember(row.user, 'usage')}
-                          >
-                            详情
-                          </Button>
-                        )}
+                  {ranks.map((item) => (
+                    <TableRow key={item.id}>
+                      <TableCell>{item.label}</TableCell>
+                      <TableCell className='tabular-nums'>{formatCount(item.count)}</TableCell>
+                      <TableCell className='tabular-nums'>{formatCount(item.tenants)}</TableCell>
+                      <TableCell className='tabular-nums'>
+                        {formatRate(item.errors, item.count)}
                       </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
+              {!ranks.length && (
+                <p className='text-sm text-muted-foreground'>所选周期没有该类调用记录</p>
+              )}
+            </CardContent>
+          </Card>
+          <div className='grid gap-3 lg:grid-cols-2'>
+            <Card>
+              <CardHeader>
+                <CardTitle>生图专题</CardTitle>
+                <CardDescription>
+                  任务 {formatCount(totals.image2Jobs)} · 出图 {formatCount(totals.image2Images)} ·
+                  失败率 {formatRate(totals.image2Failed, totals.image2Jobs)}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className='grid gap-4 sm:grid-cols-2'>
+                <ShareList
+                  framed={false}
+                  title='画面比例'
+                  items={imageRatios}
+                  empty='暂无画面比例'
+                />
+                <ShareList
+                  framed={false}
+                  title='模型分布'
+                  items={imageModels}
+                  empty='暂无生图模型'
+                />
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>商品套图</CardTitle>
+                <CardDescription>
+                  成功 {formatCount(totals.productOk)} · 失败 {formatCount(totals.productFailed)} ·
+                  其他 {formatCount(totals.productOther)}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className='grid gap-4 sm:grid-cols-2'>
+                <ShareList
+                  framed={false}
+                  title='按模板'
+                  items={productTemplates}
+                  empty='暂无套图模板'
+                />
+                <ShareList
+                  framed={false}
+                  title='按范围'
+                  items={productRanges}
+                  empty='暂无套图范围'
+                />
+              </CardContent>
+            </Card>
+          </div>
+          <ShareList title='视频剪辑（按模式）' items={cutModes} empty='所选周期没有视频剪辑记录' />
+          <Card>
+            <CardHeader>
+              <CardTitle>成员核心总表</CardTitle>
+              <CardDescription>
+                合并活跃、产出与生图指标。可搜索、排序，并一键筛出沉默或高报错成员。
+              </CardDescription>
+            </CardHeader>
+            <CardContent className='space-y-4'>
+              <div className='flex flex-wrap items-center gap-2'>
+                <Button
+                  size='sm'
+                  variant={safeFocus === 'all' ? 'default' : 'outline'}
+                  onClick={() => setParams({ usageFocus: '' })}
+                >
+                  全部成员
+                </Button>
+                <Button
+                  size='sm'
+                  variant={safeFocus === 'silent' ? 'default' : 'outline'}
+                  onClick={() =>
+                    setParams({ usageFocus: safeFocus === 'silent' ? '' : 'silent' })
+                  }
+                >
+                  沉默成员
+                </Button>
+                <Button
+                  size='sm'
+                  variant={safeFocus === 'errors' ? 'default' : 'outline'}
+                  onClick={() =>
+                    setParams({ usageFocus: safeFocus === 'errors' ? '' : 'errors' })
+                  }
+                >
+                  高报错成员
+                </Button>
+                <div className='relative ml-auto'>
+                  <Search className='absolute top-2.5 left-3 size-4 text-muted-foreground' />
+                  <Input
+                    className='pl-9'
+                    placeholder='搜索成员、账号或角色'
+                    value={search}
+                    onChange={(event) => setParams({ usageSearch: event.target.value })}
+                  />
+                </div>
+              </div>
+              <div className='overflow-x-auto'>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>
+                        <Button variant='ghost' size='sm' onClick={() => sortBy('name')}>
+                          成员
+                          <ArrowUpDown />
+                        </Button>
+                      </TableHead>
+                      {sortColumns.map((column) => (
+                        <TableHead key={column.key}>
+                          <Button variant='ghost' size='sm' onClick={() => sortBy(column.key)}>
+                            {column.label}
+                            <ArrowUpDown
+                              className={
+                                sort === column.key
+                                  ? 'text-foreground'
+                                  : 'text-muted-foreground'
+                              }
+                            />
+                          </Button>
+                        </TableHead>
+                      ))}
+                      <TableHead>对话模型占比</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {visible.map((row) => (
+                      <TableRow key={row.user}>
+                        <TableCell>
+                          <div className='flex items-center gap-2'>
+                            {can('/baoluo/users') ? (
+                              <Button
+                                variant='link'
+                                className='h-auto p-0 font-medium'
+                                onClick={() => openMember(row.user, 'usage')}
+                              >
+                                {row.name}
+                              </Button>
+                            ) : (
+                              row.name
+                            )}
+                            <Button
+                              variant='outline'
+                              size='sm'
+                              onClick={() => setDetailUser(row.user)}
+                            >
+                              明细
+                            </Button>
+                          </div>
+                          <div className='text-xs text-muted-foreground'>{row.user}</div>
+                        </TableCell>
+                        <TableCell className='tabular-nums'>{formatCount(row.activeDays)}</TableCell>
+                        <TableCell>
+                          {rangeLastActiveText(row.rangeLastActive, row.hasData, now)}
+                        </TableCell>
+                        <TableCell className='tabular-nums'>{formatCount(row.sessions)}</TableCell>
+                        <TableCell className='tabular-nums'>{formatCount(row.turns)}</TableCell>
+                        <TableCell className='tabular-nums'>{formatCount(row.toolCalls)}</TableCell>
+                        <TableCell className='tabular-nums'>
+                          {formatRate(row.toolErrors, row.toolCalls)}
+                        </TableCell>
+                        <TableCell className='tabular-nums'>{formatCount(row.image2Jobs)}</TableCell>
+                        <TableCell className='tabular-nums'>{formatCount(row.image2Images)}</TableCell>
+                        <TableCell className='tabular-nums'>
+                          {formatRate(row.image2Failed, row.image2Jobs)}
+                        </TableCell>
+                        <TableCell className='tabular-nums'>
+                          {formatCount(row.productOk)}/{formatCount(row.productFailed)}
+                        </TableCell>
+                        <TableCell className='tabular-nums'>
+                          {formatCount(row.scriptCutTasks)}
+                        </TableCell>
+                        <TableCell className='max-w-48 text-xs whitespace-normal'>
+                          {topShareText(modelShare([row]))}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
               {!visible.length && (
                 <p className='py-6 text-center text-sm text-muted-foreground'>
                   没有匹配的成员
@@ -452,10 +679,24 @@ export function UsagePage() {
           </Card>
           <p className='text-xs text-muted-foreground'>
             报告生成于 {formatMs(report.generatedAt)}
-            。费用为参考估算，单价或张数缺失时显示未知。
+            。未采集 Token、对话费用或按小时粒度，页面不展示这些指标。
+            {!prior ? ' 当前周期无法计算环比。' : ''}
           </p>
         </>
       )}
+      <Sheet open={!!detail} onOpenChange={(open) => !open && setDetailUser(null)}>
+        <SheetContent className='w-full overflow-y-auto sm:max-w-lg'>
+          <SheetHeader>
+            <SheetTitle>{detail ? `${detail.name}的使用明细` : '使用明细'}</SheetTitle>
+            <SheetDescription>
+              首次/最近活跃、对话模型、生图比例与模型、套图模板/范围、剪辑模式。
+            </SheetDescription>
+          </SheetHeader>
+          <div className='px-4 pb-6'>
+            {detail ? <MemberDetail row={detail} now={now} /> : null}
+          </div>
+        </SheetContent>
+      </Sheet>
     </div>
   )
 }
@@ -463,34 +704,26 @@ export function UsagePage() {
 export function MemberUsage({ user }: { user: string }) {
   const { usage, roles, errors } = useConsole()
   const params = useParams()
-  const span = readRange(params)
+  const span = readUsageRange(params.get('usageRange'))
   const report = usage?.report
-  const days = useMemo(
-    () => (report ? presetDays(report.generatedAt, span) : []),
-    [report, span]
-  )
+  const now = report?.generatedAt ?? usage?.status.generatedAt ?? 0
+  const days = useMemo(() => (report ? presetDays(now, span) : []), [report, now, span])
   const row = useMemo(
     () =>
       report
         ? tenantRows(
             report,
-            new Set(days.map((d) => d.date)),
+            new Set(days.map((day) => day.date)),
             roles?.users ?? []
-          ).find((r) => r.user === user)
+          ).find((item) => item.user === user)
         : undefined,
     [report, days, roles?.users, user]
   )
-  const section = params.get('usageView') || 'activity'
-  const points = report ? trend(report, days, 'userMessages', user) : []
-  const max = Math.max(1, ...points.map((p) => p.value))
-  const models = row ? imageModelUsage(row) : []
-  const features = row ? rankFeatures([row], 'all', 12) : []
-  const actions = row ? rankUiActions([row], 12) : []
   return (
     <div className='space-y-4'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <h2 className='text-lg font-semibold'>个人使用明细</h2>
-        <PeriodPicker value={span} />
+        <PeriodPicker value={span} param='usageRange' />
       </div>
       {errors.usage && (
         <p role='alert' className='text-sm text-destructive'>
@@ -501,173 +734,30 @@ export function MemberUsage({ user }: { user: string }) {
         <p className='text-sm text-muted-foreground'>暂无该成员的使用记录</p>
       ) : (
         <>
+          <div className='flex flex-wrap gap-2'>
+            <StatusTag tone={row.activeDays > 0 ? 'success' : 'muted'}>
+              {row.activeDays > 0 ? '周期内活跃' : '周期内沉默'}
+            </StatusTag>
+            <StatusTag>{formatCount(row.activeDays)} 个活跃日</StatusTag>
+          </div>
           <div className='grid gap-3 sm:grid-cols-3'>
             <Metric
-              title='用户消息'
-              value={fmt(row.userMessages)}
-              note={`${fmt(row.activeDays)} 个活跃日`}
+              title='会话 / 轮次'
+              value={`${formatCount(row.sessions)} / ${formatCount(row.turns)}`}
+              note={topShareText(modelShare([row]))}
             />
             <Metric
-              title='成功出图'
-              value={fmt(row.image2Images)}
-              note={`${fmt(row.image2Jobs)} 个生图任务`}
+              title='生图任务 / 出图'
+              value={`${formatCount(row.image2Jobs)} / ${formatCount(row.image2Images)}`}
+              note={`失败率 ${formatRate(row.image2Failed, row.image2Jobs)}`}
             />
             <Metric
-              title='生图费用估算'
-              value={money(estimate(row))}
-              note='按成功张数和模型单价计算'
+              title='套图 / 剪辑'
+              value={`${formatCount(row.productOk)} / ${formatCount(row.scriptCutTasks)}`}
+              note={`套图失败 ${formatCount(row.productFailed)}`}
             />
           </div>
-          <Tabs
-            value={section}
-            onValueChange={(value) => setParams({ usageView: value })}
-          >
-            <TabsList>
-              <TabsTrigger value='activity'>活跃</TabsTrigger>
-              <TabsTrigger value='output'>产出</TabsTrigger>
-              <TabsTrigger value='images'>生图估算</TabsTrigger>
-            </TabsList>
-          </Tabs>
-          {section === 'output' && (
-            <div className='grid gap-3 sm:grid-cols-3'>
-              <Metric
-                title='生图失败'
-                value={fmt(row.image2Failed)}
-                note='按失败张数统计'
-              />
-              <Metric
-                title='商品套图'
-                value={fmt(row.productOk)}
-                note={'成功任务 · 失败 ' + fmt(row.productFailed) + ' 个'}
-              />
-              <Metric
-                title='剪辑任务'
-                value={fmt(row.scriptCutTasks)}
-                note='所选周期内'
-              />
-            </div>
-          )}
-          {section !== 'activity' && (
-            <Card>
-              <CardHeader>
-                <CardTitle>图片生成模型</CardTitle>
-                <CardDescription>
-                  普通生图按成功张数计价，图层拆分按任务计价。缺少单价或张数时显示未知。
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {!row.imageCountsVerified && models.length > 0 && (
-                  <p className='mb-3 text-sm text-muted-foreground'>
-                    旧报告无法确认成功张数，请重新扫描。
-                  </p>
-                )}
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>模型</TableHead>
-                      <TableHead>任务</TableHead>
-                      <TableHead>成功张数</TableHead>
-                      <TableHead>单价</TableHead>
-                      <TableHead>估算</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {models.map((m) => (
-                      <TableRow key={m.model}>
-                        <TableCell>{m.model}</TableCell>
-                        <TableCell>{fmt(m.jobs)}</TableCell>
-                        <TableCell>
-                          {m.images === null ? '未知' : fmt(m.images)}
-                        </TableCell>
-                        <TableCell>
-                          {IMAGE_CALL_PRICE_MILLI[m.model] === undefined
-                            ? '未知'
-                            : formatYuan(IMAGE_CALL_PRICE_MILLI[m.model]) +
-                              (m.model.startsWith('nano-banana-3 图层拆分 · ')
-                                ? ' / 任务'
-                                : ' / 张')}
-                        </TableCell>
-                        <TableCell>{money(m.amount)}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-                {!models.length && (
-                  <p className='text-sm text-muted-foreground'>
-                    所选周期内没有图片生成任务记录
-                  </p>
-                )}
-              </CardContent>
-            </Card>
-          )}
-          {section === 'activity' && (
-            <>
-              <Card>
-                <CardHeader>
-                  <CardTitle>消息趋势</CardTitle>
-                  <CardDescription>每日用户消息数</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div
-                    className='flex h-28 items-end gap-1'
-                    role='img'
-                    aria-label='每日用户消息数趋势'
-                  >
-                    {points.map((p) => (
-                      <div
-                        key={p.date}
-                        title={`${p.date}：${p.value} 条`}
-                        className='min-w-0 flex-1 rounded-t bg-primary/70'
-                        style={{
-                          height: `${Math.max(1, (p.value / max) * 100)}%`,
-                        }}
-                      />
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardHeader>
-                  <CardTitle>功能使用</CardTitle>
-                  <CardDescription>工具及技能调用次数</CardDescription>
-                </CardHeader>
-                <CardContent className='space-y-2'>
-                  {features.length ? (
-                    features.map((f) => (
-                      <div key={f.id} className='flex justify-between text-sm'>
-                        <span>{f.label}</span>
-                        <span>{fmt(f.count)} 次</span>
-                      </div>
-                    ))
-                  ) : (
-                    <p className='text-sm text-muted-foreground'>
-                      暂无功能调用
-                    </p>
-                  )}
-                </CardContent>
-              </Card>
-              <Card>
-                <CardHeader>
-                  <CardTitle>界面操作</CardTitle>
-                  <CardDescription>仅统计按钮点击</CardDescription>
-                </CardHeader>
-                <CardContent className='space-y-2'>
-                  {actions.length ? (
-                    actions.map((a) => (
-                      <div key={a.id} className='flex justify-between text-sm'>
-                        <span>{a.label}</span>
-                        <span>{fmt(a.count)} 次</span>
-                      </div>
-                    ))
-                  ) : (
-                    <p className='text-sm text-muted-foreground'>
-                      暂无界面操作
-                    </p>
-                  )}
-                </CardContent>
-              </Card>
-            </>
-          )}
+          <MemberDetail row={row} now={now} />
         </>
       )}
     </div>
