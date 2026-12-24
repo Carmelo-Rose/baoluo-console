@@ -33,6 +33,7 @@ import { effectiveLuopan } from './console-settings.ts'
 import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { resolveRolePatches, type Supervisor, type TenantBackend } from './supervisor.ts'
 import { loadUsers, type GatewayUser } from './users.ts'
+import { beginLuopanHold, endLuopanHold, markLuopanResponse } from './luopan-holds.ts'
 
 /** The one unauthenticated route this module serves. */
 export const LUOPAN_DELIVERIES_PATH = '/__gw/internal/luopan-deliveries'
@@ -151,7 +152,11 @@ interface BackendReply {
 }
 
 /** Forward one validated delivery to the recipient's backend and capture its reply. */
-export function postToBackend(backend: TenantBackend, token: string, payload: string): Promise<BackendReply> {
+export function postToBackend(backend: TenantBackend, token: string, payload: string, timeoutMs = BACKEND_TIMEOUT_MS, assertIdentity?: () => void): Promise<BackendReply> {
+  assertIdentity?.()
+  if (!backend.ready || backend.child === undefined) return Promise.reject(new Error('backend stopped before delivery'))
+  const holdId = beginLuopanHold(backend.home, backend.user, payload, backend.child.pid, backend.port)
+  const child = backend.child
   backend.activeSockets += 1
   return new Promise<BackendReply>((settle, fail) => {
     const headers: Record<string, string> = {
@@ -176,15 +181,31 @@ export function postToBackend(backend: TenantBackend, token: string, payload: st
       res.once('error', fail)
       res.once('close', () => { if (!res.complete) fail(new Error('backend response closed early')) })
       res.once('end', () => {
+        const body = Buffer.concat(chunks)
+        try {
+          assertIdentity?.()
+          markLuopanResponse(backend.home, backend.user, holdId, res.statusCode ?? 502)
+          if (res.statusCode === 200) {
+            const value: unknown = JSON.parse(body.toString('utf8'))
+            if (typeof value !== 'object' || value === null || !('reportId' in value) || typeof value.reportId !== 'string' || value.reportId === '' || !('sessionId' in value) || typeof value.sessionId !== 'string' || value.sessionId === '') throw new Error('backend returned an invalid delivery result')
+            if (!backend.ready || backend.child !== child) throw new Error('backend generation changed before delivery confirmation')
+            endLuopanHold(backend.home, backend.user, holdId)
+          } else if (((res.statusCode === 400 || res.statusCode === 401 || res.statusCode === 403 || res.statusCode === 404 || res.statusCode === 413) && res.headers['x-dsh-luopan-refusal'] === 'prewrite-v1' || (res.statusCode === 405 && res.headers.allow === 'GET, HEAD' && body.length === 0)) && backend.ready && backend.child === child) {
+            endLuopanHold(backend.home, backend.user, holdId)
+          }
+        } catch (error) {
+          fail(error)
+          return
+        }
         settle({
           status: res.statusCode ?? 502,
           contentType: res.headers['content-type'],
-          body: Buffer.concat(chunks),
+          body,
         })
       })
     })
-    upstream.setTimeout(BACKEND_TIMEOUT_MS, () => {
-      upstream.destroy(new Error(`backend delivery exceeded ${String(BACKEND_TIMEOUT_MS / 1000)}s`))
+    upstream.setTimeout(timeoutMs, () => {
+      upstream.destroy(new Error(`backend delivery exceeded ${String(timeoutMs / 1000)}s`))
     })
     upstream.once('error', fail)
     upstream.end(payload)
@@ -283,35 +304,53 @@ export async function handleLuopanDelivery(
     })
     return
   }
-  // Every registered recipient gets the batch in order, and the delivery only succeeds
-  // once all of them hold it. The first failure answers the collector
-  // immediately, so it retries the whole batch later; recipients that already
-  // hold the card answer the retry idempotently instead of appending a second.
-  // The first recipient's reply (report id, Session, link) is the one relayed.
+  // Attempt every recipient; retain the batch for retry if any delivery fails.
+  // Recipients that already hold the card answer retries idempotently.
   let first: BackendReply | undefined
+  let failure: BackendReply | undefined
   for (const recipient of recipients) {
+    const currentRecipient = (): { lane: LuopanLaneConfig, recipient: LuopanRecipientConfig } | undefined => {
+      const currentLane = effectiveLuopan(config)?.lanes[delivery.lane]
+      const currentUser = loadUsers(config.usersFile).get(recipient.user)
+      const current = currentLane?.recipients.find(item => item.user === recipient.user && item.workspace === recipient.workspace)
+      if (currentLane === undefined || currentUser === undefined) return undefined
+      if (current === undefined) {
+        if (currentLane.recipients.some(item => item.user === recipient.user)) throw new Error('recipient workspace changed; retry with current mapping')
+        return undefined
+      }
+      if ((delivery.lane === 'picks' || ((delivery.lane === 'main' || delivery.lane === 'acc') && delivery.batchId.startsWith('picks-'))) && !picksEnabled(config, currentUser)) return undefined
+      return { lane: currentLane, recipient: current }
+    }
     let backend: TenantBackend
     try {
+      if (currentRecipient() === undefined) continue
       backend = await supervisor.ensureReady(recipient.user)
     } catch (error) {
-      sendJson(res, 502, { error: `recipient backend unavailable: ${error instanceof Error ? error.message : String(error)}` })
-      return
+      console.error(`gateway: luopan lane ${delivery.lane} recipient ${recipient.user} backend unavailable`)
+      failure ??= { status: 502, contentType: 'application/json; charset=utf-8', body: Buffer.from(JSON.stringify({ error: `recipient backend unavailable: ${error instanceof Error ? error.message : String(error)}` })) }
+      continue
     }
     let reply: BackendReply
     try {
-      reply = await postToBackend(backend, token, backendPayload(delivery, lane, recipient))
+      const current = currentRecipient()
+      if (current === undefined) continue
+      supervisor.assertRootIdentity()
+      reply = await postToBackend(backend, token, backendPayload(delivery, current.lane, current.recipient), undefined, () => supervisor.assertRootIdentity())
       supervisor.touch(backend)
     } catch (error) {
-      sendJson(res, 502, { error: `recipient backend rejected the delivery: ${error instanceof Error ? error.message : String(error)}` })
-      return
+      console.error(`gateway: luopan lane ${delivery.lane} recipient ${recipient.user} delivery failed`)
+      failure ??= { status: 502, contentType: 'application/json; charset=utf-8', body: Buffer.from(JSON.stringify({ error: `recipient backend rejected the delivery: ${error instanceof Error ? error.message : String(error)}` })) }
+      continue
     }
     if (reply.status !== 200) {
-      first = reply
-      break
+      console.error(`gateway: luopan lane ${delivery.lane} recipient ${recipient.user} returned HTTP ${String(reply.status)}`)
+      failure ??= reply
+      continue
     }
     first ??= reply
   }
-  const reply = first!
+  const reply = failure ?? first ?? { status: 503, contentType: 'application/json; charset=utf-8', body: Buffer.from('{"error":"recipient mapping changed; retry"}') }
+  if (res.destroyed) return
   res.writeHead(reply.status, {
     'content-type': reply.contentType ?? 'application/json; charset=utf-8',
     'cache-control': 'no-store',

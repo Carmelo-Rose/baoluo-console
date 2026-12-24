@@ -15,7 +15,7 @@ import { handleAdminRequest } from '../src/admin-routes.ts'
 import type { GatewayConfig } from '../src/config.ts'
 import { handleReportShare, REPORT_SHARES_PATH } from '../src/report-shares.ts'
 import { issueShareToken } from '../src/share-token.ts'
-import { setKillTreeForTests, setSupervisorPlatformForTests, Supervisor, type TenantBackend } from '../src/supervisor.ts'
+import { setSupervisorPlatformForTests, Supervisor, type TenantBackend } from '../src/supervisor.ts'
 import { resetTenantLifecycleForTests } from '../src/tenant-lifecycle.ts'
 import { loadUsers } from '../src/users.ts'
 
@@ -33,7 +33,6 @@ const servers: Server[] = []
 
 afterEach(async () => {
   setSupervisorPlatformForTests(undefined)
-  setKillTreeForTests(undefined)
   resetTenantLifecycleForTests()
   spawnMock.mockReset()
   for (const server of servers.splice(0)) {
@@ -558,7 +557,6 @@ describe('a share status matches the recipient store across drain', () => {
   for (const platform of ['win32', 'linux'] as const) {
     it(`returns success for a ${platform} commit already in flight when stop is requested`, async () => {
       setSupervisorPlatformForTests(platform)
-      setKillTreeForTests(() => undefined)
       const config = deployment(PEOPLE)
       const reportId = `commit-${platform}`
       const copy = join(config.tenantRoot, 'nils', 'report.json')
@@ -606,7 +604,6 @@ describe('a share status matches the recipient store across drain', () => {
 
     it(`rejects a ${platform} share that starts after drain and does not write later`, async () => {
       setSupervisorPlatformForTests(platform)
-      setKillTreeForTests(() => undefined)
       const config = deployment(PEOPLE)
       const reportId = `drain-${platform}`
       const copy = join(config.tenantRoot, 'nils', 'report.json')

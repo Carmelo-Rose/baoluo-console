@@ -77,8 +77,9 @@ async def bridge(path: str, request: Request, actor: str = Depends(auth.require_
     parsed = urlparse(upstream_url)
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.path != "/internal/admin/v1":
         raise HTTPException(503, "Gateway 管理接口配置错误")
-    if any(part in (".", "..", "") for part in path.split("/")) or path.split("/")[0] not in {
-        "roles", "users", "settings", "status", "audit", "logs", "restart", "login-links", "product-template-usage", "feedback", "product-template-names", "models"}:
+    recovery_route = (path in {"luopan/holds", "luopan/stops"} and request.method == "GET") or (path in {"luopan/holds/recover", "luopan/stops/recover"} and request.method == "POST")
+    if any(part in (".", "..", "") for part in path.split("/")) or (not recovery_route and path.split("/")[0] not in {
+        "roles", "users", "settings", "status", "audit", "logs", "restart", "login-links", "product-template-usage", "feedback", "product-template-names", "models"}):
         raise HTTPException(404, "未知管理操作")
     if path.split("/")[0] == "feedback":
         feedback_routes = {"feedback": "GET", "feedback/item": "GET", "feedback/export": "GET", "feedback/triage": "PUT"}

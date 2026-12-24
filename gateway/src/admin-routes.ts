@@ -18,7 +18,8 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
   AdminAuthorizationError, applyUserDelete, applyUserRoleChange, assertAdmin, assertSameOrigin, effectiveRole, isAdmin, prepareUserDelete,
 } from './admin-authorization.ts'
-import { appendAudit, readAudit } from './admin-audit.ts'
+import { appendAudit, appendRecoveryAudit, readAudit } from './admin-audit.ts'
+import { readLuopanHolds, recoverLuopanHold } from './luopan-holds.ts'
 import { modelPayload, setModelCredential, setModelRoute } from './admin-models.ts'
 import { modelSelectionPayload, setModelSelection, withConversationSelectionRemoved } from './admin-model-selection.ts'
 import { deploymentPayload, publishModelPolicy, publishAllModelPolicy, withTenantModelAssignmentRemoved } from './admin-model-deployments.ts'
@@ -71,6 +72,25 @@ export interface AdminContext {
   readonly supervisor: Supervisor
   /** Login name from the verified session cookie. */
   readonly user: string
+}
+
+async function recoverLuopan(context: AdminContext, body: Record<string, unknown>): Promise<void> {
+  const { config, supervisor, user: actor } = context
+  assertAdmin(config, actor)
+  const { user, version, treeExited, batchChecked, batchState, treeEvidence, batchEvidence } = body
+  if (typeof user !== 'string' || !isValidUsername(user) || typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version)
+    || treeExited !== true || batchChecked !== true || (batchState !== 'present' && batchState !== 'absent')
+    || typeof treeEvidence !== 'string' || treeEvidence.trim().length < 8 || treeEvidence.length > 1000
+    || typeof batchEvidence !== 'string' || batchEvidence.trim().length < 8 || batchEvidence.length > 1000) {
+    throw new Error('请确认旧进程树已退出、批次持久状态已核验，并提供各自核验依据和当前占位版本')
+  }
+  await supervisor.awaitLuopanRecoveryReady(user)
+  recoverLuopanHold(config.tenantRoot, user, version, details => {
+    assertAdmin(config, actor)
+    supervisor.assertLuopanRecoveryReady(user)
+    appendRecoveryAudit(config, { actor, action: 'luopan.recovery', target: user,
+      summary: JSON.stringify({ version, treeEvidence: treeEvidence.trim(), batchState, batchEvidence: batchEvidence.trim(), reservation: details }) })
+  })
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -1003,6 +1023,34 @@ async function dispatchAdminRequest(
         return
       }
       sendJson(res, 200, { ok: true, restart: putReasoning(context, body) })
+      return
+    }
+
+    if (path === `${ADMIN_PATH}/api/luopan/holds` && method === 'GET') {
+      sendJson(res, 200, { holds: readLuopanHolds(config.tenantRoot) })
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/luopan/stops` && method === 'GET') {
+      sendJson(res, 200, { stops: context.supervisor.unresolvedStops() })
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/luopan/stops/recover` && method === 'POST') {
+      const body = await readJson(req)
+      if (body === undefined || typeof body.user !== 'string' || !isValidUsername(body.user) || typeof body.id !== 'string' || typeof body.version !== 'string' || !/^[a-f0-9]{64}$/.test(body.version)
+        || body.treeExited !== true || typeof body.treeEvidence !== 'string' || body.treeEvidence.trim().length < 8 || body.treeEvidence.length > 1000) throw new Error('请核验停止代次及进程树退出，并提供依据')
+      const { user, id, version, treeEvidence } = body
+      await context.supervisor.recoverStop(user, id, version, () => {
+        assertAdmin(config, context.user)
+        appendRecoveryAudit(config, { actor: context.user, action: 'luopan.recovery', target: user, summary: JSON.stringify({ stopId: id, version, treeEvidence: treeEvidence.trim() }) })
+      })
+      sendJson(res, 200, { ok: true })
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/luopan/holds/recover` && method === 'POST') {
+      const body = await readJson(req)
+      if (body === undefined) throw new Error('需要 JSON 请求体')
+      await recoverLuopan(context, body)
+      sendJson(res, 200, { ok: true })
       return
     }
 

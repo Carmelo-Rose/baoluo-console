@@ -84,9 +84,9 @@ async function listen(gateway: Gateway): Promise<string> {
 }
 
 async function closeGateway(gateway: Gateway): Promise<void> {
-  gateway['supervisor'].shutdown()
-  gateway['server'].closeAllConnections()
-  await new Promise<void>((resolve) => { gateway['server'].close(() => { resolve() }) })
+  const closed = new Promise<void>(resolve => { gateway['server'].once('close', () => { resolve() }) })
+  gateway.close()
+  await Promise.all([closed, gateway.awaitShutdown()])
 }
 
 describe('the cold-start waiting page', () => {
@@ -195,7 +195,7 @@ describe('the cold-start waiting page', () => {
     expect(html).toContain('var target = location.pathname + location.search + location.hash')
     expect(html).toContain('location.reload()')
     const url = 'http://127.0.0.1/projects/demo?tab=1#row'
-    async function boot(fetchImpl: () => Promise<Response> | Promise<never>): Promise<{ status: string; detail: string; replaced: string[]; retryHref: string | null; retryHidden: boolean; actionsHidden: boolean; theme: string | null; spinning: boolean }> {
+    async function boot(fetchImpl: () => Promise<Response> | Promise<never>): Promise<{ status: string; detail: string; replaced: string[]; retryHref: string | null; retryHidden: boolean; signInHidden: boolean; actionsHidden: boolean; theme: string | null; spinning: boolean }> {
       const replaced: string[] = []
       const parsed = new JSDOM(html)
       const sources = [...parsed.window.document.querySelectorAll('script')]
@@ -224,6 +224,7 @@ describe('the cold-start waiting page', () => {
         detail: view.document.getElementById('detail')?.textContent ?? '',
         replaced,
         retryHref: view.document.getElementById('retry')?.getAttribute('href') ?? null,
+        signInHidden: view.document.getElementById('sign-in')?.hidden ?? true,
         retryHidden: view.document.getElementById('retry')?.hidden ?? true,
         actionsHidden: view.document.getElementById('actions')?.hidden ?? true,
         theme: view.document.documentElement.getAttribute('data-theme'),
@@ -247,6 +248,7 @@ describe('the cold-start waiting page', () => {
     expect(expired.status).toBe('登录过期')
     expect(expired.detail).toContain('重新登录')
     expect(expired.retryHidden).toBe(true)
+    expect(expired.signInHidden).toBe(false)
     expect(expired.actionsHidden).toBe(false)
     expect(expired.spinning).toBe(false)
     expect(expired.replaced).toEqual([])
@@ -262,6 +264,7 @@ describe('the cold-start waiting page', () => {
     expect(failed.status).toBe('失败')
     expect(failed.detail).toContain('exited with code 1')
     expect(failed.retryHidden).toBe(false)
+    expect(failed.signInHidden).toBe(true)
     expect(failed.spinning).toBe(false)
     expect(failed.replaced).toEqual([])
   })

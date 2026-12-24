@@ -89,6 +89,7 @@ export class InternalAdmin {
     this.nonces.set(nonce, now + 120_000)
     cacheBody(req, body)
     const dispatch = async (): Promise<void> => {
+      this.supervisor?.assertRootIdentity()
       const writes = req.method !== 'GET' && req.method !== 'HEAD'
       if (writes && !path.startsWith(`${PREFIX}/restart`) && !path.startsWith(`${PREFIX}/shutdown`)
         && !path.startsWith(`${PREFIX}/announce-restart`)) {

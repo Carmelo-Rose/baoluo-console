@@ -463,6 +463,7 @@ describe('manual video remake', () => {
     const config = loadGatewayConfig(file)
     config.listenPort = 0
     config.listenHost = '127.0.0.1'
+    config.tenantRoot = join(root, 'tenants')
     config.usersFile = join(root, 'users.yaml')
     delete config.internalAdmin
     const secret = Buffer.alloc(32, 7)
@@ -481,6 +482,7 @@ describe('manual video remake', () => {
       expect(await read()).toEqual({ submit: false, operator: false })
     } finally {
       gateway.close()
+      await gateway.awaitShutdown()
     }
   })
 
@@ -545,6 +547,7 @@ describe('manual video remake', () => {
       })).status).toBe(404)
     } finally {
       gateway.close()
+      await gateway.awaitShutdown()
     }
   })
 

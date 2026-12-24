@@ -65,9 +65,8 @@ describe('gateway upgrade sockets', () => {
       expect(alive.status).toBeLessThan(500)
     } finally {
       vi.restoreAllMocks()
-      gateway['supervisor'].shutdown()
-      gateway['server'].closeAllConnections()
-      await new Promise<void>((resolve) => { gateway['server'].close(() => { resolve() }) })
+      gateway.close()
+      await gateway.awaitShutdown()
       rmSync(root, { recursive: true, force: true })
     }
   })

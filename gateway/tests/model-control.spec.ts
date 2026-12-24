@@ -120,6 +120,7 @@ describe('independent model policy publishing', () => {
       control.close()
       gateway.close()
       supervisor.shutdown()
+      await supervisor.awaitShutdown()
     }
   })
 
@@ -260,6 +261,22 @@ describe('independent model policy publishing', () => {
     expect(after.assignments.test).toEqual(before.assignments.test)
     expect(after.assignments.other!.policyRevision).not.toBe(after.assignments.test!.policyRevision)
     expect(readFileSync(after.policies[after.assignments.other!.policyRevision]!.planKeyFile!, 'utf8')).toBe('new-private-model-key')
+  })
+  it.runIf(process.platform === 'win32')('preserves existing assignments when a candidate loses the Windows desktop guard', async () => {
+    expect((await write('POST', '/models/publish', { tenant: 'test', releaseId: 'stable' })).ok).toBe(true)
+    const file = tenantDeploymentsFile(config)
+    const registry = readTenantDeployments(file)!
+    registry.defaults.newTenants = registry.assignments.test!
+    const before = JSON.stringify(registry)
+    writeFileSync(file, before)
+    const provider = join(root, 'release', 'node_modules', '@deepseek-ai', 'dsh-cua-windows')
+    mkdirSync(provider, { recursive: true })
+    writeFileSync(join(provider, 'package.json'), JSON.stringify({ main: 'index.js' }))
+    writeFileSync(join(provider, 'index.js'), '/*! @dsh-capability cua-windows-tenant-generation-v1 */')
+    expect(() => assignNewTenantDefault(config, 'unopened', join(config.tenantRoot, 'unopened'))).toThrow(/desktop guard/)
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect((await write('POST', '/models/publish', { tenant: 'other', releaseId: 'stable' })).ok).toBe(false)
+    expect(readFileSync(file, 'utf8')).toBe(before)
   })
   it('applies an approved default only at first start and never overwrites existing homes', async () => {
     await write('POST', '/models/publish', { tenant: 'test', releaseId: 'stable' })

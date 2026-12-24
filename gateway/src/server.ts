@@ -33,6 +33,7 @@ import { InternalAdmin } from './internal-admin.ts'
 import { consumeLoginLink, LOGIN_LINK_PATH, peekLoginLink } from './login-links.ts'
 import { renderAccountPage, renderLinkConfirmPage, renderLoginPage, renderStatusPage, renderWaitingPage } from './login-page.ts'
 import { handleLuopanDelivery, LUOPAN_DELIVERIES_PATH } from './luopan-deliveries.ts'
+import { canonicalTenantRoot } from './luopan-holds.ts'
 import { handleReportShare, REPORT_SHARES_PATH } from './report-shares.ts'
 import { reportDestination, signLoginReturn, verifyLoginReturn } from './login-return.ts'
 import { proxyHttp, proxyUpgrade } from './proxy.ts'
@@ -47,6 +48,7 @@ import { BackendsBusyError, Supervisor } from './supervisor.ts'
 import { type GatewayUser, labelOf, loadUsers, resolveLoginUser, verifyPassword } from './users.ts'
 import { isVideoRemakePath, sendDisabledVideoRemake, VideoRemake, VIDEO_REMAKE_EVENT_PATH, VIDEO_REMAKE_INBOX_PATH } from './video-remake.ts'
 import { VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyDate } from './video-remake-jalen.ts'
+import { acquireTenantRoot, type TenantRootLease } from './tenant-root-lease.ts'
 
 /** Cap on the login form body; anything larger is not a login. */
 const MAX_BODY_BYTES = 8192
@@ -143,36 +145,55 @@ export class Gateway {
   private readonly supervisor: Supervisor
   private readonly internal?: InternalAdmin
   private readonly videoRemake?: VideoRemake
+  private readonly releaseRoot: TenantRootLease
+  private readonly config: GatewayConfig
+  private rootReleased = false
 
-  constructor(private readonly config: GatewayConfig, private readonly secret: Buffer) {
-    this.supervisor = new Supervisor(config)
-    if (config.internalAdmin !== undefined) this.internal = new InternalAdmin(config, this.supervisor)
-    if (config.videoRemake !== undefined) this.videoRemake = new VideoRemake(config.videoRemake, config.usersFile, this.supervisor, config.defaultRole)
-    this.server = createServer((req, res) => {
-      this.handle(req, res).catch((error: unknown) => {
-        this.fail(res, error)
+  constructor(config: GatewayConfig, private readonly secret: Buffer, lease?: TenantRootLease) {
+    this.releaseRoot = lease ?? acquireTenantRoot(config.tenantRoot)
+    let supervisor: Supervisor | undefined
+    try {
+      this.releaseRoot.assertIdentity()
+      if (canonicalTenantRoot(config.tenantRoot) !== this.releaseRoot.root) throw new Error('gateway root lease belongs to another tenant root')
+      config = { ...config, tenantRoot: this.releaseRoot.root }
+      this.config = config
+      supervisor = new Supervisor(config, this.releaseRoot.assertIdentity)
+      this.supervisor = supervisor
+      if (config.internalAdmin !== undefined) this.internal = new InternalAdmin(config, this.supervisor)
+      if (config.videoRemake !== undefined) this.videoRemake = new VideoRemake(config.videoRemake, config.usersFile, this.supervisor, config.defaultRole)
+      this.server = createServer((req, res) => {
+        this.handle(req, res).catch((error: unknown) => {
+          this.fail(res, error)
+        })
       })
-    })
-    this.server.on('upgrade', (req, socket, head) => {
-      socket.on('error', () => { socket.destroy() })
-      this.handleUpgrade(req, socket, head).catch(() => { socket.destroy() })
-    })
-    // Streaming responses hold connections open far longer than the default.
-    this.server.headersTimeout = 60_000
-    this.server.requestTimeout = 0
-    this.server.timeout = 0
+      this.server.on('upgrade', (req, socket, head) => {
+        socket.on('error', () => { socket.destroy() })
+        this.handleUpgrade(req, socket, head).catch(() => { socket.destroy() })
+      })
+      // Streaming responses hold connections open far longer than the default.
+      this.server.headersTimeout = 60_000
+      this.server.requestTimeout = 0
+      this.server.timeout = 0
+    } catch (error) {
+      supervisor?.shutdown()
+      this.videoRemake?.close()
+      this.releaseRoot()
+      throw error
+    }
   }
 
   /** Start listening. */
   async listen(): Promise<void> {
-    await this.internal?.listen()
-    try { await new Promise<void>((settle, fail) => {
+    try {
+      await this.internal?.listen()
+      await new Promise<void>((settle, fail) => {
       this.server.once('error', fail)
       this.server.listen(this.config.listenPort, this.config.listenHost, () => {
         this.server.off('error', fail)
         settle()
       })
-    }) } catch (error) { this.close(); throw error }
+      })
+    } catch (error) { this.close(); await this.awaitShutdown(); throw error }
   }
 
   /**
@@ -190,16 +211,33 @@ export class Gateway {
     this.server.closeAllConnections()
     this.server.close()
     this.videoRemake?.close()
+    void this.awaitShutdown().catch(error => { console.error(`gateway: tenant-root lease retained: ${String(error)}`) })
+  }
+
+  /** Wait for the backend stop records after closing the listeners. */
+  async awaitShutdown(): Promise<void> {
+    await this.supervisor.awaitShutdown()
+    if (!this.rootReleased) {
+      this.releaseRoot()
+      this.rootReleased = true
+    }
   }
 
   /** The account of a valid cookie; a response renews a shorter issued lifetime. */
   private sessionAccount(req: IncomingMessage, res?: ServerResponse): GatewayUser | undefined {
+    const denied = (reason: string): undefined => {
+      const path = req.url?.split('?', 1)[0]
+      if (res && (path === '/' || path === PREPARE_PATH || path === WHOAMI_PATH)) {
+        console.log(`gateway: ${new Date().toISOString()} session unavailable (${reason}) on ${path} from ${req.socket.remoteAddress ?? 'unknown'}`)
+      }
+      return undefined
+    }
     const value = readCookie(req.headers.cookie, GATEWAY_COOKIE)
-    if (value === undefined) return undefined
+    if (value === undefined) return denied('cookie missing')
     const session = verifySession(this.secret, value, this.config.sessionMaxAgeMs)
-    if (session === undefined) return undefined
+    if (session === undefined) return denied('cookie invalid or expired')
     const account = loadUsers(this.config.usersFile).get(session.user)
-    if (account === undefined || account.sessionPrincipalId !== session.sessionPrincipalId) return undefined
+    if (account === undefined || account.sessionPrincipalId !== session.sessionPrincipalId) return denied('account changed')
     if (res !== undefined && session.expiresAt - session.issuedAt < this.config.sessionMaxAgeMs) {
       res.setHeader('set-cookie', serializeSessionCookie(mintSession(
         this.secret, session.user, this.config.sessionMaxAgeMs, account.sessionPrincipalId,
@@ -213,6 +251,7 @@ export class Gateway {
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    this.releaseRoot.assertIdentity()
     const requestUrl = new URL(req.url ?? '/', 'http://gateway.invalid')
     const path = requestUrl.pathname
     if (path === VIDEO_REMAKE_EVENT_PATH || path === VIDEO_REMAKE_OPERATOR_EVENT_PATH) { res.writeHead(404); res.end(); return }
@@ -395,7 +434,7 @@ export class Gateway {
     }
     const record = resolved.kind === 'found' ? resolved.user : undefined
     if (record === undefined || !await verifyPassword(password, record.password)) {
-      console.log(`gateway: failed login for ${JSON.stringify(name)} from ${req.socket.remoteAddress ?? 'unknown'}`)
+      console.log(`gateway: failed login for ${JSON.stringify(name)} (${record === undefined ? 'unknown account' : record.password === undefined ? 'password not set' : 'password verification failed'}, ${new Date().toISOString()}) from ${req.socket.remoteAddress ?? 'unknown'}`)
       sendHtml(res, 401, renderLoginPage('用户名或密码不正确。', returnTo))
       return
     }
@@ -407,7 +446,7 @@ export class Gateway {
   /** `GET /__gw/link` shows who the link signs in as; `POST` consumes it. */
   private async loginLink(req: IncomingMessage, res: ServerResponse, requestUrl: URL): Promise<void> {
     const expired = (): void => {
-      sendHtml(res, 410, renderStatusPage('链接已失效', '这条登录链接已经用过、已过期，或被新链接替换。请找管理员重新生成一条。'))
+      sendHtml(res, 410, renderStatusPage('链接已失效', '登录链接只能用一次。请在上次登录的浏览器中打开首页。如果仍需登录，请使用账号密码，或请管理员生成新链接。'))
     }
     if (req.method === 'GET' || req.method === 'HEAD') {
       const token = requestUrl.searchParams.get('t')
@@ -576,6 +615,7 @@ export class Gateway {
   }
 
   private async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    this.releaseRoot.assertIdentity()
     const user = this.sessionUser(req)
     if (user === undefined) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n')

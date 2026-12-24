@@ -71,7 +71,7 @@ export function renderLoginPage(error?: string, returnTo = ''): string {
     <input id="password" name="password" type="password" autocomplete="current-password" required>
     <button type="submit">登录</button>
   </form>
-  <p class="foot">账户名和唯一姓名均可登录。没有密码？请向管理员索取登录链接及初始密码。</p>`)
+  <p class="foot">可以用账户名或唯一姓名登录。忘记密码时，请联系管理员重置密码或获取新的一次性登录链接。</p>`)
 }
 
 /**
@@ -85,7 +85,7 @@ export function renderLoginPage(error?: string, returnTo = ''): string {
 export function renderLinkConfirmPage(label: string, token: string, current?: string): string {
   return page('Baoluo 登录', `
   <h1>登录 Baoluo</h1>
-  <p class="sub">这条链接只能用一次。登录后这台电脑会一直保持登录，直到你主动退出。</p>
+  <p class="sub">这条链接只能用一次。登录后请收藏首页，下次用同一个浏览器打开首页。</p>
   ${current === undefined ? '' : `<p class="error">这个浏览器当前登录的是 ${escapeHtml(current)}，继续将切换账号。</p>`}
   <form method="post" action="/__gw/link" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='登录中…'">
     <input type="hidden" name="t" value="${escapeHtml(token)}">
@@ -220,7 +220,7 @@ export function renderWaitingPage(): string {
   <div class="dots" aria-hidden="true"><span></span><span></span><span></span></div>
   <p class="status" id="status" role="status">正在准备</p>
   <p class="detail" id="detail" hidden></p>
-  <p class="actions" id="actions" hidden><a id="retry" href="">重试</a><a href="/__gw/login">重新登录</a></p>
+  <p class="actions" id="actions" hidden><a id="retry" href="">重试</a><a id="sign-in" href="/__gw/login">重新登录</a></p>
 </main>
 <script>
 (function () {
@@ -238,6 +238,7 @@ export function renderWaitingPage(): string {
     detail.textContent = message
     actions.hidden = false
     retry.hidden = !allowRetry
+    document.getElementById('sign-in').hidden = allowRetry
   }
   function messageOf(body, fallback) {
     return body && typeof body.message === 'string' && body.message !== '' ? body.message : fallback

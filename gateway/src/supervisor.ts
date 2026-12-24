@@ -9,9 +9,9 @@
  * and kept server-side, so a browser never sees it.
  */
 
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, readFileSync, type WriteStream } from 'node:fs'
+import { createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, type WriteStream } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
@@ -33,6 +33,8 @@ import { loadUsers } from './users.ts'
 import { assignNewTenantDefault, tenantDeploymentsFile } from './admin-model-deployments.ts'
 import { isConversationModel, resolveTenantLaunch } from './tenant-deployments.ts'
 import { closeFrame, SERVICE_RESTART_CLOSE_CODE } from './ws-close.ts'
+import { appendRecoveryAudit } from './admin-audit.ts'
+import { beginStopHold, canonicalTenantRoot, confirmStopHold, endStopHold, hasLuopanHold, luopanHoldUsers, readStopHolds, updateStopPid } from './luopan-holds.ts'
 
 /** Readiness line printed by packages/bundle/web-app/src/index.ts. */
 const READY_LINE = /^dsh web: (\S+)/m
@@ -40,6 +42,8 @@ const CONVERSATION_MODELS_LINE = /^dsh conversation models v1: (.+)$/m
 
 /** How often idle backends are considered for reaping. */
 const REAP_INTERVAL_MS = 60_000
+/** Bound log retention when a descendant keeps an exited child's output pipe open. */
+const LOG_CLOSE_GRACE_MS = 1_000
 
 /** Absolute directories owned by one tenant's managed Workspace provider. */
 export interface TenantManagedRoots {
@@ -379,21 +383,8 @@ export class BackendsBusyError extends Error {
   }
 }
 
-/** Terminate one Windows process tree; mirrors subprocess-local's taskkill contract. */
-function defaultKillTree(pid: number): void {
-  // Deliberately unchecked: an already-gone tree, an exit race, or a missing
-  // taskkill binary must not break idempotent teardown.
-  spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' })
-}
-
-let killTree = defaultKillTree
 let platformForTests: NodeJS.Platform | undefined
 let runnerStopWaitForTests: number | undefined
-
-/** Test seam. Production uses `taskkill /T /F`. */
-export function setKillTreeForTests(kill: ((pid: number) => void) | undefined): void {
-  killTree = kill ?? defaultKillTree
-}
 
 /**
  * Test seam for the Windows stop branch. Unset uses `process.platform`.
@@ -459,21 +450,29 @@ function handshake(port: number, path: string): Promise<string[]> {
 export class Supervisor {
   private readonly backends = new Map<string, TenantBackend>()
   private readonly ports = new Map<string, number>()
-  private readonly exitGates = new Map<string, { readonly generation: number, readonly promise: Promise<boolean> }>()
+  private readonly exitGates = new Map<string, { readonly generation: number, readonly promise: Promise<boolean>, readonly runnerPid?: number, readonly observed?: boolean }>()
   /** Share POSTs that have been sent and have not yet returned a status. */
   private readonly shareHolds = new Map<string, number>()
   /** Stop has been asked. Cleared only when a newer spawn is ready. */
   private readonly quiescing = new Set<string>()
+  private readonly observedRunners = new WeakSet<ChildProcess>()
+  private readonly stopIds = new Map<string, string>()
   /** Process signal deferred until the in-flight share POSTs finish. */
   private readonly deferredStops = new Map<string, () => void>()
   private readonly reaper: NodeJS.Timeout
   private stopped = false
 
-  constructor(private readonly config: GatewayConfig) {
+  constructor(private readonly config: GatewayConfig, private readonly validateRoot?: () => void) {
     mkdirSync(config.tenantRoot, { recursive: true })
-    this.reaper = setInterval(() => { this.reapIdle() }, REAP_INTERVAL_MS)
+    canonicalTenantRoot(config.tenantRoot)
+    this.reaper = setInterval(() => {
+      try { this.reapIdle() } catch (error) { console.error(`gateway: idle reaper skipped: ${error instanceof Error ? error.message : String(error)}`) }
+    }, REAP_INTERVAL_MS)
     this.reaper.unref()
   }
+
+  /** Refuse work when the leased tenant-root identity is no longer present. */
+  assertRootIdentity(): void { this.validateRoot?.() }
 
   /** Currently running backends, for diagnostics and capacity decisions. */
   get running(): readonly TenantBackend[] {
@@ -491,6 +490,83 @@ export class Supervisor {
     return existing?.ready === true && existing.child !== undefined
   }
 
+  /** The operator must also verify the old process tree outside this supervisor. */
+  assertLuopanRecoveryReady(user: string): void {
+    this.assertRootIdentity()
+    const backend = this.backends.get(user)
+    if (backend?.child !== undefined || backend?.starting !== undefined || this.deferredStops.has(user)) {
+      throw new Error('gateway: tenant backend is still running, starting, or waiting to stop')
+    }
+  }
+
+  /** Let any scheduled stop deadline settle before an operator releases a hold. */
+  async awaitLuopanRecoveryReady(user: string): Promise<void> {
+    this.assertLuopanRecoveryReady(user)
+    const gate = this.exitGates.get(user)
+    if (gate !== undefined) await gate.promise
+    this.assertLuopanRecoveryReady(user)
+  }
+
+  /** List stops whose process-tree exit has not been confirmed. */
+  unresolvedStops(): ReturnType<typeof readStopHolds> {
+    return readStopHolds(this.config.tenantRoot).filter(row => this.backends.get(row.user)?.child === undefined)
+  }
+
+  /** Clear only the stop the operator inspected after its signal deadline settled. */
+  async recoverStop(user: string, id: string, version: string, audit: () => void): Promise<void> {
+    await this.awaitLuopanRecoveryReady(user)
+    if (hasLuopanHold(this.config.tenantRoot, user)) throw new Error('resolve the luopan reservation first')
+    endStopHold(this.config.tenantRoot, user, id, audit, version)
+    this.quiescing.delete(user)
+    this.stopIds.delete(user)
+  }
+
+  /** Retry a confirmed generation without inferring process exit from a PID. */
+  private async recoverConfirmedStop(user: string): Promise<void> {
+    const backend = this.backends.get(user)
+    if (backend?.child !== undefined || backend?.starting !== undefined || this.deferredStops.has(user)) return
+    let hold = readStopHolds(this.config.tenantRoot).find(row => row.user === user)
+    if (hold === undefined) return
+    const gate = this.exitGates.get(user)
+    if (gate && (gate.generation !== backend?.generation || gate.runnerPid === undefined || gate.runnerPid !== hold.pid)) return
+    if ((gate || this.stopIds.has(user)) && this.stopIds.get(user) !== hold.id) return
+    const graceful = gate !== undefined && await gate.promise
+    if (this.exitGates.get(user) !== gate) return
+    // A failed graceful stop remains ineligible for deletion. An independent
+    // Job receipt can still permit a new login after the original runner exits.
+    if (!graceful && this.quiescing.has(user) && process.platform === 'win32' && platformForTests === undefined) {
+      const deadline = performance.now() + 1500
+      while (!hold.jobDrained && performance.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 40))
+        const updated = readStopHolds(this.config.tenantRoot).find(row => row.user === user)
+        if (!updated || updated.id !== hold.id || updated.pid !== hold.pid) return
+        hold = updated
+      }
+    }
+    if (this.exitGates.get(user) !== gate || this.backends.get(user)?.child !== undefined ||
+        this.backends.get(user)?.starting !== undefined || this.deferredStops.has(user)) return
+    if (this.quiescing.has(user) && !graceful && !hold.jobDrained) return
+    try {
+      this.assertRootIdentity()
+      if (hold.confirmed !== true && graceful && gate !== undefined && this.stopIds.get(user) === hold.id) {
+        if (!gate.observed) confirmStopHold(this.config.tenantRoot, user, hold.id, gate.runnerPid!)
+        const current = readStopHolds(this.config.tenantRoot).find(row => row.user === user)
+        if (current?.id !== hold.id || current.pid !== hold.pid || (gate.observed && !current.jobDrained)) return
+        hold = current
+      }
+      if (hold?.confirmed !== true) return
+      const { id, version, jobDrained } = hold
+      endStopHold(this.config.tenantRoot, user, id, () => {
+        appendRecoveryAudit(this.config, { actor: 'gateway', action: 'luopan.recovery', target: user,
+          summary: JSON.stringify({ stopId: id, version, treeEvidence: jobDrained ? 'original runner handle signalled and Windows Job empty' : 'same-generation graceful runner report and runner exit' }) })
+      }, version, true)
+      this.quiescing.delete(user)
+      if (this.stopIds.get(user) === id) this.stopIds.delete(user)
+    } catch (error) {
+      console.error(`gateway: could not automatically recover confirmed stop for ${user}: ${String(error)}`)
+    }
+  }
+
   /**
    * Return this tenant's backend, starting it when needed. Concurrent callers
    * for the same tenant share one start.
@@ -498,15 +574,29 @@ export class Supervisor {
    * @returns the ready backend.
    */
   async ensureReady(user: string): Promise<TenantBackend> {
+    this.assertRootIdentity()
+    if (this.stopped) throw new Error('gateway: shutting down')
+    await this.recoverConfirmedStop(user)
+    this.assertRootIdentity()
     if (this.stopped) throw new Error('gateway: shutting down')
     // The ready path is a launch too: a leftover home must not be handed out.
+    // Deletion is checked here so an unconfirmed stop still reports that refusal.
     this.assertAccountHome(user)
+    if (this.quiescing.has(user)) {
+      const gate = this.exitGates.get(user)
+      if (gate === undefined || !await gate.promise) throw new Error(`gateway: ${user} backend exit is not confirmed`)
+      if (readStopHolds(this.config.tenantRoot).some(row => row.user === user)) throw new Error(`gateway: ${user} stop record requires verification`)
+      if (this.exitGates.get(user) === gate) { this.quiescing.delete(user); this.stopIds.delete(user) }
+      return this.ensureReady(user)
+    }
     const existing = this.backends.get(user)
     if (existing?.ready === true && existing.child !== undefined) {
       existing.lastActivity = Date.now()
       return existing
     }
     if (existing?.starting !== undefined) return existing.starting
+    if (hasLuopanHold(this.config.tenantRoot, user)) throw new Error(`gateway: ${user} has an unconfirmed luopan delivery; operator verification required`)
+    if (readStopHolds(this.config.tenantRoot).some(row => row.user === user)) throw new Error(`gateway: ${user} has an unconfirmed backend stop`)
     const record = existing ?? this.createRecord(user)
     this.backends.set(user, record)
     const start = this.start(record).finally(() => { delete record.starting })
@@ -651,10 +741,32 @@ export class Supervisor {
   /** Stop every backend and the reaper. Idempotent. */
   shutdown(): void {
     if (this.stopped) return
+    this.assertRootIdentity()
+    const reserved = new Map<string, string>()
+    try {
+      for (const backend of this.backends.values()) {
+        if (backend.child?.pid === undefined) continue
+        const existingId = this.stopIds.get(backend.user)
+        if (existingId === undefined) reserved.set(backend.user, beginStopHold(this.config.tenantRoot, backend.user, backend.child.pid))
+        else if (readStopHolds(this.config.tenantRoot).find(row => row.user === backend.user)?.id !== existingId) throw new Error('backend generation record is missing or changed')
+      }
+    } catch (error) {
+      for (const [user, id] of reserved) {
+        try { endStopHold(this.config.tenantRoot, user, id) }
+        catch (cleanupError) { console.error(`gateway: could not release unused stop record for ${user}: ${String(cleanupError)}`) }
+      }
+      throw error
+    }
     this.stopped = true
     clearInterval(this.reaper)
-    for (const backend of this.backends.values()) this.stop(backend, 'gateway shutdown', true)
+    for (const backend of this.backends.values()) this.stop(backend, 'gateway shutdown', true, reserved.get(backend.user))
     for (const user of [...this.deferredStops.keys()]) this.flushStop(user)
+  }
+
+  /** Wait for the stop watchers and their persistent records to settle. */
+  async awaitShutdown(): Promise<void> {
+    await Promise.all([...this.exitGates.values()].map(gate => gate.promise))
+    await new Promise<void>(resolve => { setImmediate(resolve) })
   }
 
   /**
@@ -750,13 +862,14 @@ export class Supervisor {
   }
 
   private async start(record: TenantBackend): Promise<TenantBackend> {
+    this.assertRootIdentity()
     // An existing home is never re-provisioned, so a failed delete or a foreign
     // generation must not start. The ready path checks this too.
     this.assertAccountHome(record.user)
     // Only a first launch may inherit the approved default. Merely adding a
     // user or publishing a model never creates a home or grants any feature.
     assignNewTenantDefault(this.config, record.user, record.home)
-    this.makeRoom(record.user)
+    await this.makeRoom(record.user)
     // Before anything below creates the home: an existing home is never re-provisioned.
     // The admin console may override the template; read per start, like roles.
     const template = effectiveTenantTemplate(this.config)
@@ -771,15 +884,14 @@ export class Supervisor {
     this.assertAccountHome(record.user)
     if (this.config.tempRoot !== '') mkdirSync(join(this.config.tempRoot, record.user), { recursive: true })
     record.port = await this.allocatePort(record.user)
+    this.assertRootIdentity()
     if (this.stopped || isDeleting(record.user)) {
       throw new Error(this.stopped ? 'gateway: shutting down' : `gateway: refusing to start ${record.user}: account deletion in progress`)
     }
     this.assertAccountHome(record.user)
     const { config } = this
     const log = createWriteStream(join(record.home, 'gateway-backend.log'), { flags: 'a' })
-    // stop() ends this log before the child's last output and exit line arrive, and those
-    // late writes raise ERR_STREAM_WRITE_AFTER_END. With no listener that is an uncaught
-    // exception that takes the whole gateway down, so it must stay a lost log line.
+    // Keep stream errors handled while output remains attached through child close.
     log.on('error', () => undefined)
     log.write(`\n=== ${new Date().toISOString()} spawn on port ${String(record.port)} ===\n`)
     let launch: ReturnType<Supervisor['launchOf']>
@@ -809,33 +921,72 @@ export class Supervisor {
     delete childEnv.DSH_RUNNER_STOP_WAIT_MS
     if (platformForTests !== undefined) childEnv.DSH_RUNNER_PLATFORM = platformForTests
     if (runnerStopWaitForTests !== undefined) childEnv.DSH_RUNNER_STOP_WAIT_MS = String(runnerStopWaitForTests)
-    const child = spawn(config.nodeExecutable, [join(GATEWAY_DIR, 'dist', 'tenant-runner.js'), config.nodeExecutable, ...args], {
+    const generationId = beginStopHold(this.config.tenantRoot, record.user, 0)
+    this.stopIds.set(record.user, generationId)
+    for (const key of Object.keys(childEnv)) {
+      if (key.toUpperCase() === 'DSH_GATEWAY_TENANT_GENERATION') delete childEnv[key]
+    }
+    if (supervisorPlatform() === 'win32') childEnv.DSH_GATEWAY_TENANT_GENERATION = generationId
+    const jobArgs = process.platform === 'win32' && platformForTests === undefined
+      ? ['--managed-job', canonicalTenantRoot(config.tenantRoot), record.user] : []
+    const child = spawn(config.nodeExecutable, [join(GATEWAY_DIR, 'dist', 'tenant-runner.js'), ...jobArgs, config.nodeExecutable, ...args], {
       cwd: launch.cwd ?? config.repoRoot,
       env: childEnv,
+      // A Gateway crash closes IPC. The runner and observer must survive
+      // libuv's own kill-on-close group to drain and record the tenant Job.
+      detached: jobArgs.length !== 0,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       windowsHide: true,
     })
+    if (jobArgs.length !== 0) this.observedRunners.add(child)
     this.nextGeneration(record)
+    this.exitGates.delete(record.user)
     record.child = child
     record.log = log
     record.ready = false
     record.cookies.clear()
-    child.stderr?.on('data', (chunk: Buffer) => { if (!log.writableEnded && !log.destroyed) log.write(chunk) })
+    let logCloseTimer: NodeJS.Timeout | undefined
+    let logFinished = false
+    const finishLog = (): void => {
+      if (logFinished) return
+      logFinished = true
+      clearTimeout(logCloseTimer)
+      if (record.log === log) delete record.log
+      log.end()
+    }
+    const onStderr = (chunk: Buffer): void => { if (!log.writableEnded && !log.destroyed) log.write(chunk) }
+    const onStdout = (chunk: Buffer): void => { if (!log.writableEnded && !log.destroyed) log.write(chunk) }
+    child.stderr?.on('data', onStderr)
     // The readiness parser removes its own stdout listener once the ready line
     // arrives, so without this the child's stdout is dropped for the rest of its
     // life. Keep the full transcript in the tenant's log.
-    child.stdout?.on('data', (chunk: Buffer) => { if (!log.writableEnded && !log.destroyed) log.write(chunk) })
+    child.stdout?.on('data', onStdout)
+    child.once('close', () => {
+      finishLog()
+      child.stderr?.off('data', onStderr)
+      child.stdout?.off('data', onStdout)
+    })
     child.once('exit', (code, signal) => {
       if (!log.writableEnded && !log.destroyed) log.write(`=== exit code=${String(code)} signal=${String(signal)} ===\n`)
+      logCloseTimer = setTimeout(finishLog, LOG_CLOSE_GRACE_MS)
+      logCloseTimer.unref()
       // A stop() that already replaced the record must not be undone here.
       if (record.child !== child) return
-      console.log(`gateway: backend for ${record.user} exited (code ${String(code)}); it restarts on the next request`)
+      if (child.pid === undefined) {
+        try { endStopHold(this.config.tenantRoot, record.user, generationId); this.stopIds.delete(record.user) }
+        catch (error) { console.error(`gateway: could not release unspawned backend record: ${String(error)}`) }
+      } else {
+        this.quiescing.add(record.user)
+      }
+      console.error(`gateway: backend for ${record.user} exited unexpectedly (code ${String(code)}); tree verification required`)
       delete record.child
       record.ready = false
       record.cookies.clear()
-      delete record.log
-      log.end()
     })
+    if (child.pid !== undefined) {
+      try { updateStopPid(this.config.tenantRoot, record.user, generationId, child.pid) }
+      catch (error) { this.stop(record, 'cannot persist runner identity', false, generationId); throw error }
+    }
     try {
       const url = await this.awaitReadyUrl(record, child, log)
       this.storeCookies(record, await handshake(record.port, url.pathname + url.search))
@@ -934,23 +1085,39 @@ export class Supervisor {
   }
 
   /** Free a slot for a new backend, evicting the least recently used idle one. */
-  private makeRoom(user: string): void {
-    const others = [...this.backends.values()].filter(backend => backend.user !== user
-      && (backend.child !== undefined || backend.starting !== undefined))
-    if (others.length < this.config.maxActiveBackends) return
-    const idle = others
-      .filter(backend => backend.activeSockets === 0 && backend.child !== undefined && backend.ready)
-      .sort((left, right) => left.lastActivity - right.lastActivity)[0]
-    if (idle === undefined) throw new BackendsBusyError(this.config.maxActiveBackends)
-    this.stop(idle, 'evicted to free a slot for another session')
+  private async makeRoom(user: string): Promise<void> {
+    for (;;) {
+      this.assertRootIdentity()
+      if (this.stopped) throw new Error('gateway: shutting down')
+      for (const hold of readStopHolds(this.config.tenantRoot)) {
+        if (hold.user !== user && hold.confirmed === true) await this.recoverConfirmedStop(hold.user)
+      }
+      this.assertRootIdentity()
+      if (this.stopped) throw new Error('gateway: shutting down')
+      const held = luopanHoldUsers(this.config.tenantRoot)
+      const others = [...this.backends.values()].filter(backend => backend.user !== user
+        && (backend.child !== undefined || backend.starting !== undefined))
+      const occupied = new Set([...others.map(backend => backend.user), ...held, ...this.quiescing, ...readStopHolds(this.config.tenantRoot).map(row => row.user)].filter(name => name !== user))
+      if (occupied.size < this.config.maxActiveBackends) return
+      const idle = others
+        .filter(backend => !held.has(backend.user) && backend.activeSockets === 0 && backend.child !== undefined && backend.ready)
+        .sort((left, right) => left.lastActivity - right.lastActivity)[0]
+      if (idle === undefined) throw new BackendsBusyError(this.config.maxActiveBackends)
+      this.stop(idle, 'evicted to free a slot for another session')
+      const gate = this.exitGates.get(idle.user)
+      if (this.quiescing.has(idle.user) && (gate === undefined || !await gate.promise)) throw new BackendsBusyError(this.config.maxActiveBackends)
+      if (readStopHolds(this.config.tenantRoot).some(row => row.user === idle.user)) throw new BackendsBusyError(this.config.maxActiveBackends)
+      if (gate !== undefined && this.exitGates.get(idle.user) === gate) { this.quiescing.delete(idle.user); this.stopIds.delete(idle.user) }
+    }
   }
 
   private reapIdle(): void {
+    this.assertRootIdentity()
     const { idleTimeoutMs } = this.config
     if (idleTimeoutMs === 0) return
     const deadline = Date.now() - idleTimeoutMs
     for (const backend of this.running) {
-      if (!backend.ready || backend.starting !== undefined || backend.activeSockets > 0 || backend.lastActivity > deadline) continue
+      if (!backend.ready || backend.starting !== undefined || backend.activeSockets > 0 || hasLuopanHold(this.config.tenantRoot, backend.user) || backend.lastActivity > deadline) continue
       this.stop(backend, `idle for ${String(idleTimeoutMs / 60_000)} minutes`)
     }
   }
@@ -968,6 +1135,18 @@ export class Supervisor {
       throw new Error(`gateway: refusing to start ${user}: account table is unreadable`)
     }
     try {
+      const root = realpathSync(this.config.tenantRoot)
+      const home = join(root, user)
+      let stat: ReturnType<typeof lstatSync> | undefined
+      try { stat = lstatSync(home) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      if (stat !== undefined) {
+        if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`gateway: refusing linked or non-directory tenant home for ${user}`)
+        const parent = dirname(realpathSync(home))
+        const same = process.platform === 'win32' ? parent.toLowerCase() === root.toLowerCase() : parent === root
+        if (!same) throw new Error(`gateway: refusing tenant home outside root for ${user}`)
+      }
       assertTenantHomeClaim(this.config.tenantRoot, user, principal)
     } catch (error) {
       const existing = this.backends.get(user)
@@ -976,9 +1155,12 @@ export class Supervisor {
     }
   }
 
-  private stop(backend: TenantBackend, reason: string, announce = false): void {
+  private stop(backend: TenantBackend, reason: string, announce = false, reserved?: string): void {
+    this.assertRootIdentity()
     if (announce) this.announceRestart(backend)
     const child = backend.child
+    const stopId = child?.pid === undefined ? undefined : (reserved ?? this.stopIds.get(backend.user) ?? beginStopHold(this.config.tenantRoot, backend.user, child.pid))
+    if (stopId !== undefined && readStopHolds(this.config.tenantRoot).find(row => row.user === backend.user)?.id !== stopId) throw new Error('backend generation record is missing or changed')
     delete backend.child
     backend.ready = false
     backend.cookies.clear()
@@ -986,10 +1168,14 @@ export class Supervisor {
     if (child === undefined) return
     console.log(`gateway: stopping backend for ${backend.user} (${reason})`)
     backend.log?.write(`=== stopped by gateway: ${reason} ===\n`)
-    backend.log?.end()
     delete backend.log
     const generation = backend.generation ?? this.nextGeneration(backend)
     if (child.pid === undefined) {
+      const unspawned = this.stopIds.get(backend.user)
+      if (unspawned !== undefined) {
+        try { endStopHold(this.config.tenantRoot, backend.user, unspawned); this.stopIds.delete(backend.user) }
+        catch (error) { console.error(`gateway: could not release unspawned backend record: ${String(error)}`) }
+      }
       this.noteExit(backend.user, generation, true)
       return
     }
@@ -999,8 +1185,25 @@ export class Supervisor {
     const signal = (): void => {
       this.deferredStops.delete(backend.user)
       this.armExit(backend.user, generation, child)
+      const exit = this.exitGates.get(backend.user)
+      if (exit?.generation === generation) void exit.promise.then(confirmed => {
+        if (confirmed && this.exitGates.get(backend.user) === exit && stopId !== undefined) {
+          try {
+            this.assertRootIdentity()
+            if (exit.observed) {
+              const receipt = readStopHolds(this.config.tenantRoot).find(row => row.user === backend.user)
+              if (!receipt?.jobDrained || receipt.id !== stopId || receipt.pid !== child.pid) throw new Error('missing matching Job receipt')
+              endStopHold(this.config.tenantRoot, backend.user, stopId, undefined, receipt.version, true)
+            } else {
+              const version = confirmStopHold(this.config.tenantRoot, backend.user, stopId, child.pid!)
+              endStopHold(this.config.tenantRoot, backend.user, stopId, undefined, version)
+            }
+          }
+          catch (error) { console.error(`gateway: could not confirm stopped backend ${backend.user}: ${String(error)}`); return }
+          this.quiescing.delete(backend.user); this.stopIds.delete(backend.user)
+        }
+      })
       // Windows has no process group. Ask the runner to drain dsh first.
-      // taskkill happens only after a timeout or a non-graceful report.
       // SIGTERM is not an exit; armExit waits for one.
       try {
         if (supervisorPlatform() === 'win32') child.send({ type: 'tenant-stop', id: randomUUID() })
@@ -1010,6 +1213,7 @@ export class Supervisor {
       }
     }
     this.quiescing.add(backend.user)
+    this.stopIds.set(backend.user, stopId!)
     if ((this.shareHolds.get(backend.user) ?? 0) === 0) signal()
     else this.deferredStops.set(backend.user, signal)
   }
@@ -1043,51 +1247,86 @@ export class Supervisor {
   private armExit(user: string, generation: number, child: ChildProcess): void {
     if (this.exitGates.get(user)?.generation === generation) return
     const timeoutMs = this.backendExitWaitMs()
-    this.exitGates.set(user, { generation, promise: new Promise(resolve => {
+    const observed = this.observedRunners.has(child)
+    this.exitGates.set(user, { generation, runnerPid: child.pid, observed, promise: new Promise(resolve => {
       let settled = false
       let proved = false
-      let grace: NodeJS.Timeout | undefined
+      let failedProof = false
+      let failedSettle: NodeJS.Timeout | undefined
+      // The observer inherits stderr until its receipt is committed and the
+      // per-tenant lock is released. Close orders the read, never proves exit.
+      let streamsClosed = !observed
+      let exitObserved = child.exitCode != null || child.signalCode != null
+      let ipcDisconnected = false
       const finish = (exited: boolean): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        clearTimeout(grace)
-        if (!exited && supervisorPlatform() === 'win32' && child.pid !== undefined) killTree(child.pid)
+        clearTimeout(failedSettle)
+        // A numeric PID can be reused before Node observes exit. Preserve the
+        // stop hold instead of signalling an identity we no longer control.
         resolve(exited)
+      }
+      const finishIfComplete = (): void => {
+        if (exitObserved && proved) {
+          if (streamsClosed) finish(true)
+        } else if (exitObserved && (failedProof || ipcDisconnected) && streamsClosed) {
+          // A force-kill report is not a graceful proof. Still wait until this
+          // runner has exited and, on Windows, the observer has released stdio
+          // so Job drain can finish before callers treat the stop as settled.
+          finish(false)
+        }
       }
       const timer = setTimeout(() => { finish(false) }, timeoutMs)
       timer.unref()
       child.on('message', (message: unknown) => {
-        const proof = acceptedTreeExit(message)
+        const proof = acceptedTreeExit(message, process.platform === 'win32' && platformForTests === undefined)
         if (proof === undefined) return
-        if (proof.ok && proof.graceful) {
-          proved = true
-          if (child.exitCode != null || child.signalCode != null) finish(true)
+        if (!proof.ok || !proof.graceful) {
+          failedProof = true
+          finishIfComplete()
+          // The runner reports a failed tree exit, then exits within 200ms.
+          // Keep a short drain window, but do not sit on the full stop timeout
+          // when a fake or stuck runner never emits exit.
+          if (!settled) {
+            failedSettle = setTimeout(() => { finish(false) }, Math.min(timeoutMs, 1_000))
+            failedSettle.unref()
+          }
           return
         }
-        finish(false)
+        proved = true
+        finishIfComplete()
       })
       child.once('exit', () => {
-        // The exit close can be observed before the ipc message is parsed.
-        setImmediate(() => {
-          if (proved || settled) { finish(proved); return }
-          grace = setTimeout(() => { finish(false) }, 50)
-          grace.unref()
-        })
+        exitObserved = true
+        finishIfComplete()
       })
+      if (observed) child.once('close', () => {
+        streamsClosed = true
+        finishIfComplete()
+      })
+      child.once('disconnect', () => {
+        // Node emits disconnect after its receive queue has drained. It can
+        // precede exit, so retain it as state and wait for the process event
+        // when no proof has arrived. A proof plus exit is already sufficient.
+        ipcDisconnected = true
+        finishIfComplete()
+      })
+      finishIfComplete()
     }) })
   }
 }
 
 /** The runner sends this only after dsh has exited. Home deletion needs both flags. */
-function acceptedTreeExit(message: unknown): { readonly ok: boolean, readonly graceful: boolean } | undefined {
+function acceptedTreeExit(message: unknown, requireJob: boolean): { readonly ok: boolean, readonly graceful: boolean } | undefined {
   if (typeof message !== 'object' || message === null || Array.isArray(message)) {
     console.warn('gateway: ignored tenant ipc')
     return undefined
   }
   const row = message as Record<string, unknown>
   const codeOk = row.code === null || (typeof row.code === 'number' && Number.isInteger(row.code))
-  if (row.type !== 'tenant-tree-exit' || Object.keys(row).length !== 4
+  const jobProof = row.scope === 'win32-job-v1' && Object.keys(row).length === 5
+  if (row.type !== 'tenant-tree-exit' || (!jobProof && (requireJob || Object.keys(row).length !== 4))
     || typeof row.ok !== 'boolean' || typeof row.graceful !== 'boolean' || !codeOk) {
     console.warn('gateway: ignored tenant ipc')
     return undefined

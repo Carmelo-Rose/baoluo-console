@@ -1,6 +1,7 @@
 /** Read, validate, and apply immutable per-tenant gateway release assignments. */
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { isValidUsername } from './users.ts'
 
@@ -175,6 +176,41 @@ function sha256(path: string): string {
 function verifyFile(path: string, digest: string, label: string): void {
   const secure = assertSecurePath(path, label, 'file')!
   if (sha256(secure) !== digest) fail(`${label} SHA-256 does not match the registry`)
+}
+
+function optionalReleasePackage(from: string, releaseId: string, name: string, subpath = ''): string | undefined {
+  const lookup = createRequire(from).resolve
+  try { return lookup(name + subpath) }
+  catch (error) {
+    // A missing export target also raises MODULE_NOT_FOUND for an installed package.
+    if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND'
+      && !lookup.paths(name)?.some(dir => lstatOrMissing(join(dir, name)) !== undefined)) return undefined
+    fail(`release ${releaseId} ${name} cannot be resolved: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/**
+ * Check the installed Web provider without running release code in the Gateway.
+ * @param releaseId Registry identifier for operator diagnostics.
+ * @param release DSH installation selected for a Windows tenant.
+ * @returns The checked bundle path, or undefined if the optional provider is absent.
+ */
+export function validateWindowsTenantRuntime(
+  releaseId: string,
+  release: Pick<TenantRelease, 'cli' | 'repoRoot'>,
+): string | undefined {
+  const provider = '@deepseek-ai/dsh-cua-windows'
+  const web = optionalReleasePackage(release.cli, releaseId, '@deepseek-ai/dsh-web-app', '/package.json') ?? release.cli
+  const entry = optionalReleasePackage(web, releaseId, provider)
+  if (entry === undefined) return undefined
+  const label = `release ${releaseId} ${provider}`
+  if (!isWithin(release.repoRoot, entry)) fail(`${label} entry must be inside repoRoot`)
+  const bundle = assertSecurePath(entry, label, 'file')!
+  const marker = '/*! @dsh-capability cua-windows-gateway-deny-v2 */'
+  if (!readFileSync(bundle, 'utf8').split(/\r?\n/u).includes(marker)) {
+    fail(`${label} lacks the tenant generation desktop guard. Install a compatible Windows CUA bundle before launching this release.`)
+  }
+  return bundle
 }
 
 function assignment(value: unknown, label: string): TenantAssignment {
@@ -485,15 +521,24 @@ function validateResolvedArgs(args: readonly string[], release: TenantRelease): 
   }
 }
 
+function defaultTenantLaunch(input: TenantLaunchInput): TenantLaunch {
+  const cli = input.args[0]
+  if (process.platform === 'win32' && cli !== undefined) {
+    validateWindowsTenantRuntime('default', { cli: resolve(input.cwd, cli), repoRoot: input.cwd })
+  }
+  return { args: input.args, env: input.env, cwd: input.cwd }
+}
+
 /** Resolve one tenant launch; unassigned users keep the exact input argv/env/cwd. */
 export function resolveTenantLaunch(input: TenantLaunchInput): TenantLaunch {
   const registry = readTenantDeployments(input.deploymentsFile, { validateAssets: false })
-  if (registry === undefined) return { args: input.args, env: input.env, cwd: input.cwd }
+  if (registry === undefined) return defaultTenantLaunch(input)
   validateTenantIdentity(registry, input.tenantRoot, input.user, input.home)
   const selected = registry.assignments[input.user]
-  if (selected === undefined) return { args: input.args, env: input.env, cwd: input.cwd }
+  if (selected === undefined) return defaultTenantLaunch(input)
   const verified = validateTenantDeploymentAssets(registry, selected.releaseId, selected.policyRevision)
   const release = verified.releases[selected.releaseId]!
+  if (process.platform === 'win32') validateWindowsTenantRuntime(selected.releaseId, release)
   const policy = verified.policies[selected.policyRevision]!
   const releaseMarker = input.env.DSH_TENANT_RELEASE_ID
   const policyMarker = input.env.DSH_MODEL_POLICY_REVISION

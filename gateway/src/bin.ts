@@ -32,6 +32,8 @@ import { initializeModelPolicy } from './admin-models.ts'
 import { assertFeaturesComposed, loadFeatureCatalog } from './admin-features.ts'
 import { issueLoginCredentials, LOGIN_LINK_PATH } from './login-links.ts'
 import { ensureUser, loadUsers, upsertUser } from './users.ts'
+import { acquireTenantRoot } from './tenant-root-lease.ts'
+import { canonicalTenantRoot } from './luopan-holds.ts'
 
 const USAGE = `Baoluo Gateway
 
@@ -171,21 +173,30 @@ function listUsers(): number {
 }
 
 async function serve(): Promise<number> {
-  const config = loadGatewayConfig()
-  initializeModelPolicy(config)
-  // Before any backend spawns: a catalog row the composition lacks would leave
-  // a denied feature on, and a catalog edit must reach roles already saved.
-  const features = loadFeatureCatalog(config)
-  assertFeaturesComposed(config, features)
-  const secret = loadOrCreateSecret(config.secretFile)
-  const users = loadUsers(config.usersFile)
+  const loaded = loadGatewayConfig()
+  const lease = acquireTenantRoot(loaded.tenantRoot)
+  const config = { ...loaded, tenantRoot: lease.root }
+  let features: ReturnType<typeof loadFeatureCatalog>
+  let users: ReturnType<typeof loadUsers>
+  let gateway: Gateway
+  try {
+    if (canonicalTenantRoot(loaded.tenantRoot) !== lease.root) throw new Error('gateway tenant root alias changed')
+    lease.assertIdentity()
+    initializeModelPolicy(config)
+    // Before any backend spawns, verify the feature composition.
+    features = loadFeatureCatalog(config)
+    assertFeaturesComposed(config, features)
+    lease.assertIdentity()
+    const secret = loadOrCreateSecret(config.secretFile)
+    users = loadUsers(config.usersFile)
+    gateway = new Gateway(config, secret, lease)
+  } catch (error) { lease(); throw error }
   if (users.size === 0) {
     process.stderr.write(`gateway: warning — no users in ${config.usersFile}; nobody can sign in yet\n`)
   }
-  const gateway = new Gateway(config, secret)
   await gateway.listen()
   // Claim both listeners before regenerating shared deployment files.
-  try { syncGeneratedOverlays(config, features) }
+  try { lease.assertIdentity(); syncGeneratedOverlays(config, features) }
   catch (error) { gateway.close(); throw error }
   const shown = config.listenHost === '0.0.0.0' ? 'this machine\'s LAN address' : config.listenHost
   process.stdout.write(`gateway: listening on http://${config.listenHost}:${String(config.listenPort)} (share ${shown}:${String(config.listenPort)})\n`)
@@ -198,8 +209,11 @@ async function serve(): Promise<number> {
     // leave before the sockets are destroyed and the process exits.
     gateway.announceRestart()
     setTimeout(() => {
-      gateway.close()
-      process.exit(0)
+      try { gateway.close() } catch (error) {
+        console.error(`gateway: shutdown refused because a stop record could not be persisted: ${String(error)}`)
+        return
+      }
+      void gateway.awaitShutdown().finally(() => { process.exit(0) })
     }, 250)
   }
   process.on('SIGINT', () => { stop('SIGINT') })

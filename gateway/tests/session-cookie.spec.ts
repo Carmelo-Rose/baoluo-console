@@ -45,9 +45,8 @@ describe('gateway session lifetime', () => {
       const refused = await fetch(login, { headers: { cookie: `${GATEWAY_COOKIE}=${expired.value}` } })
       expect(refused.headers.get('set-cookie')).toBeNull()
     } finally {
-      gateway['supervisor'].shutdown()
-      gateway['server'].closeAllConnections()
-      await new Promise<void>((resolve) => { gateway['server'].close(() => { resolve() }) })
+      gateway.close()
+      await gateway.awaitShutdown()
       rmSync(root, { recursive: true, force: true })
     }
   })
@@ -78,9 +77,8 @@ describe('gateway status marker', () => {
       expect(deniedMethod.status).toBe(405)
       expect(deniedMethod.headers.get('allow')).toBe('GET, HEAD')
     } finally {
-      gateway['supervisor'].shutdown()
-      gateway['server'].closeAllConnections()
-      await new Promise<void>((resolve) => { gateway['server'].close(() => { resolve() }) })
+      gateway.close()
+      await gateway.awaitShutdown()
       rmSync(root, { recursive: true, force: true })
     }
   })

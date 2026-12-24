@@ -18,7 +18,7 @@ import { AdminAuthorizationError } from '../src/admin-authorization.ts'
 import {
   consoleRoleBases, createRole, deleteRole, type EntitlementCatalog, type EntitlementDraft,
   listRoles, loadConsoleState, loadEntitlementCatalog, renderRoleOverlay, resolveEntitlementSources,
-  saveConsoleState, syncGeneratedOverlays, toEntitlementDraft, validateEntitlements, writeRoleEntitlements,
+  saveConsoleState, syncGeneratedOverlays, toEntitlementDraft, validateEntitlements, writeRoleEntitlements, writeRoleFeatures,
 } from '../src/admin-entitlements.ts'
 import type { GatewayConfig } from '../src/config.ts'
 import { resolveRolePatches } from '../src/supervisor.ts'
@@ -447,6 +447,29 @@ describe('layering', () => {
 })
 
 describe('creating and deleting roles', () => {
+  it('enables report delivery for a derived role without changing its parent', () => {
+    const initial = deployment()
+    const config = { ...initial, featureCatalogFile: join(initial.consoleOverlayDir, 'features.yaml') }
+    writeFileSync(config.featureCatalogFile, 'features:\n  - id: luopan-report\n    kind: service\n    name: Reports\n    rows: [luopan-report, ui-luopan-report]\n')
+    writeRoleFeatures(config, 'ann', 'member', { 'luopan-report': false })
+    createRole(config, 'ann', 'report-recipient', 'member')
+    writeRoleFeatures(config, 'ann', 'report-recipient', { 'luopan-report': true })
+    const bases = consoleRoleBases(loadConsoleState(config))
+    const parent = resolveRolePatches(config, 'other', 'member', bases)
+    const child = resolveRolePatches(config, 'target', 'report-recipient', bases)
+    const parentOverlay = join(config.consoleOverlayDir, 'member.cordis.patch.yml')
+    const childOverlay = join(config.consoleOverlayDir, 'report-recipient.cordis.patch.yml')
+    expect(parent).toContain(parentOverlay)
+    expect(parent).not.toContain(childOverlay)
+    expect(child.indexOf(parentOverlay)).toBeLessThan(child.indexOf(childOverlay))
+    expect(loadCordisYaml(readFileSync(parentOverlay, 'utf8'))).toEqual([
+      { id: 'luopan-report', disabled: true }, { id: 'ui-luopan-report', disabled: true },
+    ])
+    expect(loadCordisYaml(readFileSync(childOverlay, 'utf8'))).toEqual([
+      { id: 'luopan-report', disabled: false }, { id: 'ui-luopan-report', disabled: false },
+    ])
+  })
+
   it('creates a role by copying an existing one and inherits its overlays', () => {
     const config = deployment()
     createRole(config, 'ann', 'intern', 'member')
