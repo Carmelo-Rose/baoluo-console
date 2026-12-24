@@ -37,6 +37,6 @@ npm test
 ## 接入与范围
 
 - 可在启动 Vite 前设置 BAOLUO_API 指向获授权的本地 Console 后端。保留后端登录、同源及 WebSocket 来源校验。指向真实服务后，成员、角色、项目操作可能写入真实数据。前端菜单可见性不能替代后端授权。
-- 生产构建输出到 ../console/web/react/，静态资源前缀为 /static/react/。`npm run build:static` 会把该入口发布为默认 `console/web/index.html`。本地 `npm run dev` 仍在站点根路径预览。
+- 生产构建输出到 ../console/web/react/，静态资源前缀为 /static/react/。`npm run build:static` 会把该入口发布为默认 `console/web/index.html`。本地 `npm run dev` 仍在站点根路径预览；`npm run preview` 读取同一份生产构建，可打开 [http://127.0.0.1:4186/](http://127.0.0.1:4186/) 或 `/static/react/`。
 - 旧版 Vue 源码与 `console/web/arco/` 完整保留，通过 `/vue` 作为替补入口。`console/web/release-viewer/` 不得被构建脚本清空。
 - 本版覆盖工作台、成员、角色、使用分析、平台消费（含日志明细）、内容运营、模型、设置与管理员页面。

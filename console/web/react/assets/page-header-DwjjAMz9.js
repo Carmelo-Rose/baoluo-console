@@ -1,0 +1,1 @@
+import{gt as e}from"./index-Ccc-uOl6.js";var t=e();function n({title:e,actions:n}){return t.jsxs(`div`,{className:`flex min-h-8 flex-wrap items-center justify-between gap-3`,children:[t.jsx(`h1`,{className:`text-[20px] leading-7 font-semibold tracking-tight`,children:e}),n?t.jsx(`div`,{className:`flex flex-wrap items-center gap-2`,children:n}):null]})}export{n as t};

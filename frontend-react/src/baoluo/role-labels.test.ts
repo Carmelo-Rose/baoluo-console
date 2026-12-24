@@ -18,6 +18,7 @@ describe('displayRoleName', () => {
   })
   it('falls back to the original id for unknown custom roles', () => {
     expect(displayRoleName('ops-lead')).toBe('ops-lead')
+    expect(displayRoleName('finance')).toBe('finance')
   })
   it('uses backend role labels when callers omit the map', () => {
     const labels = readRoleLabelsFromBackend(

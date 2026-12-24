@@ -91,3 +91,22 @@ export function pageCount(total: number, pageSize: number) {
   if (pageSize <= 0) return 1
   return Math.max(1, Math.ceil(total / pageSize))
 }
+
+export type LogsLoadState<T> = {
+  key: string
+  data: T | null
+  error: string
+}
+
+/** Keep the last successful payload while a newer logs request is in flight. */
+export function visibleLogsLoad<T>(
+  result: LogsLoadState<T> | null,
+  requestKey: string
+): { data: T | null; error: string; loading: boolean } {
+  const matched = result?.key === requestKey
+  return {
+    data: result?.data ?? null,
+    error: matched ? (result?.error ?? '') : '',
+    loading: !matched,
+  }
+}

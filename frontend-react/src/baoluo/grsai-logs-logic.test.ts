@@ -7,6 +7,7 @@ import {
   pageCount,
   readLogView,
   resultLabel,
+  visibleLogsLoad,
 } from './grsai-logs-logic'
 
 describe('grsai logs helpers', () => {
@@ -95,5 +96,28 @@ describe('grsai logs helpers', () => {
       '失败',
       '超时',
     ])
+  })
+
+  it('keeps the previous logs payload while a newer request is loading', () => {
+    const previous = {
+      key: 'old',
+      data: { total: 189, models: ['gpt-image-2.5'] },
+      error: '',
+    }
+    expect(visibleLogsLoad(previous, 'new')).toEqual({
+      data: previous.data,
+      error: '',
+      loading: true,
+    })
+    expect(visibleLogsLoad(previous, 'old')).toEqual({
+      data: previous.data,
+      error: '',
+      loading: false,
+    })
+    expect(visibleLogsLoad(null, 'new')).toEqual({
+      data: null,
+      error: '',
+      loading: true,
+    })
   })
 })

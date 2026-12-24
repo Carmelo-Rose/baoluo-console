@@ -93,8 +93,7 @@ def role_payload():
         if entry['base']: result['base']=entry['base']
         roles.append(result)
     return dict(users=state['users'],roles=roles,features=FEATURES,defaultRole='member',adminRoles=['admin'],
-                writable=True,catalogReady=True,catalog=dict(keys=CATALOG),
-                labels=dict(admin='管理员',designer='设计师',member='普通成员',finance='财务'))
+                writable=True,catalogReady=True,catalog=dict(keys=CATALOG))
 
 def mark(action,target,summary):
     state['revision']+=1

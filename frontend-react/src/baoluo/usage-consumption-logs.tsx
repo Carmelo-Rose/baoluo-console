@@ -46,6 +46,7 @@ import {
   readLogView,
   resultLabel,
   resultTone,
+  visibleLogsLoad,
   type LogOrder,
   type LogSort,
 } from './grsai-logs-logic'
@@ -83,10 +84,7 @@ export function ConsumptionLogs() {
     order,
     reload,
   ].join('/')
-  const current = result?.key === requestKey ? result : null
-  const data = current?.data ?? null
-  const error = current?.error ?? ''
-  const loading = !current
+  const { data, error, loading } = visibleLogsLoad(result, requestKey)
   const rate = data?.creditsPerYuan ?? 20000
 
   useEffect(() => {
@@ -108,18 +106,22 @@ export function ConsumptionLogs() {
       .then((payload) => {
         if (controller.signal.aborted) return
         if (!payload || !Array.isArray(payload.rows) || !payload.summary) {
-          setResult({ key: requestKey, data: null, error: '日志格式异常' })
+          setResult((prev) => ({
+            key: requestKey,
+            data: prev?.data ?? null,
+            error: '日志格式异常',
+          }))
           return
         }
         setResult({ key: requestKey, data: payload, error: '' })
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return
-        setResult({
+        setResult((prev) => ({
           key: requestKey,
-          data: null,
+          data: prev?.data ?? null,
           error: cause instanceof Error ? cause.message : '日志读取失败',
-        })
+        }))
       })
     return () => controller.abort()
   }, [
