@@ -9,7 +9,6 @@ import {
 import { api, useConsole } from '@/baoluo/core'
 import {
   Activity,
-  Box,
   RefreshCw,
   Search,
   Terminal,
@@ -17,7 +16,6 @@ import {
   Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -44,6 +42,8 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { StatusTag } from '@/components/status-tag'
+import { DataPagination } from '@/components/data-pagination'
+import { useClientPagination } from '@/hooks/use-client-pagination'
 import { displayRoleName } from './role-labels'
 import { prioritizeProjects } from './project-order'
 import { tenantMatchesStatus } from './tenant-status'
@@ -77,14 +77,11 @@ const time = (value?: string | number | null, zone?: string) => {
 }
 function PageHeading({
   title,
-  description,
   refresh,
 }: {
   title: string
-  description: string
   refresh: () => void
 }) {
-  void description
   return (
     <div className='flex min-h-8 flex-wrap items-center justify-between gap-3'>
       <h1 className='text-[20px] leading-7 font-semibold tracking-tight'>
@@ -162,7 +159,7 @@ function Filter({
       aria-label={label}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className='h-9 rounded-md border bg-background px-3 text-sm shadow-xs'
+      className='h-9 rounded-md border border-input bg-input-bg px-3 text-sm shadow-xs'
     >
       <option value=''>{label}</option>
       {options.map((o) => (
@@ -177,16 +174,14 @@ function DataTable({
   headers,
   rows,
   empty = '暂无匹配记录',
-  pageSize = 20,
+  resetKey = '',
 }: {
   headers: string[]
   rows: { key: string; cells: ReactNode[] }[]
   empty?: string
-  pageSize?: number
+  resetKey?: string
 }) {
-  const [page, setPage] = useState(0)
-  const pages = Math.max(1, Math.ceil(rows.length / pageSize))
-  const current = Math.min(page, pages - 1)
+  const pager = useClientPagination(rows, { resetKey })
   return (
     <div className='space-y-3'>
       <Table>
@@ -198,7 +193,7 @@ function DataTable({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.slice(current * pageSize, (current + 1) * pageSize).map((r) => (
+          {pager.pageRows.map((r) => (
             <TableRow key={r.key}>
               {r.cells.map((c, i) => (
                 <TableCell key={i} className='whitespace-normal'>
@@ -219,29 +214,13 @@ function DataTable({
           )}
         </TableBody>
       </Table>
-      {pages > 1 && (
-        <div className='flex items-center justify-end gap-3 text-sm text-muted-foreground'>
-          <span>
-            第 {current + 1} / {pages} 页 · 共 {rows.length} 条
-          </span>
-          <Button
-            size='sm'
-            variant='outline'
-            disabled={!current}
-            onClick={() => setPage(current - 1)}
-          >
-            上一页
-          </Button>
-          <Button
-            size='sm'
-            variant='outline'
-            disabled={current + 1 >= pages}
-            onClick={() => setPage(current + 1)}
-          >
-            下一页
-          </Button>
-        </div>
-      )}
+      <DataPagination
+        total={pager.total}
+        page={pager.page}
+        pageSize={pager.pageSize}
+        onPageChange={pager.setPage}
+        onPageSizeChange={pager.setPageSize}
+      />
     </div>
   )
 }
@@ -322,7 +301,7 @@ function LogDialog({
               {target.title}
             </span>
           </DialogTitle>
-          <DialogDescription>最近日志与实时输出</DialogDescription>
+          <DialogDescription className='sr-only'>服务日志</DialogDescription>
         </DialogHeader>
         {error && <Notice>{error}</Notice>}
         <pre
@@ -483,11 +462,7 @@ function Projects({ store, confirm, logs }: { store: ConsoleData } & Actions) {
   }
   return (
     <>
-      <PageHeading
-        title='项目服务'
-        description='查看服务用途、主机状态与运行日志。'
-        refresh={() => void store.refresh()}
-      />
+      <PageHeading title='项目服务' refresh={() => void store.refresh()} />
       <Notice>{store.errors.projects || store.errors.hosts}</Notice>
       <div className='flex flex-wrap gap-2'>
         {store.hosts.map((h) => (
@@ -523,111 +498,98 @@ function Projects({ store, confirm, logs }: { store: ConsoleData } & Actions) {
               {rows.length} 个服务
             </span>
           </div>
-          {groups.map((group) => {
-            const items = rows.filter((p) => purpose(p)[0] === group)
-            if (!items.length) return null
-            return (
-              <section key={group} className='space-y-2'>
-                <h2 className='flex items-center gap-2 text-sm font-semibold'>
-                  <Box className='size-4 text-muted-foreground' />
-                  {group}
-                  <span className='font-normal text-muted-foreground'>
-                    {items.length} 项
-                  </span>
-                </h2>
-                <DataTable
-                  pageSize={100}
-                  headers={['服务 / 用途', '主机', '状态', '操作']}
-                  rows={items.map((p) => {
-                    const running = ['running', 'conflict'].includes(p.status)
-                    const manageable =
-                      p.manage === 'own' &&
-                      p.host_online &&
-                      p.status !== 'starting'
-                    return {
-                      key: p.id,
-                      cells: [
-                        <div key='name'>
-                          <div className='font-medium'>{projectName(p)}</div>
-                          <div className='text-xs text-muted-foreground'>
-                            {purpose(p)[1]} · {p.port ? ':' + p.port : '无端口'}
-                          </div>
-                        </div>,
-                        hostName(p.host),
-                        <div key='status' className='flex flex-wrap gap-1'>
-                          <StateBadge tone={projectTone(p)}>
-                            {projectState(p)}
-                          </StateBadge>
-                          {p.manage !== 'own' && (
-                            <Badge variant='outline'>仅观察</Badge>
-                          )}
-                        </div>,
-                        <div key='actions' className='flex flex-wrap gap-1'>
-                          {p.manage === 'own' &&
-                            (running ? (
-                              <>
-                                <Button
-                                  size='sm'
-                                  variant='outline'
-                                  disabled={!manageable || store.preview}
-                                  onClick={() => change(p, 'stop')}
-                                >
-                                  停止
-                                </Button>
-                                <Button
-                                  size='sm'
-                                  variant='outline'
-                                  disabled={!manageable || store.preview}
-                                  onClick={() => change(p, 'restart')}
-                                >
-                                  重启
-                                </Button>
-                              </>
-                            ) : (
-                              <Button
-                                size='sm'
-                                variant='outline'
-                                disabled={!manageable || store.preview}
-                                onClick={() => change(p, 'start')}
-                              >
-                                启动
-                              </Button>
-                            ))}
+          <DataTable
+            resetKey={`${query}|${host}|${status}`}
+            headers={['服务', '用途', '主机', '状态', '操作']}
+            empty='没有匹配的服务'
+            rows={[...rows]
+              .sort(
+                (a, b) =>
+                  groups.indexOf(purpose(a)[0]) - groups.indexOf(purpose(b)[0])
+              )
+              .map((p) => {
+                const running = ['running', 'conflict'].includes(p.status)
+                const manageable =
+                  p.manage === 'own' &&
+                  p.host_online &&
+                  p.status !== 'starting'
+                return {
+                  key: p.id,
+                  cells: [
+                    <div key='name'>
+                      <div className='font-medium'>{projectName(p)}</div>
+                      <div className='text-xs text-muted-foreground'>
+                        {p.port ? ':' + p.port : '无端口'}
+                      </div>
+                    </div>,
+                    purpose(p)[0] + ' · ' + purpose(p)[1],
+                    hostName(p.host),
+                    <div key='status' className='flex flex-wrap gap-1'>
+                      <StateBadge tone={projectTone(p)}>
+                        {projectState(p)}
+                      </StateBadge>
+                      {p.manage !== 'own' && (
+                        <StatusTag>仅观察</StatusTag>
+                      )}
+                    </div>,
+                    <div key='actions' className='flex flex-wrap gap-1'>
+                      {p.manage === 'own' &&
+                        (running ? (
+                          <>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              disabled={!manageable || store.preview}
+                              onClick={() => change(p, 'stop')}
+                            >
+                              停止
+                            </Button>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              disabled={!manageable || store.preview}
+                              onClick={() => change(p, 'restart')}
+                            >
+                              重启
+                            </Button>
+                          </>
+                        ) : (
                           <Button
                             size='sm'
-                            variant='ghost'
-                            disabled={!p.host_online}
-                            onClick={() =>
-                              logs({
-                                kind: 'project',
-                                id: p.id,
-                                title: projectName(p) + ' · 日志',
-                              })
-                            }
+                            variant='outline'
+                            disabled={!manageable || store.preview}
+                            onClick={() => change(p, 'start')}
                           >
-                            <Terminal />
-                            日志
+                            启动
                           </Button>
-                          <Button
-                            size='sm'
-                            variant='ghost'
-                            onClick={() => setDetail(p.id)}
-                          >
-                            详情
-                          </Button>
-                        </div>,
-                      ],
-                    }
-                  })}
-                />
-              </section>
-            )
-          })}
-          {!rows.length && (
-            <p className='py-8 text-center text-sm text-muted-foreground'>
-              没有匹配的服务
-            </p>
-          )}
+                        ))}
+                      <Button
+                        size='sm'
+                        variant='ghost'
+                        disabled={!p.host_online}
+                        onClick={() =>
+                          logs({
+                            kind: 'project',
+                            id: p.id,
+                            title: projectName(p) + ' · 日志',
+                          })
+                        }
+                      >
+                        <Terminal />
+                        日志
+                      </Button>
+                      <Button
+                        size='sm'
+                        variant='ghost'
+                        onClick={() => setDetail(p.id)}
+                      >
+                        详情
+                      </Button>
+                    </div>,
+                  ],
+                }
+              })}
+          />
         </CardContent>
       </Card>
       <Dialog
@@ -714,21 +676,14 @@ function Tenants({
   return (
     <>
       {embedded ? (
-        <div className='flex flex-wrap items-center justify-between gap-3'>
-          <p className='text-sm text-muted-foreground'>
-            查看成员后端的连接、进程与配置状态。
-          </p>
+        <div className='flex flex-wrap items-center justify-end gap-3'>
           <Button variant='outline' onClick={() => void store.refresh()}>
             <RefreshCw />
             刷新
           </Button>
         </div>
       ) : (
-        <PageHeading
-          title='租户状态'
-          description='查看成员后端的连接、进程与配置状态。'
-          refresh={() => void store.refresh()}
-        />
+        <PageHeading title='租户状态' refresh={() => void store.refresh()} />
       )}
       <Notice>{store.errors.gateway}</Notice>
       {gateway && (
@@ -809,6 +764,7 @@ function Tenants({
                 />
               </div>
               <DataTable
+                resetKey={`${query}|${status}`}
                 headers={[
                   '成员',
                   '角色',
@@ -927,11 +883,7 @@ function Tasks({ store }: { store: ConsoleData }) {
   )
   return (
     <>
-      <PageHeading
-        title='计划任务'
-        description='查看代理采集的 Windows 计划任务。本页只读。'
-        refresh={() => void store.refresh()}
-      />
+      <PageHeading title='计划任务' refresh={() => void store.refresh()} />
       <Notice>{store.errors.tasks}</Notice>
       <Card>
         <CardContent className='space-y-4 pt-6'>
@@ -952,6 +904,7 @@ function Tasks({ store }: { store: ConsoleData }) {
             </span>
           </div>
           <DataTable
+            resetKey={`${query}|${host}`}
             headers={[
               '任务',
               '主机',
@@ -968,9 +921,9 @@ function Tasks({ store }: { store: ConsoleData }) {
                   <div className='text-xs text-muted-foreground'>{t.Path}</div>
                 </div>,
                 store.hosts.find((h) => h.id === t.host)?.name || t.host,
-                <Badge key='state' variant='outline'>
+                <StatusTag key='state'>
                   {taskStates[t.State] || t.State || '—'}
-                </Badge>,
+                </StatusTag>,
                 <StateBadge
                   key='result'
                   tone={
@@ -1067,11 +1020,7 @@ function Audit({ store }: { store: ConsoleData }) {
   )
   return (
     <>
-      <PageHeading
-        title='操作记录'
-        description='统一查看 Baoluo 管理操作与项目运维历史。'
-        refresh={() => void store.refresh()}
-      />
+      <PageHeading title='操作记录' refresh={() => void store.refresh()} />
       <Notice>
         {(store.errors.audit || store.errors.operations) &&
           '部分记录暂时不可用：' +
@@ -1096,6 +1045,7 @@ function Audit({ store }: { store: ConsoleData }) {
             />
           </div>
           <DataTable
+            resetKey={`${query}|${source}`}
             headers={['时间', '操作者', '动作', '对象', '说明', '来源', '结果']}
             rows={rows.map((r) => ({
               key: r.key,
@@ -1107,9 +1057,7 @@ function Audit({ store }: { store: ConsoleData }) {
                 <span key='summary' className='block max-w-sm break-words'>
                   {r.summary || '—'}
                 </span>,
-                <Badge key='source' variant='outline'>
-                  {r.source}
-                </Badge>,
+                <StatusTag key='source'>{r.source}</StatusTag>,
                 <StateBadge
                   key='result'
                   tone={
@@ -1251,7 +1199,6 @@ function ProxyHealth({
     <>
       <PageHeading
         title='代理健康'
-        description='查看库登记与圣何塞真实出口的检测结果。时间为北京时间。'
         refresh={() => {
           setLoading(true)
           void load()
@@ -1268,9 +1215,6 @@ function ProxyHealth({
       <Card>
         <CardHeader>
           <CardTitle>库登记（当前）</CardTitle>
-          <CardDescription>
-            对比 ip-api、ipinfo 和 ip.guide 的结果。
-          </CardDescription>
         </CardHeader>
         <CardContent className='space-y-4'>
           {runtime && (
@@ -1327,7 +1271,6 @@ function ProxyHealth({
       <Card>
         <CardHeader>
           <CardTitle>真实出口（当前，仅圣何塞）</CardTitle>
-          <CardDescription>检查出口位置及 Claude 响应。</CardDescription>
         </CardHeader>
         <CardContent className='space-y-4'>
           {runtime && (
@@ -1390,7 +1333,6 @@ function ProxyHealth({
               '相对上一段',
               '持续',
             ]}
-            pageSize={15}
             empty='暂无变更记录'
             rows={changes.map((c) => ({
               key: c.id,

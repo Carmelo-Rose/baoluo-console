@@ -296,7 +296,9 @@ export function Workspace() {
             <SidebarMenuItem>
               <SidebarMenuButton
                 size='lg'
-                onClick={() => go(flat[0]?.url || '/overview')}
+                className='pointer-events-none cursor-default hover:bg-transparent hover:text-sidebar-foreground active:bg-transparent'
+                tabIndex={-1}
+                aria-disabled
               >
                 <span className='grid size-8 shrink-0 place-items-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground'>
                   <Brand className='size-4' />

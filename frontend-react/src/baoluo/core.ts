@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, useSyncExternalStore } from 'react'
 import { api, send, ApiError } from '../../../frontend/src/api'
+import { archiveFromRoute } from './member-drawer-nav'
 import type {
   Host,
   Project,
@@ -47,8 +48,9 @@ export function setParams(p: Record<string, string>) {
   window.dispatchEvent(new Event('hashchange'))
 }
 export function openMember(user: string, tab: string) {
-  const params = new URLSearchParams(route().split('?')[1])
-  params.set('from', route())
+  const from = archiveFromRoute(route())
+  const params = new URLSearchParams(from.split('?')[1])
+  params.set('from', from)
   params.set('tab', tab)
   params.set('scroll', String(window.scrollY))
   go('/member/' + encodeURIComponent(user) + '?' + params)

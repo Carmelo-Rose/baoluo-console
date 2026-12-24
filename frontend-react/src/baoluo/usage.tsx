@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { openMember, send, setParams, useConsole, useParams } from '@/baoluo/core'
+import { send, setParams, useConsole, useParams } from '@/baoluo/core'
 import { toast } from 'sonner'
 import {
   ArrowUpDown,
@@ -50,6 +50,9 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageHeader } from '@/components/page-header'
 import { StatusTag } from '@/components/status-tag'
+import { DataPagination } from '@/components/data-pagination'
+import { useClientPagination } from '@/hooks/use-client-pagination'
+import { clampPage } from '@/lib/pagination'
 import {
   categoryShare,
   compareDelta,
@@ -113,7 +116,9 @@ function PeriodPicker({
   return (
     <Select
       value={String(value)}
-      onValueChange={(next) => setParams({ [param]: next })}
+      onValueChange={(next) =>
+        setParams({ [param]: next, ...(param === 'usageRange' ? { usagePage: '' } : {}) })
+      }
     >
       <SelectTrigger aria-label='统计周期'>
         <SelectValue />
@@ -275,6 +280,7 @@ export function UsagePage() {
   const [starting, setStarting] = useState(false)
   const [detailUser, setDetailUser] = useState<string | null>(null)
   const [rankKind, setRankKind] = useState<RankKind>('tool')
+  const [usagePageSize, setUsagePageSize] = useState(20)
   useEffect(() => {
     if (!usage?.status.running) return
     const timer = window.setInterval(() => void refresh(), 2000)
@@ -329,7 +335,19 @@ export function UsagePage() {
     [rows, search, safeFocus, sort, direction]
   )
   const trend = report ? dailyTrend(report, days) : []
-  const ranks = rankByKind(rows, rankKind, 12)
+  const ranks = rankByKind(rows, rankKind, Number.MAX_SAFE_INTEGER)
+  const rankPager = useClientPagination(ranks, {
+    resetKey: `${rankKind}|${span}`,
+  })
+  const usagePage = clampPage(
+    Number(params.get('usagePage')) || 1,
+    visible.length,
+    usagePageSize
+  )
+  const pagedMembers = visible.slice(
+    (usagePage - 1) * usagePageSize,
+    usagePage * usagePageSize
+  )
   const imageModels = categoryShare(rows, 'image2Model')
   const imageRatios = categoryShare(rows, 'image2Ratio')
   const productTemplates = categoryShare(rows, 'productTemplate')
@@ -340,6 +358,7 @@ export function UsagePage() {
     setParams({
       usageSort: key,
       usageDir: sort === key && direction === 'desc' ? 'asc' : 'desc',
+      usagePage: '',
     })
   }
   function exportCsv() {
@@ -432,9 +451,7 @@ export function UsagePage() {
           <Card>
             <CardHeader>
               <CardTitle>全站每日趋势</CardTitle>
-              <CardDescription>
-                按上海日期汇总活跃成员、对话轮次、出图、生图失败、工具调用与出错。
-              </CardDescription>
+              <CardDescription>上海日期</CardDescription>
             </CardHeader>
             <CardContent className='h-64'>
               <ResponsiveContainer width='100%' height='100%'>
@@ -456,7 +473,6 @@ export function UsagePage() {
           <Card>
             <CardHeader>
               <CardTitle>功能 / 技能 / 界面点击排行</CardTitle>
-              <CardDescription>调用次数、使用人数与出错率均来自扫描结果。</CardDescription>
             </CardHeader>
             <CardContent className='space-y-4'>
               <Tabs value={rankKind} onValueChange={(value) => setRankKind(value as RankKind)}>
@@ -478,7 +494,7 @@ export function UsagePage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {ranks.map((item) => (
+                  {rankPager.pageRows.map((item) => (
                     <TableRow key={item.id}>
                       <TableCell>{item.label}</TableCell>
                       <TableCell className='tabular-nums'>{formatCount(item.count)}</TableCell>
@@ -493,6 +509,13 @@ export function UsagePage() {
               {!ranks.length && (
                 <p className='text-sm text-muted-foreground'>所选周期没有该类调用记录</p>
               )}
+              <DataPagination
+                total={rankPager.total}
+                page={rankPager.page}
+                pageSize={rankPager.pageSize}
+                onPageChange={rankPager.setPage}
+                onPageSizeChange={rankPager.setPageSize}
+              />
             </CardContent>
           </Card>
           <div className='grid gap-3 lg:grid-cols-2'>
@@ -547,16 +570,13 @@ export function UsagePage() {
           <Card>
             <CardHeader>
               <CardTitle>成员核心总表</CardTitle>
-              <CardDescription>
-                合并活跃、产出与生图指标。可搜索、排序，并一键筛出沉默或高报错成员。
-              </CardDescription>
             </CardHeader>
             <CardContent className='space-y-4'>
               <div className='flex flex-wrap items-center gap-2'>
                 <Button
                   size='sm'
                   variant={safeFocus === 'all' ? 'default' : 'outline'}
-                  onClick={() => setParams({ usageFocus: '' })}
+                  onClick={() => setParams({ usageFocus: '', usagePage: '' })}
                 >
                   全部成员
                 </Button>
@@ -564,7 +584,10 @@ export function UsagePage() {
                   size='sm'
                   variant={safeFocus === 'silent' ? 'default' : 'outline'}
                   onClick={() =>
-                    setParams({ usageFocus: safeFocus === 'silent' ? '' : 'silent' })
+                    setParams({
+                      usageFocus: safeFocus === 'silent' ? '' : 'silent',
+                      usagePage: '',
+                    })
                   }
                 >
                   沉默成员
@@ -573,7 +596,10 @@ export function UsagePage() {
                   size='sm'
                   variant={safeFocus === 'errors' ? 'default' : 'outline'}
                   onClick={() =>
-                    setParams({ usageFocus: safeFocus === 'errors' ? '' : 'errors' })
+                    setParams({
+                      usageFocus: safeFocus === 'errors' ? '' : 'errors',
+                      usagePage: '',
+                    })
                   }
                 >
                   高报错成员
@@ -584,7 +610,9 @@ export function UsagePage() {
                     className='pl-9'
                     placeholder='搜索成员、账号或角色'
                     value={search}
-                    onChange={(event) => setParams({ usageSearch: event.target.value })}
+                    onChange={(event) =>
+                      setParams({ usageSearch: event.target.value, usagePage: '' })
+                    }
                   />
                 </div>
               </div>
@@ -616,7 +644,7 @@ export function UsagePage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {visible.map((row) => (
+                    {pagedMembers.map((row) => (
                       <TableRow key={row.user}>
                         <TableCell>
                           <div className='flex items-center gap-2'>
@@ -624,7 +652,7 @@ export function UsagePage() {
                               <Button
                                 variant='link'
                                 className='h-auto p-0 font-medium'
-                                onClick={() => openMember(row.user, 'usage')}
+                                onClick={() => setDetailUser(row.user)}
                               >
                                 {row.name}
                               </Button>
@@ -675,11 +703,22 @@ export function UsagePage() {
                   没有匹配的成员
                 </p>
               )}
+              <DataPagination
+                total={visible.length}
+                page={usagePage}
+                pageSize={usagePageSize}
+                onPageChange={(page) =>
+                  setParams({ usagePage: page <= 1 ? '' : String(page) })
+                }
+                onPageSizeChange={(size) => {
+                  setUsagePageSize(size)
+                  setParams({ usagePage: '' })
+                }}
+              />
             </CardContent>
           </Card>
           <p className='text-xs text-muted-foreground'>
             报告生成于 {formatMs(report.generatedAt)}
-            。未采集 Token、对话费用或按小时粒度，页面不展示这些指标。
             {!prior ? ' 当前周期无法计算环比。' : ''}
           </p>
         </>
@@ -688,9 +727,7 @@ export function UsagePage() {
         <SheetContent className='w-full overflow-y-auto sm:max-w-lg'>
           <SheetHeader>
             <SheetTitle>{detail ? `${detail.name}的使用明细` : '使用明细'}</SheetTitle>
-            <SheetDescription>
-              首次/最近活跃、对话模型、生图比例与模型、套图模板/范围、剪辑模式。
-            </SheetDescription>
+            <SheetDescription className='sr-only'>使用明细</SheetDescription>
           </SheetHeader>
           <div className='px-4 pb-6'>
             {detail ? <MemberDetail row={detail} now={now} /> : null}

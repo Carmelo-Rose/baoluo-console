@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react'
 import { api, go } from '@/baoluo/core'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { StatusTag } from '@/components/status-tag'
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -91,9 +90,6 @@ export function MemberPermissions({
         <CardHeader className='flex flex-row flex-wrap items-start justify-between gap-3'>
           <div>
             <CardTitle>角色权限</CardTitle>
-            <CardDescription className='mt-1'>
-              成员通过当前角色获得功能权限与配额。
-            </CardDescription>
           </div>
           <Button
             variant='outline'
@@ -116,8 +112,8 @@ export function MemberPermissions({
           ) : (
             <>
               <div className='mb-4 flex flex-wrap items-center gap-2'>
-                <Badge variant='secondary'>{displayRoleName(role.name)}</Badge>
-                {role.isAdmin && <Badge variant='outline'>业务管理员</Badge>}
+                <StatusTag>{displayRoleName(role.name)}</StatusTag>
+                {role.isAdmin && <StatusTag>业务管理员</StatusTag>}
               </div>
               <div className='divide-y rounded-lg border'>
                 {data.features.map((feature) => {
@@ -137,12 +133,13 @@ export function MemberPermissions({
                         </p>
                       </div>
                       <div className='shrink-0 text-end'>
-                        <Badge
-                          variant='outline'
-                          className={
-                            enabled
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-muted-foreground'
+                        <StatusTag
+                          tone={
+                            state?.partial
+                              ? 'warning'
+                              : enabled
+                                ? 'success'
+                                : 'muted'
                           }
                         >
                           {state?.partial
@@ -150,7 +147,7 @@ export function MemberPermissions({
                             : enabled
                               ? '开启'
                               : '关闭'}
-                        </Badge>
+                        </StatusTag>
                         <div className='mt-1 text-xs text-muted-foreground'>
                           {layer(state?.source?.layer)}
                         </div>
@@ -171,7 +168,6 @@ export function MemberPermissions({
       <Card>
         <CardHeader>
           <CardTitle>权益与每日配额</CardTitle>
-          <CardDescription>显示角色配置计算后的有效值及来源。</CardDescription>
         </CardHeader>
         <CardContent className='space-y-3'>
           {!role || !effective ? (
@@ -227,9 +223,6 @@ export function MemberPermissions({
         <CardHeader className='flex flex-row flex-wrap items-start justify-between gap-3'>
           <div>
             <CardTitle>对话模型授权</CardTitle>
-            <CardDescription className='mt-1'>
-              成员自选开通状态及模型回退顺序。
-            </CardDescription>
           </div>
           <Button
             variant='outline'
@@ -266,10 +259,10 @@ export function MemberPermissions({
           ) : (
             <>
               <div className='flex flex-wrap gap-2'>
-                <Badge variant='secondary'>自选已开通</Badge>
-                <Badge variant='outline'>
+                <StatusTag tone='success'>自选已开通</StatusTag>
+                <StatusTag>
                   {entry.models === null ? '继承全局列表' : '独立列表'}
-                </Badge>
+                </StatusTag>
               </div>
               {allowed.length ? (
                 <ol className='list-inside list-decimal space-y-1 text-sm'>
@@ -277,7 +270,7 @@ export function MemberPermissions({
                     <li key={routeName(route) + index}>
                       {routeName(route)}{' '}
                       {defaultModel && routeEqual(route, defaultModel) && (
-                        <Badge variant='outline'>默认</Badge>
+                        <StatusTag>默认</StatusTag>
                       )}
                     </li>
                   ))}

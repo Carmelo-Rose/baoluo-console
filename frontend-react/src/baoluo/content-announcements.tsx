@@ -15,6 +15,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusTag } from '@/components/status-tag'
+import { DataPagination } from '@/components/data-pagination'
+import { useClientPagination } from '@/hooks/use-client-pagination'
 import {
   ANNOUNCEMENT_BASE,
   MEDIA_ACCEPT,
@@ -69,7 +71,7 @@ import { ContentHead, Empty, Notice } from './content-ui'
 import { ApiError, api, send, setParams, useParams } from './core'
 
 const selectClass =
-  'h-9 rounded-md border bg-background px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50'
+  'h-9 rounded-md border border-input bg-input-bg px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
 function errorStatus(cause: unknown) {
   return cause instanceof ApiError ? cause.status : 0
@@ -182,7 +184,10 @@ export function AnnouncementContent() {
 
   const doc = versions.find((item) => item.date === day) || null
   const active = doc?.items.find((item) => item.id === focus) || null
-  const releases = versions.filter((item) => !isStudio(item))
+  const releases = versions
+    .filter((item) => !isStudio(item))
+    .slice()
+    .sort((a, b) => b.date.localeCompare(a.date))
   const studios = versions.filter(isStudio)
   const ready = useMemo(
     () => readyClips(versions, receipts),
@@ -584,12 +589,19 @@ export function AnnouncementContent() {
     if (assetFilter === '图片') return !isVideoAsset(asset)
     return true
   })
+  const readyRows = ready.filter((row) => showPublished || !row.dates.length)
+  const readyPager = useClientPagination(readyRows, {
+    resetKey: String(showPublished),
+  })
+  const releasePager = useClientPagination(releases, { resetKey: 'versions' })
+  const assetPager = useClientPagination(assets, {
+    resetKey: `${query}|${assetFilter}`,
+  })
 
   return (
     <>
       <ContentHead
         title='版本公告'
-        description='管理 DSH Web 新功能演示，确认选题和发布素材。'
         refresh={() => void load()}
         loading={loading || busy}
       />
@@ -647,9 +659,6 @@ export function AnnouncementContent() {
               待发布 · {ready.filter((row) => !row.dates.length).length}
             </Button>
           </div>
-          <p className='mb-4 text-sm text-muted-foreground'>
-            先选题、录制和审核，发版日期可以以后再定。普通发版无需在这里创建版本。
-          </p>
           {studios.length ? (
             <div className='overflow-x-auto'>
               <table className='w-full text-left text-sm'>
@@ -717,7 +726,7 @@ export function AnnouncementContent() {
             </label>
           </div>
           <p className='mb-4 text-sm text-muted-foreground'>
-            选择要随版本发布的成片。加入版本后仍需单独发版，未选的成片会留在这里。
+            加入版本后仍需单独发布
           </p>
           <div className='mb-4 flex flex-wrap gap-2'>
             <select
@@ -748,9 +757,7 @@ export function AnnouncementContent() {
             </Button>
           </div>
           <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-3'>
-            {ready
-              .filter((row) => showPublished || !row.dates.length)
-              .map((row) => {
+            {readyPager.pageRows.map((row) => {
                 const blocked = !!destination?.items.some(
                   (item) => item.id === row.item.id
                 )
@@ -801,9 +808,16 @@ export function AnnouncementContent() {
                 )
               })}
           </div>
-          {!ready.some((row) => showPublished || !row.dates.length) && (
-            <Empty>暂无待发布的演示</Empty>
-          )}
+          {!readyRows.length && <Empty>暂无待发布的演示</Empty>}
+          <div className='mt-4'>
+            <DataPagination
+              total={readyPager.total}
+              page={readyPager.page}
+              pageSize={readyPager.pageSize}
+              onPageChange={readyPager.setPage}
+              onPageSizeChange={readyPager.setPageSize}
+            />
+          </div>
         </section>
       )}
       {!loading && tab === 'versions' && (
@@ -836,7 +850,7 @@ export function AnnouncementContent() {
                   </tr>
                 </thead>
                 <tbody>
-                  {releases.map((item) => (
+                  {releasePager.pageRows.map((item) => (
                     <tr key={item.date} className='border-b last:border-0'>
                       <td className='px-3 py-3 font-semibold'>{item.date}</td>
                       <td className='px-3 py-3' title={item.candidate}>
@@ -902,6 +916,17 @@ export function AnnouncementContent() {
           ) : (
             <Empty>需要随版本发布演示时再新建版本</Empty>
           )}
+          {releases.length ? (
+            <div className='mt-4'>
+              <DataPagination
+                total={releasePager.total}
+                page={releasePager.page}
+                pageSize={releasePager.pageSize}
+                onPageChange={releasePager.setPage}
+                onPageSizeChange={releasePager.setPageSize}
+              />
+            </div>
+          ) : null}
         </section>
       )}
       {!loading && tab === 'review' && (
@@ -993,8 +1018,7 @@ export function AnnouncementContent() {
               </div>
               {isStudio(doc) ? (
                 <p className='mb-3 text-sm text-muted-foreground'>
-                  制作批次 · {doc.candidate}{' '}
-                  预览使用今天的日期，审核通过后进入待发布列表。
+                  制作批次 · {doc.candidate}
                 </p>
               ) : readonly ? (
                 <Notice>已发布 · 只读归档</Notice>
@@ -1039,9 +1063,6 @@ export function AnnouncementContent() {
                         从待发布列表选择
                       </Button>
                     )}
-                    <p className='mb-2 text-xs text-muted-foreground'>
-                      勾选要制作的功能，使用上下箭头调整顺序
-                    </p>
                     <div className='mb-2 flex items-center justify-between text-xs text-muted-foreground'>
                       <span>
                         已选 {selectedCount(doc)} 项 · 待审 {pendingReview} 项
@@ -1409,11 +1430,10 @@ export function AnnouncementContent() {
             />
           </div>
           <p className='mb-4 text-sm text-muted-foreground'>
-            仅支持 MP4、WebM、GIF、JPEG、PNG、WebP。视频最大 100 MB，图片最大 12
-            MB。同一文件可复用，替换后保留历史素材。
+            MP4/WebM/GIF/JPEG/PNG/WebP · 视频 ≤100 MB · 图片 ≤12 MB
           </p>
           <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
-            {assets.map((asset) => (
+            {assetPager.pageRows.map((asset) => (
               <article key={asset.hash} className='rounded-xl border p-3'>
                 {isVideoAsset(asset) && asset.ext !== 'gif' ? (
                   <video
@@ -1438,6 +1458,15 @@ export function AnnouncementContent() {
             ))}
           </div>
           {!assets.length && <Empty>没有匹配的素材</Empty>}
+          <div className='mt-4'>
+            <DataPagination
+              total={assetPager.total}
+              page={assetPager.page}
+              pageSize={assetPager.pageSize}
+              onPageChange={assetPager.setPage}
+              onPageSizeChange={assetPager.setPageSize}
+            />
+          </div>
         </section>
       )}
 
@@ -1448,10 +1477,7 @@ export function AnnouncementContent() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>新建制作批次</DialogTitle>
-            <DialogDescription>
-              填写录制时的 DSH 提交
-              SHA，或使用便于识别的批次名称。只填名称的成片需要在发版前确认适用性。
-            </DialogDescription>
+            <DialogDescription>填提交 SHA 或批次名称</DialogDescription>
           </DialogHeader>
           <Input
             value={candidate}
@@ -1481,10 +1507,7 @@ export function AnnouncementContent() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{dialog}</DialogTitle>
-            <DialogDescription>
-              正式发布使用完整提交
-              SHA。更换候选会保留成片审核结论，发版前核对相关功能变化。
-            </DialogDescription>
+            <DialogDescription>用完整提交 SHA</DialogDescription>
           </DialogHeader>
           <div className='grid gap-3'>
             <Label>
@@ -1529,9 +1552,7 @@ export function AnnouncementContent() {
         <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-3xl'>
           <DialogHeader>
             <DialogTitle>{dialog}</DialogTitle>
-            <DialogDescription>
-              更换素材、文案或体验入口后，当前项需要重新审核。
-            </DialogDescription>
+            <DialogDescription>改动后需重新审核</DialogDescription>
           </DialogHeader>
           <div className='grid gap-3 sm:grid-cols-2'>
             <Label>
@@ -1823,7 +1844,9 @@ export function AnnouncementContent() {
         <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-3xl'>
           <DialogHeader>
             <DialogTitle>从素材库选择</DialogTitle>
-            <DialogDescription>请选择与当前槽位匹配的素材。</DialogDescription>
+            <DialogDescription className='sr-only'>
+              从素材库选择
+            </DialogDescription>
           </DialogHeader>
           <div className='grid gap-3 sm:grid-cols-3'>
             {library

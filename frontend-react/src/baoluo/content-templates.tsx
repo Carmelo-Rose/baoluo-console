@@ -2,6 +2,13 @@ import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { go, send, useParams } from '@/baoluo/core'
 import { Button } from '@/components/ui/button'
+import { DataPagination } from '@/components/data-pagination'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
+import { useClientPagination } from '@/hooks/use-client-pagination'
 import {
   Dialog,
   DialogContent,
@@ -22,7 +29,6 @@ import type {
 import { dateTime, useRead } from './content-data'
 import { ContentHead, Empty, GridTable, Metrics, Notice } from './content-ui'
 import {
-  catalogHint,
   catalogStatusLabel,
   catalogStatusTone,
   filterCatalogRows,
@@ -136,19 +142,31 @@ export function TemplatesContent() {
     .sort((a, b) => b.useCount - a.useCount)
   const current = scoped.find((r) => r.workflowId === selected)
   const unrecorded = unrecordedTenantCount(usage.data?.tenants || [], tenant)
+  const pager = useClientPagination(rows, {
+    resetKey: [search, tenant, status, version, catalogView].join('|'),
+  })
+  const inspirationRows = (usage.data?.imageInspirations || [])
+    .filter((t) => !tenant || t.user === tenant)
+    .flatMap((t) =>
+      t.entries.map((r) => ({
+        tenant: t.displayName || t.user,
+        name: r.name || r.id,
+        origin: r.origin === 'builtin' ? '内置' : '自存',
+        count: r.count,
+        updatedAt: r.updatedAt,
+      }))
+    )
+  const inspirationPager = useClientPagination(inspirationRows, {
+    resetKey: tenant,
+  })
   return (
     <>
       <ContentHead
         title='商品模板'
-        description='查看模板使用次数、租户分布和创建者。'
         refresh={refresh}
         loading={usage.loading || names.loading}
       />
       <ReportWarnings usage={usage} names={names} />
-      <Notice>
-        实际启动详情图生成计 1 次，生成失败也计入。预览、仅主图或
-        SKU、自动重试不计数。历史使用量未回填。
-      </Notice>
       {usage.loading && <Empty>正在读取模板使用记录…</Empty>}
       {usage.data && (
         <>
@@ -178,7 +196,7 @@ export function TemplatesContent() {
               />
               <select
                 aria-label='租户'
-                className='rounded-md border bg-background px-3 text-sm'
+                className='rounded-md border border-input bg-input-bg px-3 text-sm'
                 value={tenant}
                 onChange={(e) => {
                   setTenant(e.target.value)
@@ -195,7 +213,7 @@ export function TemplatesContent() {
               </select>
               <select
                 aria-label='使用状态'
-                className='rounded-md border bg-background px-3 text-sm'
+                className='rounded-md border border-input bg-input-bg px-3 text-sm'
                 value={status}
                 onChange={(e) => setStatus(e.target.value)}
               >
@@ -207,7 +225,7 @@ export function TemplatesContent() {
               </select>
               <select
                 aria-label='模板版本'
-                className='rounded-md border bg-background px-3 text-sm'
+                className='rounded-md border border-input bg-input-bg px-3 text-sm'
                 value={version}
                 onChange={(e) => setVersion(e.target.value)}
               >
@@ -237,9 +255,6 @@ export function TemplatesContent() {
                     全目录对照
                   </Button>
                 </div>
-                <p className='text-xs text-muted-foreground'>
-                  {catalogHint(catalogView)}
-                </p>
               </div>
             )}
             <GridTable
@@ -248,13 +263,27 @@ export function TemplatesContent() {
                 '品牌 / 品类',
                 '版本',
                 '创建者',
-                '使用次数',
+                <span key='use' className='inline-flex items-center gap-1'>
+                  使用次数
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type='button'
+                        className='inline-flex size-4 items-center justify-center rounded-full border text-[10px]'
+                        aria-label='使用次数说明'
+                      >
+                        ?
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>详情图生成计 1 次（含失败）</TooltipContent>
+                  </Tooltip>
+                </span>,
                 '租户数',
                 '最近使用',
                 '目录状态',
                 '详情',
               ]}
-              rows={rows.map((r) => [
+              rows={pager.pageRows.map((r) => [
                 <div>
                   <div className='flex flex-wrap items-center gap-2'>
                     <b>{shown(r)}</b>
@@ -301,17 +330,22 @@ export function TemplatesContent() {
                 </Button>,
               ])}
             />
-            <p className='mt-3 text-xs text-muted-foreground'>
-              共 {rows.length} 个模板 · 更新于{' '}
-              {dateTime(usage.data.generatedAt)}
-              {unrecorded ? ` · ${unrecorded} 个租户暂无采集记录` : ''}
-            </p>
+            <div className='mt-3 space-y-2'>
+              <DataPagination
+                total={pager.total}
+                page={pager.page}
+                pageSize={pager.pageSize}
+                onPageChange={pager.setPage}
+                onPageSizeChange={pager.setPageSize}
+              />
+              <p className='text-xs text-muted-foreground'>
+                更新于 {dateTime(usage.data.generatedAt)}
+                {unrecorded ? ` · ${unrecorded} 个租户暂无采集记录` : ''}
+              </p>
+            </div>
           </div>
           <section className='mt-5 rounded-lg border p-4'>
             <h2 className='mb-2 font-semibold'>图片灵感模板</h2>
-            <p className='mb-3 text-sm text-muted-foreground'>
-              按租户和模板统计实际图片生成次数。
-            </p>
             {usage.data.imageInspirations
               .filter((t) => (!tenant || t.user === tenant) && t.error)
               .map((t) => (
@@ -321,18 +355,23 @@ export function TemplatesContent() {
               ))}
             <GridTable
               headers={['租户', '模板', '来源', '使用次数', '最近记录']}
-              rows={usage.data.imageInspirations
-                .filter((t) => !tenant || t.user === tenant)
-                .flatMap((t) =>
-                  t.entries.map((r) => [
-                    t.displayName || t.user,
-                    r.name || r.id,
-                    r.origin === 'builtin' ? '内置' : '自存',
-                    r.count,
-                    dateTime(r.updatedAt),
-                  ])
-                )}
+              rows={inspirationPager.pageRows.map((r) => [
+                r.tenant,
+                r.name,
+                r.origin,
+                r.count,
+                dateTime(r.updatedAt),
+              ])}
             />
+            <div className='mt-3'>
+              <DataPagination
+                total={inspirationPager.total}
+                page={inspirationPager.page}
+                pageSize={inspirationPager.pageSize}
+                onPageChange={inspirationPager.setPage}
+                onPageSizeChange={inspirationPager.setPageSize}
+              />
+            </div>
           </section>
         </>
       )}
@@ -443,6 +482,23 @@ export function TemplateNamesContent() {
     !shelves.some((s) => s.templates.some((t) => t.workflowId === focus))
       ? usageById.get(focus)
       : undefined
+  const nameRows = shelves.flatMap((shelf) =>
+    shelf.templates.map((template) => ({ shelf, template }))
+  )
+  const namePager = useClientPagination(nameRows, {
+    resetKey: `${search}|${focus}`,
+  })
+  const pagedShelves = namePager.pageRows.reduce<
+    Array<(typeof shelves)[number]>
+  >((groups, row) => {
+    const last = groups[groups.length - 1]
+    if (last && last.key === row.shelf.key) {
+      last.templates = [...last.templates, row.template]
+      return groups
+    }
+    groups.push({ ...row.shelf, templates: [row.template] })
+    return groups
+  }, [])
   const shelfPath = (shelf: ShelfNameRow) =>
     `/api/baoluo/product-template-names/shelves/${encodeURIComponent(shelf.brandId)}/${encodeURIComponent(shelf.categoryId)}`
   const templatePath = (row: TemplateNameRow) =>
@@ -533,14 +589,11 @@ export function TemplateNamesContent() {
     <>
       <ContentHead
         title='模板名称'
-        description='修改工作台显示名称，并填写模板创建者。'
         refresh={refresh}
         loading={usage.loading || names.loading}
       />
       <ReportWarnings usage={usage} names={names} />
-      <Notice>
-        只改显示名称，不改模板内容。保存后，工作台刷新模板列表即可看到新名称。创建者只记在管理台，不显示在工作台。
-      </Notice>
+      <Notice>工作台刷新后显示新名称；创建者仅管理台可见</Notice>
       {creatorBlocked && blockReason && (
         <Notice error>暂时不能编辑创建者 · {blockReason}</Notice>
       )}
@@ -594,7 +647,7 @@ export function TemplateNamesContent() {
           </div>
         </section>
       )}
-      {shelves.map((s) => (
+      {pagedShelves.map((s) => (
         <section key={s.key} className='mb-4 rounded-lg border p-4'>
           <div className='mb-3 flex flex-wrap items-center gap-2'>
             <h2 className='font-semibold'>{s.name || s.original}</h2>
@@ -679,6 +732,15 @@ export function TemplateNamesContent() {
           />
         </section>
       ))}
+      {nameRows.length ? (
+        <DataPagination
+          total={namePager.total}
+          page={namePager.page}
+          pageSize={namePager.pageSize}
+          onPageChange={namePager.setPage}
+          onPageSizeChange={namePager.setPageSize}
+        />
+      ) : null}
 
       <Dialog
         open={!!editing}
@@ -739,9 +801,7 @@ export function TemplateNamesContent() {
               onChange={(event) => setCreatorDraft(event.target.value)}
             />
           </label>
-          <p className='text-xs text-muted-foreground'>
-            自由填写姓名，不需要绑定账号；留空可清除。
-          </p>
+          <p className='text-xs text-muted-foreground'>留空可清除</p>
           {creatorError && <Notice error>{creatorError}</Notice>}
           <DialogFooter>
             <Button variant='outline' onClick={() => setCreatorTarget(null)}>

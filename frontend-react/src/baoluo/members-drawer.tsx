@@ -3,6 +3,7 @@ import {
   api,
   backToList,
   go,
+  openMember,
   setParams,
   useConsole,
   useParams,
@@ -89,13 +90,25 @@ async function write(path: string, body: unknown) {
   })
 }
 
-export function MemberDrawer({ user }: { user: string }) {
+export function MemberDrawer({
+  user,
+  tab: tabProp,
+  onClose,
+  onTabChange,
+  allowFullProfile = false,
+}: {
+  user: string
+  tab?: string
+  onClose?: () => void
+  onTabChange?: (tab: string) => void
+  allowFullProfile?: boolean
+}) {
   const { roles, gateway, errors, refresh, can } = useConsole()
   const params = useParams()
   const member = roles?.users.find((item) => item.name === user)
   const tenant = gateway?.tenants.find((item) => item.user === user)
   const role = roles?.roles.find((item) => item.name === member?.role)
-  const requestedTab = params.get('tab') || 'basic'
+  const requestedTab = tabProp || params.get('tab') || 'basic'
   const allowed = {
     basic: true,
     usage: can('/baoluo/usage'),
@@ -112,6 +125,7 @@ export function MemberDrawer({ user }: { user: string }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [leaveOpen, setLeaveOpen] = useState(false)
+  const [leaveTarget, setLeaveTarget] = useState<'close' | 'profile'>('close')
   const [request, setRequest] = useState<ActionRequest | null>(null)
   const [seed, setSeed] = useState(
     member ? `${member.name}\0${member.displayName || ''}\0${member.role}` : ''
@@ -131,13 +145,29 @@ export function MemberDrawer({ user }: { user: string }) {
     (displayName.trim() !== (member.displayName || '') ||
       roleName !== member.role)
 
+  function closeDrawer() {
+    if (onClose) onClose()
+    else backToList()
+  }
+
   function requestClose() {
     if (busy) return
     if (dirty) {
+      setLeaveTarget('close')
       setLeaveOpen(true)
       return
     }
-    backToList()
+    closeDrawer()
+  }
+
+  function requestFullProfile() {
+    if (busy) return
+    if (dirty) {
+      setLeaveTarget('profile')
+      setLeaveOpen(true)
+      return
+    }
+    openMember(user, tab)
   }
 
   async function save() {
@@ -209,10 +239,21 @@ export function MemberDrawer({ user }: { user: string }) {
                     <KeyRound />
                     生成登录链接
                   </Button>
+                  {allowFullProfile && (
+                    <Button
+                      variant='outline'
+                      size='sm'
+                      onClick={requestFullProfile}
+                    >
+                      打开完整档案
+                    </Button>
+                  )}
                 </div>
                 <Tabs
                   value={tab}
-                  onValueChange={(value) => setParams({ tab: value })}
+                  onValueChange={(value) =>
+                    onTabChange ? onTabChange(value) : setParams({ tab: value })
+                  }
                 >
                   <TabsList className='mb-3 flex h-auto max-w-full flex-wrap'>
                     <TabsTrigger value='basic'>
@@ -307,7 +348,7 @@ export function MemberDrawer({ user }: { user: string }) {
                         </Button>
                       )}
                       <Button
-                        variant='destructive'
+                        variant='destructiveOutline'
                         size='sm'
                         onClick={() => action('delete')}
                       >
@@ -344,7 +385,7 @@ export function MemberDrawer({ user }: { user: string }) {
                       </p>
                     ) : !tenant ? (
                       <p className='text-sm text-muted-foreground'>
-                        网关当前没有此成员的后端进程记录。
+                        无后端进程
                       </p>
                     ) : (
                       <div className='grid gap-4 sm:grid-cols-2'>
@@ -417,7 +458,8 @@ export function MemberDrawer({ user }: { user: string }) {
               variant='destructive'
               onClick={() => {
                 setLeaveOpen(false)
-                backToList()
+                if (leaveTarget === 'profile') openMember(user, tab)
+                else closeDrawer()
               }}
             >
               放弃修改

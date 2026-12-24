@@ -84,7 +84,7 @@ function MenuPicker({
         全部菜单（含日后新增）
       </label>
       <p className='text-xs text-muted-foreground'>
-        关闭「全部菜单」后按勾选显示。不勾选任何项表示空菜单，与全部菜单不同。仅控制侧栏显示，不限制直接访问页面或接口。
+        仅控制侧栏显示，不限制访问。不勾选为空菜单
       </p>
       {!allMenus && (
         <div className='space-y-3 rounded-md border p-3'>
@@ -419,7 +419,7 @@ export function AdminPage() {
           <SheetHeader className='border-b'>
             <SheetTitle>编辑 {editing?.username}</SheetTitle>
             <SheetDescription>
-              调整启停状态和侧栏可见菜单。停用后该账号的管理会话立即失效。
+              停用后会话立即失效
             </SheetDescription>
           </SheetHeader>
           <div className='min-h-0 flex-1 space-y-4 overflow-y-auto p-4'>
@@ -504,9 +504,7 @@ export function AdminPage() {
         <DialogContent className='max-h-[90vh] overflow-y-auto'>
           <DialogHeader>
             <DialogTitle>新增管理员</DialogTitle>
-            <DialogDescription>
-              账号独立于 Baoluo 业务成员。请设置登录密码和可见菜单。
-            </DialogDescription>
+            <DialogDescription className='sr-only'>新增管理员</DialogDescription>
           </DialogHeader>
           <div className='space-y-3'>
             <div className='space-y-2'>

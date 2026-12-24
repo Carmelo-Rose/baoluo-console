@@ -4,16 +4,13 @@ import { Card, CardContent } from '@/components/ui/card'
 
 export function ContentHead({
   title,
-  description,
   refresh,
   loading,
 }: {
   title: string
-  description: string
   refresh: () => void
   loading: boolean
 }) {
-  void description
   return (
     <div className='mb-4 flex min-h-8 flex-wrap items-center justify-between gap-3'>
       <h1 className='text-[20px] leading-7 font-semibold tracking-tight'>
@@ -78,7 +75,7 @@ export function GridTable({
   rows,
   compact = false,
 }: {
-  headers: string[]
+  headers: React.ReactNode[]
   rows: React.ReactNode[][]
   compact?: boolean
 }) {
@@ -91,12 +88,12 @@ export function GridTable({
         }
       >
         <thead>
-          <tr className='border-b text-muted-foreground'>
-            {headers.map((h) => (
+          <tr className='border-b bg-surface-sunken text-muted-foreground'>
+            {headers.map((h, index) => (
               <th
-                key={h}
+                key={index}
                 className={
-                  'font-medium whitespace-nowrap ' +
+                  'bg-surface-sunken font-medium whitespace-nowrap ' +
                   (compact ? 'px-2 py-2' : 'px-3 py-3')
                 }
               >
@@ -107,7 +104,7 @@ export function GridTable({
         </thead>
         <tbody>
           {rows.map((row, i) => (
-            <tr key={i} className='border-b last:border-0 hover:bg-muted/40'>
+            <tr key={i} className='border-b last:border-0 hover:bg-accent'>
               {row.map((cell, j) => (
                 <td
                   key={j}

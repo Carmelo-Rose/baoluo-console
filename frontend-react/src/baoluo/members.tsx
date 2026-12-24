@@ -7,8 +7,6 @@ import {
   useRoute,
 } from '@/baoluo/core'
 import {
-  ChevronLeft,
-  ChevronRight,
   CircleAlert,
   CircleCheck,
   KeyRound,
@@ -19,6 +17,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { DataPagination } from '@/components/data-pagination'
 import {
   Card,
   CardContent,
@@ -100,7 +99,6 @@ function RolePicker({
     </Select>
   )
 }
-const PAGE_SIZE = 20
 export function MembersPage() {
   const { roles, gateway, errors, refresh, can } = useConsole()
   const params = useParams()
@@ -117,6 +115,7 @@ export function MembersPage() {
     : ''
   const [selected, setSelected] = useState<string[]>([])
   const [request, setRequest] = useState<ActionRequest | null>(null)
+  const [pageSize, setPageSize] = useState(20)
   const users = roles?.users ?? []
   const stale = users.filter((user) => statusOf(user) === 'stale')
   const online = users.filter((user) => user.running)
@@ -142,11 +141,11 @@ export function MembersPage() {
       )
     })
     .sort((a, b) => a.name.localeCompare(b.name))
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
   const currentPage = Math.min(page, totalPages)
   const visible = filtered.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize
   )
   const selectedVisible = visible.filter((user) =>
     selected.includes(user.name)
@@ -561,45 +560,21 @@ export function MembersPage() {
                   </TableBody>
                 </Table>
               </div>
-              <div className='flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground'>
-                <span>
-                  显示 {filtered.length ? (currentPage - 1) * PAGE_SIZE + 1 : 0}
-                  –{Math.min(currentPage * PAGE_SIZE, filtered.length)} /{' '}
-                  {filtered.length} 人
-                </span>
-                <div className='flex items-center gap-2'>
-                  <Button
-                    size='icon'
-                    variant='outline'
-                    disabled={currentPage <= 1}
-                    aria-label='上一页'
-                    onClick={() =>
-                      updateParams({ page: String(currentPage - 1) })
-                    }
-                  >
-                    <ChevronLeft />
-                  </Button>
-                  <span>
-                    {currentPage} / {totalPages}
-                  </span>
-                  <Button
-                    size='icon'
-                    variant='outline'
-                    disabled={currentPage >= totalPages}
-                    aria-label='下一页'
-                    onClick={() =>
-                      updateParams({ page: String(currentPage + 1) })
-                    }
-                  >
-                    <ChevronRight />
-                  </Button>
-                </div>
-              </div>
+              <DataPagination
+                total={filtered.length}
+                page={currentPage}
+                pageSize={pageSize}
+                onPageChange={(next) => updateParams({ page: String(next) })}
+                onPageSizeChange={(size) => {
+                  setPageSize(size)
+                  updateParams({ page: '' })
+                }}
+              />
             </CardContent>
           </Card>
           {gateway === null && errors.gateway && (
             <p className='text-sm text-muted-foreground'>
-              网关状态暂不可用，列表状态来自成员记录。
+              网关状态不可用
             </p>
           )}
         </>

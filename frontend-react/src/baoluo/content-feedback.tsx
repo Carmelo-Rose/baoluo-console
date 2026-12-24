@@ -22,6 +22,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusTag } from '@/components/status-tag'
+import { DataPagination } from '@/components/data-pagination'
 import type {
   FeedbackItem,
   FeedbackReport,
@@ -64,7 +65,8 @@ import {
 const statuses = Object.fromEntries(
   FEEDBACK_STATUSES.map(({ value, label }) => [value, label])
 )
-const selectClass = 'h-9 rounded-md border bg-background px-3 text-sm'
+const selectClass =
+  'h-9 rounded-md border border-input bg-input-bg px-3 text-sm'
 
 function statusTone(status: FeedbackStatus) {
   if (status === 'new') return 'warning' as const
@@ -426,12 +428,7 @@ export function FeedbackContent() {
 
   return (
     <>
-      <ContentHead
-        title='反馈与评价'
-        description='浏览成员反馈、评价统计及处理记录。'
-        refresh={refresh}
-        loading={loading}
-      />
+      <ContentHead title='反馈与评价' refresh={refresh} loading={loading} />
       <div className='mb-4 flex flex-wrap gap-2'>
         <Button
           variant='outline'
@@ -504,9 +501,6 @@ export function FeedbackContent() {
       {stats && (
         <section className='mb-5 rounded-lg border p-4'>
           <h2 className='mb-3 font-semibold'>统计视图</h2>
-          <p className='mb-3 text-sm text-muted-foreground'>
-            按当前筛选全量计算，不受分页影响。
-          </p>
           <Tabs defaultValue='category'>
             <TabsList>
               <TabsTrigger value='category'>按分类</TabsTrigger>
@@ -716,23 +710,6 @@ export function FeedbackContent() {
             value={draft.to}
             onChange={(event) => setDraft({ ...draft, to: event.target.value })}
           />
-          <select
-            aria-label='每页条数'
-            className={selectClass}
-            value={pageSize}
-            onChange={(event) => {
-              setPageSize(
-                Number(event.target.value) as (typeof FEEDBACK_PAGE_SIZES)[number]
-              )
-              setPage(0)
-            }}
-          >
-            {FEEDBACK_PAGE_SIZES.map((size) => (
-              <option key={size} value={size}>
-                每页 {size} 条
-              </option>
-            ))}
-          </select>
         </div>
         {data && (
           <>
@@ -773,26 +750,18 @@ export function FeedbackContent() {
                 </Button>,
               ])}
             />
-            <div className='mt-3 flex items-center justify-end gap-2 text-sm text-muted-foreground'>
-              <span>
-                共 {data.total} 条 · 第 {page + 1} 页
-              </span>
-              <Button
-                size='sm'
-                variant='outline'
-                disabled={!page || loading}
-                onClick={() => setPage(page - 1)}
-              >
-                上一页
-              </Button>
-              <Button
-                size='sm'
-                variant='outline'
-                disabled={(page + 1) * pageSize >= data.total || loading}
-                onClick={() => setPage(page + 1)}
-              >
-                下一页
-              </Button>
+            <div className='mt-3'>
+              <DataPagination
+                total={data.total}
+                page={page + 1}
+                pageSize={pageSize}
+                onPageChange={(next) => setPage(next - 1)}
+                pageSizes={FEEDBACK_PAGE_SIZES}
+                onPageSizeChange={(size) => {
+                  setPageSize(size as (typeof FEEDBACK_PAGE_SIZES)[number])
+                  setPage(0)
+                }}
+              />
             </div>
           </>
         )}
@@ -807,7 +776,7 @@ export function FeedbackContent() {
         <SheetContent className='flex w-full flex-col gap-0 overflow-y-auto p-0 sm:max-w-3xl'>
           <SheetHeader className='border-b'>
             <SheetTitle>反馈详情</SheetTitle>
-            <SheetDescription>查看原始反馈与处理记录</SheetDescription>
+            <SheetDescription className='sr-only'>反馈详情</SheetDescription>
           </SheetHeader>
           <div className='min-h-0 flex-1 overflow-y-auto p-4'>
             {selected && (

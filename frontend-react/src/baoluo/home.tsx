@@ -223,7 +223,7 @@ export function HomePage() {
       ? [
           {
             title: '成员配置待生效',
-            detail: '权限或角色已更新，请检查租户重启状态。',
+            detail: '需重启后端',
             count: stale.length,
             path: '/baoluo/users?stale=1',
             Icon: UsersRound,
@@ -247,7 +247,7 @@ export function HomePage() {
       ? [
           {
             title: '公告待审核',
-            detail: '已制作完成的公告内容等待审核。',
+            detail: '',
             count: reviewCount,
             path: '/baoluo/announcements?tab=review',
             Icon: Megaphone,
@@ -283,7 +283,7 @@ export function HomePage() {
     {
       label: '活跃成员',
       value: active,
-      hint: '近 7 天有活动的成员',
+      hint: '',
       Icon: UsersRound,
       path: '/baoluo/usage?usageRange=7&usageView=activity',
     },
@@ -292,21 +292,21 @@ export function HomePage() {
       value: fullPeriod
         ? days.reduce((sum, day) => sum + (day.count || 0), 0)
         : null,
-      hint: '近 7 天 Image2 成功图片',
+      hint: '',
       Icon: Image,
       path: '/baoluo/usage?usageRange=7&usageView=output',
     },
     {
       label: '运行项目',
       value: running,
-      hint: '在线主机上的运行服务',
+      hint: '',
       Icon: Server,
       path: '/projects',
     },
     {
       label: '待处理',
       value: pendingKnown ? pending : null,
-      hint: '已加载的待办事项',
+      hint: '',
       Icon: ClipboardList,
       path: '/overview?view=tasks',
     },
@@ -392,9 +392,11 @@ export function HomePage() {
                   <div className='text-2xl font-bold'>
                     {value === null ? '—' : number(value)}
                   </div>
-                  <p className='text-xs text-muted-foreground'>
-                    {value === null ? '数据暂不可用' : hint}
-                  </p>
+                  {value === null ? (
+                    <p className='text-xs text-muted-foreground'>数据暂不可用</p>
+                  ) : hint ? (
+                    <p className='text-xs text-muted-foreground'>{hint}</p>
+                  ) : null}
                 </CardContent>
                 {(path.startsWith('/overview') || can(path)) && (
                   <button
@@ -411,7 +413,7 @@ export function HomePage() {
               <CardHeader>
                 <CardTitle>每日成功出图</CardTitle>
                 <CardDescription>
-                  近 7 天 Image2 成功图片数量
+                  近 7 天
                   {report &&
                     ` · 扫描于 ${new Date(report.generatedAt + 8 * 3600000).toISOString().slice(0, 10)}`}
                 </CardDescription>
@@ -456,7 +458,6 @@ export function HomePage() {
             <Card className='col-span-1 lg:col-span-3'>
               <CardHeader>
                 <CardTitle>近期动态</CardTitle>
-                <CardDescription>最近的管理与项目操作</CardDescription>
               </CardHeader>
               <CardContent className='space-y-6'>
                 {renderActivity(5)}
@@ -480,9 +481,6 @@ export function HomePage() {
           <Card>
             <CardHeader>
               <CardTitle>待办事项</CardTitle>
-              <CardDescription>
-                需要处理的成员配置、项目故障和公告审核
-              </CardDescription>
             </CardHeader>
             <CardContent className='space-y-4'>
               {taskItems.map(({ title, detail, count, path, Icon }) => (
@@ -497,9 +495,11 @@ export function HomePage() {
                     <p className='text-sm font-medium'>
                       {title} · {count}
                     </p>
-                    <p className='mt-1 text-sm text-muted-foreground'>
-                      {detail}
-                    </p>
+                    {detail ? (
+                      <p className='mt-1 text-sm text-muted-foreground'>
+                        {detail}
+                      </p>
+                    ) : null}
                   </div>
                   <Button variant='outline' size='sm' onClick={() => go(path)}>
                     处理 <ArrowRight />
@@ -533,7 +533,6 @@ export function HomePage() {
           <Card>
             <CardHeader>
               <CardTitle>近期动态</CardTitle>
-              <CardDescription>管理与项目操作记录</CardDescription>
             </CardHeader>
             <CardContent className='space-y-6'>
               {renderActivity(30)}

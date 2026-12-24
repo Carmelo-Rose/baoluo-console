@@ -36,7 +36,8 @@ import {
   type BatchPreviewRow,
 } from './content-luopan-logic'
 
-const selectClass = 'h-9 rounded-md border bg-background px-3 text-sm'
+const selectClass =
+  'h-9 rounded-md border border-input bg-input-bg px-3 text-sm'
 
 type BatchJobRow = {
   user: string
@@ -497,7 +498,6 @@ export function LuopanContent() {
     <>
       <ContentHead
         title='罗盘报告'
-        description='按线路设置收件人及工作区；保存后下一次投递生效。'
         refresh={() => {
           setBackfillError({})
           setBackfillBusy((prev) => {
@@ -554,7 +554,6 @@ export function LuopanContent() {
                   </div>
                   <p className='mb-3 text-sm text-muted-foreground'>
                     报告范围 · {lane.scopePrefixes.join('、') || '全部'}
-                    。未注册的成员会在投递时跳过；工作区留空时使用默认工作区。
                   </p>
                   <div className='grid gap-2'>
                     {draft.map((recipient, index) => (
@@ -609,7 +608,7 @@ export function LuopanContent() {
                           }}
                         />
                         <Button
-                          variant='outline'
+                          variant='destructiveOutline'
                           onClick={() =>
                             updateDraft(
                               lane.name,
@@ -672,7 +671,7 @@ export function LuopanContent() {
                         补发历史报告
                       </h3>
                       <p className='mb-3 text-sm text-muted-foreground'>
-                        将今天和昨天（北京时间）已有的报告补发给本线路已保存的收件人。已有报告不会重复添加。
+                        补发今、昨两天报告（北京时间）
                       </p>
                       {blocked && <Notice>{blocked}</Notice>}
                       <div className='mb-3 flex flex-wrap items-center gap-2'>
@@ -820,9 +819,6 @@ export function LuopanContent() {
                       )}
                       <div className='mt-4'>
                         <h3 className='mb-2 text-sm font-semibold'>批量补发</h3>
-                        <p className='mb-2 text-sm text-muted-foreground'>
-                          勾选多名已保存收件人后，先汇总预览，再逐人补发并跟踪进度。
-                        </p>
                         <div className='mb-3 grid gap-2'>
                           {eligible.map((recipient) => {
                             const checked = chosen.includes(recipient.user)
@@ -940,9 +936,7 @@ export function LuopanContent() {
         <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-2xl'>
           <DialogHeader>
             <DialogTitle>批量补发 · {batchLane}</DialogTitle>
-            <DialogDescription>
-              先逐人预览近两天报告，确认后再逐人发起补发并独立跟踪进度。
-            </DialogDescription>
+            <DialogDescription className='sr-only'>批量补发</DialogDescription>
           </DialogHeader>
           {batchBusy && !batchJobs.length && (
             <Empty>正在逐人查询补发预览…</Empty>

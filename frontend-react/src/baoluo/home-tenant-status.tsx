@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -42,7 +41,6 @@ export function HomeTenantStatus() {
             <Server className='size-4' />
             租户状态
           </CardTitle>
-          <CardDescription>查看成员后端运行、异常与停止情况。</CardDescription>
         </div>
         <div className='flex flex-wrap gap-2'>
           <Button

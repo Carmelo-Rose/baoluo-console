@@ -188,7 +188,7 @@ export function MemberActionDialog({
   }
   const description =
     kind === 'import'
-      ? '每行一人，填写登录名、姓名和可选角色。支持从 Excel 粘贴。'
+      ? '每行：登录名 姓名 [角色]'
       : kind === 'delete'
         ? '此操作不可恢复。个人工作区、脚本、会话记录和登录凭据将被永久删除。'
         : kind === 'restart'
@@ -201,7 +201,7 @@ export function MemberActionDialog({
                 ? `将 ${label}（${name}）的密码重置为 111111。已有登录会话继续有效。`
                 : kind === 'password'
                   ? '密码至少 8 位。已有登录会话继续有效。'
-                  : '更新成员的显示姓名。'
+                  : ''
   return (
     <Dialog
       open={!!request}
@@ -223,10 +223,10 @@ export function MemberActionDialog({
                       : '')
                 : ''}
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className={description || links ? undefined : 'sr-only'}>
             {links
-              ? '无密码账号已设置初始密码 111111，已有密码保留。复制内容包含账户信息和首页地址；每条链接只能使用一次。'
-              : description}
+              ? '无密码账号初始密码 111111；链接一次性'
+              : description || '成员操作'}
           </DialogDescription>
         </DialogHeader>
         {links ? (
