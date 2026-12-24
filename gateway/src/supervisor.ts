@@ -1252,6 +1252,7 @@ export class Supervisor {
       let settled = false
       let proved = false
       let failedProof = false
+      let failedSettle: NodeJS.Timeout | undefined
       // The observer inherits stderr until its receipt is committed and the
       // per-tenant lock is released. Close orders the read, never proves exit.
       let streamsClosed = !observed
@@ -1261,6 +1262,7 @@ export class Supervisor {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        clearTimeout(failedSettle)
         // A numeric PID can be reused before Node observes exit. Preserve the
         // stop hold instead of signalling an identity we no longer control.
         resolve(exited)
@@ -1283,6 +1285,13 @@ export class Supervisor {
         if (!proof.ok || !proof.graceful) {
           failedProof = true
           finishIfComplete()
+          // The runner reports a failed tree exit, then exits within 200ms.
+          // Keep a short drain window, but do not sit on the full stop timeout
+          // when a fake or stuck runner never emits exit.
+          if (!settled) {
+            failedSettle = setTimeout(() => { finish(false) }, Math.min(timeoutMs, 1_000))
+            failedSettle.unref()
+          }
           return
         }
         proved = true
