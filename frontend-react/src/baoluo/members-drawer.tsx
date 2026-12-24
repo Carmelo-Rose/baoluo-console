@@ -2,6 +2,7 @@ import { useState } from 'react'
 import {
   api,
   backToList,
+  go,
   setParams,
   useConsole,
   useParams,
@@ -39,6 +40,7 @@ import { StatusTag } from '@/components/status-tag'
 import type { Member } from '../../../frontend/src/types'
 import { MemberActionDialog, type ActionRequest } from './members-actions'
 import { MemberPermissions } from './members-permissions'
+import { displayRoleName } from './role-labels'
 import { MemberUsage } from './usage'
 
 type Status = 'online' | 'stale' | 'offline'
@@ -256,7 +258,7 @@ export function MemberDrawer({ user }: { user: string }) {
                         <SelectContent>
                           {roles.roles.map((item) => (
                             <SelectItem key={item.name} value={item.name}>
-                              {item.name}
+                              {displayRoleName(item.name)}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -266,6 +268,18 @@ export function MemberDrawer({ user }: { user: string }) {
                           当前使用默认角色
                         </p>
                       )}
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        onClick={() =>
+                          go(
+                            '/baoluo/roles?role=' +
+                              encodeURIComponent(roleName || member.role)
+                          )
+                        }
+                      >
+                        管理角色
+                      </Button>
                     </div>
                     <div className='grid gap-4 sm:grid-cols-2'>
                       <DetailField label='登录名'>{member.name}</DetailField>

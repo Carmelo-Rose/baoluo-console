@@ -192,13 +192,13 @@ export function MemberActionDialog({
       : kind === 'delete'
         ? '此操作不可恢复。个人工作区、脚本、会话记录和登录凭据将被永久删除。'
         : kind === 'restart'
-          ? '将中断正在进行的对话。下次操作时按最新配置启动。'
+          ? `将重启 ${names.length} 位成员的后端：${names.join('、')}。会中断正在进行的对话，下次操作时按最新配置启动。`
           : kind === 'role'
-            ? `将 ${names.length} 位成员的角色改为 ${request?.value}。在线成员重启后生效。`
+            ? `将 ${names.length} 位成员的角色改为 ${request?.value}。保存后可在本页重启在线成员使配置生效。`
             : kind === 'links'
               ? '生成一次性链接会使旧的未使用链接失效。无密码账号将设置初始密码 111111。'
               : kind === 'reset'
-                ? '密码将重置为 111111。已有登录会话继续有效。'
+                ? `将 ${label}（${name}）的密码重置为 111111。已有登录会话继续有效。`
                 : kind === 'password'
                   ? '密码至少 8 位。已有登录会话继续有效。'
                   : '更新成员的显示姓名。'
@@ -215,7 +215,12 @@ export function MemberActionDialog({
             {links
               ? '登录链接与账号'
               : kind
-                ? titles[kind] + (names.length === 1 ? ' · ' + label : '')
+                ? titles[kind] +
+                  (names.length === 1
+                    ? ' · ' + label
+                    : names.length > 1
+                      ? ' · ' + names.length + ' 位成员'
+                      : '')
                 : ''}
           </DialogTitle>
           <DialogDescription>
@@ -317,7 +322,15 @@ export function MemberActionDialog({
               disabled={busy}
               onClick={() => void submit()}
             >
-              {busy ? '处理中…' : kind === 'delete' ? '永久删除' : '确认'}
+              {busy
+                ? '处理中…'
+                : kind === 'delete'
+                  ? '永久删除'
+                  : kind === 'reset'
+                    ? '重置密码'
+                    : kind === 'restart'
+                      ? '重启后端'
+                      : '确认'}
             </Button>
           )}
         </DialogFooter>

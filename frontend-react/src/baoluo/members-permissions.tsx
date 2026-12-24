@@ -10,6 +10,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import type { Role, RolesData } from '../../../frontend/src/types'
+import { displayRoleName } from './role-labels'
 
 type Route = { provider: string; model: string }
 type ModelSelection = {
@@ -97,7 +98,12 @@ export function MemberPermissions({
           <Button
             variant='outline'
             size='sm'
-            onClick={() => go('/baoluo/roles')}
+            onClick={() =>
+              go(
+                '/baoluo/roles' +
+                  (role?.name ? '?role=' + encodeURIComponent(role.name) : '')
+              )
+            }
           >
             管理角色
           </Button>
@@ -110,7 +116,7 @@ export function MemberPermissions({
           ) : (
             <>
               <div className='mb-4 flex flex-wrap items-center gap-2'>
-                <Badge variant='secondary'>{role.name}</Badge>
+                <Badge variant='secondary'>{displayRoleName(role.name)}</Badge>
                 {role.isAdmin && <Badge variant='outline'>业务管理员</Badge>}
               </div>
               <div className='divide-y rounded-lg border'>

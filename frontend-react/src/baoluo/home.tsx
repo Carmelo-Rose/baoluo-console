@@ -29,6 +29,9 @@ import {
 } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageHeader } from '@/components/page-header'
+import { HomeTenantStatus } from './home-tenant-status'
+import { TenantStatusPage } from './ops'
+import { summarizeTenantStatus } from './tenant-status'
 
 type Edition = {
   date: string
@@ -83,12 +86,26 @@ function relativeTime(time: number) {
 }
 
 export function HomePage() {
-  const { roles, usage, projects, operations, audit, errors, refresh, can } =
-    useConsole()
+  const {
+    roles,
+    gateway,
+    usage,
+    projects,
+    operations,
+    audit,
+    errors,
+    refresh,
+    can,
+  } = useConsole()
   const params = useParams()
-  const view = ['tasks', 'activity'].includes(params.get('view') || '')
-    ? params.get('view')!
-    : 'overview'
+  const requestedView = params.get('view') || ''
+  const canStatus = can('/baoluo/status')
+  const view = ['tasks', 'activity'].includes(requestedView)
+    ? requestedView
+    : requestedView === 'status' && canStatus
+      ? 'status'
+      : 'overview'
+  const tenantSummary = summarizeTenantStatus(gateway?.tenants, roles?.users)
   const [reviewCount, setReviewCount] = useState<number | null>(null)
   const [reviewError, setReviewError] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -348,11 +365,22 @@ export function HomePage() {
         <div className='w-full overflow-x-auto pb-2'>
           <TabsList>
             <TabsTrigger value='overview'>概览</TabsTrigger>
+            {canStatus && (
+              <TabsTrigger value='status'>
+                租户状态
+                {tenantSummary.abnormal > 0 && (
+                  <span className='rounded-full bg-primary/15 px-1.5 text-[11px] font-semibold text-primary'>
+                    {tenantSummary.abnormal}
+                  </span>
+                )}
+              </TabsTrigger>
+            )}
             <TabsTrigger value='tasks'>待办</TabsTrigger>
             <TabsTrigger value='activity'>动态</TabsTrigger>
           </TabsList>
         </div>
         <TabsContent value='overview' className='space-y-4'>
+          <HomeTenantStatus />
           <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
             {stats.map(({ label, value, hint, Icon, path }) => (
               <Card key={label} className='relative gap-6'>
@@ -443,6 +471,11 @@ export function HomePage() {
             </Card>
           </div>
         </TabsContent>
+        {canStatus && (
+          <TabsContent value='status'>
+            <TenantStatusPage embedded />
+          </TabsContent>
+        )}
         <TabsContent value='tasks'>
           <Card>
             <CardHeader>
