@@ -43,6 +43,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { StatusTag } from '@/components/status-tag'
 
 type ConsoleData = ReturnType<typeof useConsole>
 type Project = ConsoleData['projects'][number]
@@ -80,12 +81,12 @@ function PageHeading({
   description: string
   refresh: () => void
 }) {
+  void description
   return (
-    <div className='flex flex-wrap items-start justify-between gap-3'>
-      <div className='space-y-1'>
-        <h1 className='text-2xl font-semibold tracking-tight'>{title}</h1>
-        <p className='text-sm text-muted-foreground'>{description}</p>
-      </div>
+    <div className='flex min-h-8 flex-wrap items-center justify-between gap-3'>
+      <h1 className='text-[20px] leading-7 font-semibold tracking-tight'>
+        {title}
+      </h1>
       <Button variant='outline' onClick={refresh}>
         <RefreshCw />
         刷新
@@ -110,18 +111,15 @@ function StateBadge({
   children: ReactNode
   tone?: 'good' | 'warn' | 'bad' | 'muted'
 }) {
-  const colors = {
-    good: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
-    warn: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400',
-    bad: 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400',
-    muted: 'text-muted-foreground',
-  }
-  return (
-    <Badge variant='outline' className={colors[tone]}>
-      <span className='size-1.5 rounded-full bg-current' />
-      {children}
-    </Badge>
-  )
+  const mapped =
+    tone === 'good'
+      ? 'success'
+      : tone === 'warn'
+        ? 'warning'
+        : tone === 'bad'
+          ? 'destructive'
+          : 'muted'
+  return <StatusTag tone={mapped}>{children}</StatusTag>
 }
 function SearchBox({
   value,

@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { PageHeader } from '@/components/page-header'
 import type {
   CapabilityReviewRole,
   Entitlements,
@@ -512,17 +513,14 @@ export function RolesPage() {
 
   return (
     <div className='space-y-6'>
-      <div className='flex flex-wrap items-start justify-between gap-3'>
-        <div>
-          <h1 className='text-2xl font-semibold'>角色与权限</h1>
-          <p className='mt-1 text-sm text-muted-foreground'>
-            管理角色功能、配额及其配置来源。在线成员通常需重启后端后生效。
-          </p>
-        </div>
-        <Button disabled={!writable || dirty} onClick={openCreate}>
-          <Plus /> 新建角色
-        </Button>
-      </div>
+      <PageHeader
+        title='角色与权限'
+        actions={
+          <Button disabled={!writable || dirty} onClick={openCreate}>
+            <Plus /> 新建角色
+          </Button>
+        }
+      />
       {(message || errors.roles) && (
         <div
           role='status'

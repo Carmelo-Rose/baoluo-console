@@ -1,5 +1,11 @@
 import { useState } from 'react'
 import { api, useConsole } from '@/baoluo/core'
+import {
+  displayedLoginPassword,
+  loginCredentialsBatchMessage,
+  loginCredentialsMessage,
+  type LoginCredentials,
+} from '@/login-credentials'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,13 +34,7 @@ export type ActionRequest = {
   names: string[]
   value?: string
 }
-type LoginLink = {
-  name: string
-  displayName: string
-  url: string
-  expiresAt: number
-  initialPassword?: string | null
-}
+type LoginLink = LoginCredentials
 
 const titles: Record<MemberAction, string> = {
   import: '导入成员',
@@ -55,13 +55,6 @@ async function write<T>(path: string, method: string, body?: unknown) {
     headers: { 'Content-Type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
-}
-function linkMessage(link: LoginLink) {
-  return [
-    `快捷登录链接：${link.url}`,
-    `账户名：${link.name}`,
-    ...(link.initialPassword ? [`初始密码：${link.initialPassword}`] : []),
-  ].join('\n')
 }
 async function copy(value: string) {
   try {
@@ -227,7 +220,7 @@ export function MemberActionDialog({
           </DialogTitle>
           <DialogDescription>
             {links
-              ? '每条链接仅可使用一次，请妥善传递给对应成员。'
+              ? '无密码账号已设置初始密码 111111，已有密码保留。复制内容包含账户信息和首页地址；每条链接只能使用一次。'
               : description}
           </DialogDescription>
         </DialogHeader>
@@ -246,12 +239,16 @@ export function MemberActionDialog({
                   readOnly
                   aria-label={link.name + ' 的登录链接'}
                 />
+                <p className='text-xs text-muted-foreground'>
+                  账户名：{link.name} · 密码：{displayedLoginPassword(link)} ·
+                  有效至 {new Date(link.expiresAt).toLocaleString('zh-CN')}
+                </p>
                 <Button
                   variant='outline'
                   size='sm'
-                  onClick={() => void copy(linkMessage(link))}
+                  onClick={() => void copy(loginCredentialsMessage(link))}
                 >
-                  复制账号信息
+                  复制
                 </Button>
               </div>
             ))}
@@ -303,6 +300,14 @@ export function MemberActionDialog({
           </>
         )}
         <DialogFooter>
+          {links && (
+            <Button
+              disabled={busy}
+              onClick={() => void copy(loginCredentialsBatchMessage(links))}
+            >
+              复制全部
+            </Button>
+          )}
           <Button variant='outline' disabled={busy} onClick={close}>
             {links ? '完成' : '取消'}
           </Button>

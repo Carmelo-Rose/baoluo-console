@@ -7,22 +7,30 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Command as Brand,
-  LayoutDashboard,
-  ListChecks,
-  Users,
-  ShieldCheck,
+  Activity,
+  Boxes,
+  CalendarClock,
   ChartNoAxesCombined,
-  Layers,
-  Server,
-  Settings,
+  Command as Brand,
+  Compass,
+  FolderKanban,
+  HeartPulse,
+  LayoutDashboard,
+  LogOut,
+  Megaphone,
+  MessageSquare,
+  Package,
+  ReceiptText,
+  RefreshCw,
+  ScrollText,
   Search,
+  Settings,
+  ShieldCheck,
   Sun,
   Moon,
-  LogOut,
-  ChevronsUpDown,
-  RefreshCw,
-  ReceiptText,
+  Tags,
+  UserCog,
+  Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { getCookie } from '@/lib/cookies'
@@ -47,7 +55,6 @@ import {
 import {
   Sidebar,
   SidebarContent,
-  SidebarFooter,
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
@@ -61,6 +68,7 @@ import { Main } from '@/components/layout/main'
 import { NavGroup } from '@/components/layout/nav-group'
 import type { NavGroup as Group } from '@/components/layout/types'
 import { go, useConsole, useRoute } from './core'
+
 const HomePage = lazy(() =>
   import('./home').then((m) => ({ default: m.HomePage }))
 )
@@ -74,9 +82,6 @@ const Consumption = lazy(() =>
 const Members = lazy(() =>
   import('./members').then((m) => ({ default: m.MembersPage }))
 )
-const Member = lazy(() =>
-  import('./members').then((m) => ({ default: m.MemberPage }))
-)
 const Roles = lazy(() =>
   import('./roles').then((m) => ({ default: m.RolesPage }))
 )
@@ -89,62 +94,57 @@ const Platform = lazy(() =>
 )
 const menu: Group[] = [
   {
-    title: '常用',
+    title: '',
+    items: [{ title: '工作台', url: '/overview', icon: LayoutDashboard }],
+  },
+  {
+    title: '成员与权限',
     items: [
-      { title: '工作台', url: '/overview', icon: LayoutDashboard },
-      { title: '待处理', url: '/overview?view=tasks', icon: ListChecks },
-      { title: '使用分析', url: '/baoluo/usage', icon: ChartNoAxesCombined },
       { title: '成员管理', url: '/baoluo/users', icon: Users },
       { title: '角色与权限', url: '/baoluo/roles', icon: ShieldCheck },
     ],
   },
   {
-    title: '业务',
+    title: '分析',
     items: [
-      {
-        title: '内容运营',
-        icon: Layers,
-        items: [
-          { title: '版本公告', url: '/baoluo/announcements' },
-          { title: '反馈与评价', url: '/baoluo/feedback' },
-          { title: '商品模板', url: '/baoluo/product-templates' },
-          { title: '模板名称', url: '/content/template-names' },
-          { title: '罗盘报告', url: '/baoluo/luopan' },
-        ],
-      },
-      {
-        title: '模型与服务',
-        icon: Server,
-        items: [
-          { title: '模型管理', url: '/baoluo/models' },
-          { title: '租户状态', url: '/baoluo/status' },
-          { title: '项目服务', url: '/projects' },
-          { title: '计划任务', url: '/tasks' },
-          { title: '代理健康', url: '/proxy-health' },
-        ],
-      },
+      { title: '使用分析', url: '/baoluo/usage', icon: ChartNoAxesCombined },
       { title: '平台消费', url: '/baoluo/grsai', icon: ReceiptText },
+    ],
+  },
+  {
+    title: '内容',
+    items: [
+      { title: '版本公告', url: '/baoluo/announcements', icon: Megaphone },
+      { title: '反馈与评价', url: '/baoluo/feedback', icon: MessageSquare },
+      { title: '商品模板', url: '/baoluo/product-templates', icon: Package },
+      { title: '模板名称', url: '/content/template-names', icon: Tags },
+      { title: '罗盘报告', url: '/baoluo/luopan', icon: Compass },
+    ],
+  },
+  {
+    title: '服务',
+    items: [
+      { title: '模型管理', url: '/baoluo/models', icon: Boxes },
+      { title: '租户状态', url: '/baoluo/status', icon: Activity },
+      { title: '项目服务', url: '/projects', icon: FolderKanban },
+      { title: '计划任务', url: '/tasks', icon: CalendarClock },
+      { title: '代理健康', url: '/proxy-health', icon: HeartPulse },
     ],
   },
   {
     title: '系统',
     items: [
-      {
-        title: '系统管理',
-        icon: Settings,
-        items: [
-          { title: '管理台账号', url: '/admins' },
-          { title: '系统设置', url: '/baoluo/settings' },
-          { title: '操作记录', url: '/baoluo/audit' },
-        ],
-      },
+      { title: '管理台账号', url: '/admins', icon: UserCog },
+      { title: '系统设置', url: '/baoluo/settings', icon: Settings },
+      { title: '操作记录', url: '/baoluo/audit', icon: ScrollText },
     ],
   },
 ]
 function page(path: string) {
   if (path.startsWith('/member/')) {
     try {
-      return <Member user={decodeURIComponent(path.slice(8))} />
+      decodeURIComponent(path.slice(8))
+      return <Members />
     } catch {
       return <p>无效的成员链接</p>
     }
@@ -192,6 +192,12 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
     )
   }
 }
+
+function shortcutLabel() {
+  if (typeof navigator === 'undefined') return 'Ctrl K'
+  return /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
+}
+
 export function Workspace() {
   const route = useRoute(),
     path = route.split('?')[0]
@@ -214,24 +220,38 @@ export function Workspace() {
   const groups = menu
     .map((group) => ({
       ...group,
-      items: group.items
-        .map((item) =>
-          item.items
-            ? { ...item, items: item.items.filter((x) => allow(x.url)) }
-            : item
-        )
-        .filter((item) => (item.items ? item.items.length : allow(item.url))),
+      items: group.items.filter((item) => !item.items && allow(item.url)),
     }))
     .filter((group) => group.items.length)
   const flat = groups.flatMap((group) =>
-    group.items.flatMap((item) => item.items ?? [item])
+    group.items.filter((item): item is typeof item & { url: string } =>
+      Boolean(item.url)
+    )
   )
-  const title = flat.find((item) => item.url === path)?.title
+  const memberName = path.startsWith('/member/')
+    ? (() => {
+        try {
+          const login = decodeURIComponent(path.slice(8))
+          const member = roles?.users.find((item) => item.name === login)
+          return member?.displayName || login
+        } catch {
+          return '成员档案'
+        }
+      })()
+    : ''
+  const title = path.startsWith('/member/')
+    ? memberName
+    : flat.find((item) => item.url === path)?.title
   const permitted = path.startsWith('/member/') ? can('/baoluo/users') : !!title
   useEffect(() => {
-    document.title = (title || '成员档案') + ' · Baoluo 管理台'
+    const nextTitle =
+      (path.startsWith('/member/')
+        ? `成员管理 / ${memberName || '成员档案'}`
+        : title || '页面') + ' · Baoluo 管理台'
+    const titleNode = window.document.querySelector('title')
+    if (titleNode) titleNode.textContent = nextTitle
     window.scrollTo(0, 0)
-  }, [title, path])
+  }, [title, path, memberName])
   useEffect(() => {
     const fn = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -247,51 +267,6 @@ export function Workspace() {
     <span className='grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-xs font-semibold'>
       {username.slice(0, 2).toUpperCase()}
     </span>
-  )
-  const profile = (full: boolean) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        {full ? (
-          <SidebarMenuButton size='lg'>
-            {avatar}
-            <span className='grid text-left text-sm'>
-              <b className='font-medium'>{username}</b>
-              <span className='text-xs'>
-                {preview ? '本地演示数据' : '管理台账号'}
-              </span>
-            </span>
-            <ChevronsUpDown className='ms-auto' />
-          </SidebarMenuButton>
-        ) : (
-          <Button
-            size='icon'
-            variant='ghost'
-            className='rounded-full'
-            aria-label='账户菜单'
-          >
-            {avatar}
-          </Button>
-        )}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align='end'>
-        <DropdownMenuLabel>
-          {username} · {preview ? '隔离预览' : '管理台'}
-        </DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void refresh()}>
-          <RefreshCw />
-          刷新数据
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() =>
-            void logout().catch(() => toast.error('退出失败，请重试'))
-          }
-        >
-          <LogOut />
-          退出登录
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
   )
   return (
     <SidebarProvider defaultOpen={getCookie('sidebar_state') !== 'false'}>
@@ -316,79 +291,94 @@ export function Workspace() {
         </SidebarHeader>
         <SidebarContent>
           {groups.map((group) => (
-            <NavGroup key={group.title} {...group} />
+            <NavGroup key={group.title || 'pinned'} {...group} />
           ))}
         </SidebarContent>
-        <SidebarFooter>
-          <SidebarMenu>
-            <SidebarMenuItem>{profile(true)}</SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarFooter>
         <SidebarRail />
       </Sidebar>
       <SidebarInset className='@container/content min-w-0'>
         <Header>
-          <nav className='hidden gap-6 text-sm md:flex'>
-            {[
-              ['概览', '/overview'],
-              ['成员', '/baoluo/users'],
-              ['分析', '/baoluo/usage'],
-            ]
-              .filter(([, url]) => allow(url))
-              .map(([name, url]) => (
+          <div className='min-w-0 flex-1 truncate text-sm font-medium'>
+            {path.startsWith('/member/') ? (
+              <nav
+                aria-label='面包屑'
+                className='flex min-w-0 items-center gap-1.5'
+              >
                 <a
-                  key={url}
-                  href={'#' + url}
-                  className={
-                    path === url
-                      ? 'font-medium'
-                      : 'text-muted-foreground hover:text-primary'
-                  }
+                  href='#/baoluo/users'
+                  className='truncate text-muted-foreground hover:text-foreground'
                 >
-                  {name}
+                  成员管理
                 </a>
-              ))}
-          </nav>
-          <div className='ms-auto flex items-center gap-1 sm:gap-3'>
+                <span className='text-muted-foreground'>/</span>
+                <span className='truncate'>{memberName || '成员档案'}</span>
+              </nav>
+            ) : (
+              <span>{title || '页面'}</span>
+            )}
+          </div>
+          <div className='ms-auto flex items-center gap-1 sm:gap-2'>
             {preview && (
-              <span className='text-xs text-muted-foreground'>本地演示</span>
+              <span className='hidden text-xs text-muted-foreground sm:inline'>
+                本地演示
+              </span>
             )}
             <Button
               aria-label='搜索功能'
               variant='outline'
-              className='h-8 justify-start px-2 font-normal text-muted-foreground sm:w-44 lg:w-64'
+              className='h-8 justify-start px-2 font-normal text-muted-foreground sm:w-44 lg:w-56'
               onClick={() => setSearch(true)}
             >
               <Search />
-              <span className='hidden sm:inline'>搜索功能</span>
+              <span className='hidden sm:inline'>搜索</span>
               <kbd className='ms-auto hidden rounded border bg-muted px-1 text-xs sm:inline'>
-                Ctrl K
+                {shortcutLabel()}
               </kbd>
             </Button>
             <Button
               aria-label='切换主题'
               variant='ghost'
               size='icon'
+              className='size-8'
               onClick={() =>
                 setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')
               }
             >
               {resolvedTheme === 'dark' ? <Moon /> : <Sun />}
             </Button>
-            {can('/baoluo/settings') && (
-              <Button
-                aria-label='系统设置'
-                variant='ghost'
-                size='icon'
-                onClick={() => go('/baoluo/settings')}
-              >
-                <Settings />
-              </Button>
-            )}
-            {profile(false)}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size='icon'
+                  variant='ghost'
+                  className='size-8 rounded-full'
+                  aria-label='账户菜单'
+                >
+                  {avatar}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align='end'>
+                <DropdownMenuLabel>
+                  {username} · {preview ? '隔离预览' : '管理台'}
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => void refresh()}>
+                  <RefreshCw />
+                  刷新数据
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void logout().catch(() => toast.error('退出失败，请重试'))
+                  }
+                >
+                  <LogOut />
+                  退出登录
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </Header>
-        <Main fluid className='min-w-0'>
+        <Main fluid className='min-w-0 py-4'>
           <Guard key={path}>
             <Suspense fallback={<p role='status'>正在加载页面…</p>}>
               {!ready && loading ? (
@@ -408,15 +398,19 @@ export function Workspace() {
             </Suspense>
           </Guard>
         </Main>
-        <footer className='mt-auto flex flex-wrap gap-3 px-4 pb-3 text-xs text-muted-foreground'>
-          {preview ? '本地演示 · 操作仅影响隔离数据' : 'Baoluo'}
-          <span>{connected ? '实时连接' : '正在重连 · 定时刷新'}</span>
-          {Object.keys(errors).length > 0 && (
-            <button className='text-destructive' onClick={() => void refresh()}>
-              有 {Object.keys(errors).length} 项数据未加载，重试
-            </button>
-          )}
-        </footer>
+        {(!connected || Object.keys(errors).length > 0) && (
+          <footer className='mt-auto flex flex-wrap gap-3 px-4 pb-3 text-xs text-muted-foreground'>
+            {!connected && <span>连接已断开 · 正在重连</span>}
+            {Object.keys(errors).length > 0 && (
+              <button
+                className='text-destructive'
+                onClick={() => void refresh()}
+              >
+                有 {Object.keys(errors).length} 项数据未加载，重试
+              </button>
+            )}
+          </footer>
+        )}
       </SidebarInset>
       <CommandDialog
         title='搜索功能'

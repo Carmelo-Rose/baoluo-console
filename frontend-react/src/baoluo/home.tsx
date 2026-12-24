@@ -28,6 +28,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { PageHeader } from '@/components/page-header'
 
 type Edition = {
   date: string
@@ -330,13 +331,15 @@ export function HomePage() {
 
   return (
     <div className='space-y-4'>
-      <div className='mb-2 flex items-center justify-between gap-3'>
-        <h1 className='text-2xl font-bold tracking-tight'>工作台</h1>
-        <Button size='sm' onClick={() => void reload()} disabled={refreshing}>
-          <RefreshCw className={refreshing ? 'animate-spin' : ''} />
-          刷新
-        </Button>
-      </div>
+      <PageHeader
+        title='工作台'
+        actions={
+          <Button size='sm' onClick={() => void reload()} disabled={refreshing}>
+            <RefreshCw className={refreshing ? 'animate-spin' : ''} />
+            刷新
+          </Button>
+        }
+      />
       <Tabs
         value={view}
         onValueChange={(next) => setParams({ view: next })}
