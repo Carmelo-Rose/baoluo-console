@@ -1,22 +1,35 @@
 import { useMemo, useState } from 'react'
-import { go, useParams } from '@/baoluo/core'
-import { Badge } from '@/components/ui/badge'
+import { toast } from 'sonner'
+import { go, send, useParams } from '@/baoluo/core'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { StatusTag } from '@/components/status-tag'
 import type {
   ProductTemplateNamesReport,
   ProductTemplateUsage,
   ProductTemplateUsageReport,
+  ShelfNameRow,
+  TemplateNameRow,
 } from '../../../frontend/src/types'
 import { dateTime, useRead } from './content-data'
 import { ContentHead, Empty, GridTable, Metrics, Notice } from './content-ui'
+import {
+  MAX_CREATOR,
+  MAX_TEMPLATE_NAME,
+  creatorBlockReason,
+  creatorEditBlocked,
+  creatorPayload,
+  validateCreator,
+  validateDisplayName,
+} from './content-template-names-logic'
 
 function useTemplateReports() {
   const usage = useRead<ProductTemplateUsageReport>(
@@ -313,9 +326,33 @@ export function TemplateNamesContent() {
   const params = useParams()
   const focus = params.get('workflow') || ''
   const [search, setSearch] = useState('')
+  const [editing, setEditing] = useState<{
+    kind: 'shelf' | 'template'
+    path: string
+    original: string
+  } | null>(null)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [editError, setEditError] = useState('')
+  const [creatorTarget, setCreatorTarget] = useState<{
+    workflowId: string
+    label: string
+  } | null>(null)
+  const [creatorDraft, setCreatorDraft] = useState('')
+  const [creatorError, setCreatorError] = useState('')
   const usageById = new Map(
     (usage.data?.templates || []).map((t) => [t.workflowId, t])
   )
+  const creatorBlocked = creatorEditBlocked({
+    usageReady: !!usage.data,
+    usageError: usage.error,
+    metadataError: usage.data?.metadataError,
+  })
+  const blockReason = creatorBlockReason({
+    usageReady: !!usage.data,
+    usageError: usage.error,
+    metadataError: usage.data?.metadataError,
+  })
   const shelves = (names.data?.shelves || [])
     .map((s) => ({
       ...s,
@@ -339,15 +376,105 @@ export function TemplateNamesContent() {
     !shelves.some((s) => s.templates.some((t) => t.workflowId === focus))
       ? usageById.get(focus)
       : undefined
+  const shelfPath = (shelf: ShelfNameRow) =>
+    `/api/baoluo/product-template-names/shelves/${encodeURIComponent(shelf.brandId)}/${encodeURIComponent(shelf.categoryId)}`
+  const templatePath = (row: TemplateNameRow) =>
+    `/api/baoluo/product-template-names/templates/${encodeURIComponent(row.workflowId)}`
+
+  function openShelf(shelf: ShelfNameRow) {
+    setCreatorTarget(null)
+    setEditing({ kind: 'shelf', path: shelfPath(shelf), original: shelf.original })
+    setDraft(shelf.name ?? shelf.original)
+    setEditError('')
+  }
+  function openTemplate(row: TemplateNameRow) {
+    setCreatorTarget(null)
+    setEditing({
+      kind: 'template',
+      path: templatePath(row),
+      original: row.original,
+    })
+    setDraft(row.name ?? row.original)
+    setEditError('')
+  }
+  function openCreator(workflowId: string, label: string) {
+    if (creatorBlocked) return
+    setEditing(null)
+    setCreatorTarget({ workflowId, label })
+    setCreatorDraft(usageById.get(workflowId)?.creator || '')
+    setCreatorError('')
+  }
+  async function saveName(path: string, name: string | null, done: string) {
+    setSaving(true)
+    setEditError('')
+    try {
+      await send('PUT', path, { name })
+      toast.success(done)
+      setEditing(null)
+      refresh()
+    } catch (cause) {
+      setEditError(cause instanceof Error ? cause.message : '保存失败')
+      refresh()
+    } finally {
+      setSaving(false)
+    }
+  }
+  async function confirmName() {
+    if (!editing) return
+    const checked = validateDisplayName(draft, editing.original)
+    if (checked.error) {
+      setEditError(checked.error)
+      return
+    }
+    await saveName(
+      editing.path,
+      checked.name,
+      checked.name ? '已保存，工作台刷新模板列表后生效' : '已恢复为原名'
+    )
+  }
+  async function saveCreator() {
+    if (!creatorTarget || creatorBlocked) return
+    const problem = validateCreator(creatorDraft)
+    if (problem) {
+      setCreatorError(problem)
+      return
+    }
+    setSaving(true)
+    setCreatorError('')
+    try {
+      await send(
+        'PUT',
+        '/api/baoluo/product-template-usage/' +
+          encodeURIComponent(creatorTarget.workflowId) +
+          '/creator',
+        { creator: creatorPayload(creatorDraft) }
+      )
+      toast.success('已保存创建者')
+      setCreatorTarget(null)
+      refresh()
+    } catch (cause) {
+      setCreatorError(cause instanceof Error ? cause.message : '创建者保存失败')
+      refresh()
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return (
     <>
       <ContentHead
         title='模板名称'
-        description='浏览模板组、名称和创建者。'
+        description='修改工作台显示名称，并填写模板创建者。'
         refresh={refresh}
         loading={usage.loading || names.loading}
       />
       <ReportWarnings usage={usage} names={names} />
+      <Notice>
+        只改显示名称，不改模板内容。保存后，工作台刷新模板列表即可看到新名称。创建者只记在管理台，不显示在工作台。
+      </Notice>
+      {creatorBlocked && blockReason && (
+        <Notice error>暂时不能编辑创建者 · {blockReason}</Notice>
+      )}
       {focus ? (
         <div className='mb-4 flex items-center gap-3'>
           <span className='text-sm text-muted-foreground'>
@@ -374,32 +501,192 @@ export function TemplateNamesContent() {
         <Empty>{focus ? '没有找到该模板' : '没有符合条件的模板'}</Empty>
       )}
       {orphan && (
-        <Notice>
-          该模板不在当前名称目录中 · {orphan.name || orphan.workflowId} · 创建者{' '}
-          {orphan.creator || '—'}
-        </Notice>
+        <section className='mb-4 rounded-lg border p-4'>
+          <Notice>
+            该模板不在当前名称目录中 · {orphan.name || orphan.workflowId} ·
+            不能改显示名，仍可编辑创建者。
+          </Notice>
+          <div className='flex flex-wrap items-center gap-2 text-sm'>
+            <span>创建者 {orphan.creator || '—'}</span>
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={creatorBlocked}
+              title={blockReason || undefined}
+              onClick={() =>
+                openCreator(
+                  orphan.workflowId,
+                  orphan.name || orphan.workflowId
+                )
+              }
+            >
+              {orphan.creator ? '修改创建者' : '填写创建者'}
+            </Button>
+          </div>
+        </section>
       )}
       {shelves.map((s) => (
         <section key={s.key} className='mb-4 rounded-lg border p-4'>
-          <div className='mb-3 flex items-center gap-2'>
+          <div className='mb-3 flex flex-wrap items-center gap-2'>
             <h2 className='font-semibold'>{s.name || s.original}</h2>
-            <Badge variant='outline'>模板组</Badge>
+            <StatusTag>模板组</StatusTag>
+            {s.name && <StatusTag tone='success'>已改名</StatusTag>}
+            {s.name && (
+              <span className='text-xs text-muted-foreground'>
+                原名：{s.original}
+              </span>
+            )}
+            <div className='ml-auto flex gap-2'>
+              <Button size='sm' variant='outline' onClick={() => openShelf(s)}>
+                改名
+              </Button>
+              {s.name && (
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  disabled={saving}
+                  onClick={() =>
+                    void saveName(shelfPath(s), null, '已恢复为原名')
+                  }
+                >
+                  恢复默认
+                </Button>
+              )}
+            </div>
           </div>
           <GridTable
-            headers={['模板名称', '原名', '创建者']}
+            headers={['模板名称', '原名', '创建者', '操作']}
             rows={s.templates.map((t) => [
               <div>
                 <b>{t.name || t.original}</b>
+                {t.name && (
+                  <span className='ml-2'>
+                    <StatusTag tone='success'>已改名</StatusTag>
+                  </span>
+                )}
                 <div className='text-xs text-muted-foreground'>
                   {t.workflowId}
                 </div>
               </div>,
               t.original,
-              usageById.get(t.workflowId)?.creator || '—',
+              <div>
+                <div>{usageById.get(t.workflowId)?.creator || '—'}</div>
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  disabled={creatorBlocked}
+                  title={blockReason || undefined}
+                  onClick={() =>
+                    openCreator(t.workflowId, t.name ?? t.original)
+                  }
+                >
+                  {usageById.get(t.workflowId)?.creator
+                    ? '修改创建者'
+                    : '填写创建者'}
+                </Button>
+              </div>,
+              <div className='flex flex-wrap gap-1'>
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  onClick={() => openTemplate(t)}
+                >
+                  改名
+                </Button>
+                {t.name && (
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    disabled={saving}
+                    onClick={() =>
+                      void saveName(templatePath(t), null, '已恢复为原名')
+                    }
+                  >
+                    恢复默认
+                  </Button>
+                )}
+              </div>,
             ])}
           />
         </section>
       ))}
+
+      <Dialog
+        open={!!editing}
+        onOpenChange={(open) => {
+          if (!open) setEditing(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {editing?.kind === 'shelf' ? '修改模板组名称' : '修改模板名称'}
+            </DialogTitle>
+            <DialogDescription>原名：{editing?.original}</DialogDescription>
+          </DialogHeader>
+          <Input
+            aria-label='新名称'
+            maxLength={MAX_TEMPLATE_NAME}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') void confirmName()
+            }}
+          />
+          <p className='text-xs text-muted-foreground'>
+            {draft.trim().length}/{MAX_TEMPLATE_NAME} · 与原名相同将清除改名
+          </p>
+          {editError && <Notice error>{editError}</Notice>}
+          <DialogFooter>
+            <Button variant='outline' onClick={() => setEditing(null)}>
+              取消
+            </Button>
+            <Button disabled={saving} onClick={() => void confirmName()}>
+              {saving ? '保存中' : '保存'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={!!creatorTarget}
+        onOpenChange={(open) => {
+          if (!open) setCreatorTarget(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>编辑模板创建者</DialogTitle>
+            <DialogDescription>
+              {creatorTarget?.label} · {creatorTarget?.workflowId}
+            </DialogDescription>
+          </DialogHeader>
+          <label className='grid gap-1 text-sm'>
+            模板创建者
+            <Input
+              aria-label='模板创建者姓名'
+              maxLength={MAX_CREATOR}
+              value={creatorDraft}
+              onChange={(event) => setCreatorDraft(event.target.value)}
+            />
+          </label>
+          <p className='text-xs text-muted-foreground'>
+            自由填写姓名，不需要绑定账号；留空可清除。
+          </p>
+          {creatorError && <Notice error>{creatorError}</Notice>}
+          <DialogFooter>
+            <Button variant='outline' onClick={() => setCreatorTarget(null)}>
+              取消
+            </Button>
+            <Button
+              disabled={saving || creatorBlocked}
+              onClick={() => void saveCreator()}
+            >
+              {saving ? '保存中' : '保存'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }
