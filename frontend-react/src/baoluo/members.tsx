@@ -259,7 +259,7 @@ export function MembersPage() {
             <div className='flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted p-3 text-sm'>
               <CircleAlert className='size-4 text-warning' />
               <span className='flex-1'>
-                {stale.length} 位在线成员的配置待生效，重启后端后应用最新配置。
+                {stale.length} 位配置待生效，重启后端后应用最新配置。
               </span>
               <Button
                 variant='outline'
@@ -267,6 +267,17 @@ export function MembersPage() {
                 onClick={() => changeFilter({ status: '', stale: '1' })}
               >
                 查看待重启
+              </Button>
+              <Button
+                size='sm'
+                onClick={() =>
+                  action(
+                    'restart',
+                    stale.map((user) => user.name)
+                  )
+                }
+              >
+                全部重启
               </Button>
             </div>
           )}
@@ -362,6 +373,14 @@ export function MembersPage() {
                       ))}
                     </SelectContent>
                   </Select>
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() => action('restart', selected)}
+                  >
+                    <RotateCw />
+                    重启所选
+                  </Button>
                   <Button
                     variant='ghost'
                     size='sm'

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import {
   api,
   backToList,
+  go,
   setParams,
   useConsole,
   useParams,
@@ -266,6 +267,18 @@ export function MemberDrawer({ user }: { user: string }) {
                           当前使用默认角色
                         </p>
                       )}
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        onClick={() =>
+                          go(
+                            '/baoluo/roles?role=' +
+                              encodeURIComponent(roleName || member.role)
+                          )
+                        }
+                      >
+                        管理角色
+                      </Button>
                     </div>
                     <div className='grid gap-4 sm:grid-cols-2'>
                       <DetailField label='登录名'>{member.name}</DetailField>

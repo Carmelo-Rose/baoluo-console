@@ -97,7 +97,12 @@ export function MemberPermissions({
           <Button
             variant='outline'
             size='sm'
-            onClick={() => go('/baoluo/roles')}
+            onClick={() =>
+              go(
+                '/baoluo/roles' +
+                  (role?.name ? '?role=' + encodeURIComponent(role.name) : '')
+              )
+            }
           >
             管理角色
           </Button>

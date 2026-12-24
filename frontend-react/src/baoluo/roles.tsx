@@ -1,5 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
-import { api, openMember, useConsole } from '@/baoluo/core'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { api, openMember, useConsole, useParams } from '@/baoluo/core'
 import {
   AlertCircle,
   ArrowRight,
@@ -174,6 +174,9 @@ function featurePayload(draft: Draft): Record<string, boolean> {
 
 export function RolesPage() {
   const { roles, errors, refresh, revision } = useConsole()
+  const params = useParams()
+  const requestedRole = params.get('role') || ''
+  const highlightRef = useRef<HTMLButtonElement | null>(null)
   const { draft, selected } = useSyncExternalStore(
     roleDraftStore.subscribe,
     roleDraftStore.getSnapshot
@@ -214,6 +217,19 @@ export function RolesPage() {
   const staleDraft = !!draft && (conflict || draft.revision !== revision)
 
   const rolesAvailable = roles !== null
+  const appliedRole = useRef('')
+  useEffect(() => {
+    if (!requestedRole || !roles) return
+    if (appliedRole.current === requestedRole) return
+    if (!roles.roles.some((item) => item.name === requestedRole)) return
+    if (draft && dirty && draft.role !== requestedRole) return
+    selectRole(requestedRole)
+    appliedRole.current = requestedRole
+  }, [requestedRole, roles, draft, dirty])
+  useEffect(() => {
+    if (!requestedRole) return
+    highlightRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [requestedRole, role?.name])
   useEffect(() => {
     let live = true
     if (!rolesAvailable) return
@@ -557,12 +573,16 @@ export function RolesPage() {
                 {roles.roles.map((item) => (
                   <button
                     key={item.name}
+                    ref={requestedRole === item.name ? highlightRef : undefined}
                     aria-pressed={role?.name === item.name}
                     className={
                       'w-full rounded-md border p-3 text-left ' +
                       (role?.name === item.name
                         ? 'border-primary bg-muted'
-                        : 'hover:bg-muted/50')
+                        : 'hover:bg-muted/50') +
+                      (requestedRole === item.name
+                        ? ' ring-2 ring-primary/40'
+                        : '')
                     }
                     onClick={() => choose(item.name)}
                   >
