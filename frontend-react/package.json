@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:static": "npm run build && node scripts/publish-static.mjs",
     "preview": "vite preview",
     "lint": "eslint src",
     "format": "prettier --write src vite.config.ts",

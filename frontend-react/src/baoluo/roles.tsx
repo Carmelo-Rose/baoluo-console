@@ -36,6 +36,11 @@ import type {
 } from '../../../frontend/src/types'
 import { displayRoleName } from './role-labels'
 import {
+  confirmRolesLeave,
+  rolesLeave,
+  rolesPath,
+} from './roles-leave'
+import {
   affectedMembers,
   copyData,
   quotaChanges,
@@ -185,6 +190,7 @@ export function RolesPage() {
   const [conflict, setConflict] = useState(false)
   const [action, setAction] = useState<Action | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
+  const [leaveOpen, setLeaveOpen] = useState(false)
   const [newName, setNewName] = useState('')
   const [copyFrom, setCopyFrom] = useState('')
   const [reviewResult, setReviewResult] = useState<{
@@ -261,6 +267,20 @@ export function RolesPage() {
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
+  useEffect(() => {
+    rolesLeave.dirty = dirty
+  }, [dirty])
+  useEffect(() => {
+    rolesLeave.stay = '#/baoluo/roles'
+    rolesLeave.prompt = () => setLeaveOpen(true)
+    return () => {
+      rolesLeave.prompt = null
+      if (rolesPath(location.hash) !== '/baoluo/roles') {
+        rolesLeave.dirty = false
+        rolesLeave.allow = false
+      }
+    }
+  }, [])
 
   function begin(kind: Draft['kind']): Draft | null {
     if (!role || !roles || !writable) return null
@@ -958,6 +978,30 @@ export function RolesPage() {
               onClick={() => void executeAction()}
             >
               确认
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={leaveOpen} onOpenChange={setLeaveOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>权限修改尚未保存</DialogTitle>
+            <DialogDescription>
+              离开后会丢弃当前功能权限或配额修改。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant='outline' onClick={() => setLeaveOpen(false)}>
+              继续编辑
+            </Button>
+            <Button
+              onClick={() => {
+                setLeaveOpen(false)
+                discard()
+                confirmRolesLeave()
+              }}
+            >
+              丢弃并离开
             </Button>
           </DialogFooter>
         </DialogContent>

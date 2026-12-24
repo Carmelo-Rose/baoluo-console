@@ -76,6 +76,7 @@ import {
   type CsvView,
 } from './grsai-logic'
 import { downloadCsv, presetDays, presetLabel } from './usage-logic'
+import { ConsumptionLogs } from './usage-consumption-logs'
 
 type View = 'tenant' | 'model' | 'key' | 'day'
 const views: View[] = ['tenant', 'model', 'key', 'day']
@@ -119,7 +120,7 @@ function errorMessage(cause: unknown, fallback: string) {
 }
 
 /** Platform consumption with refresh, key bindings, token maintenance and CSV export. */
-export function ConsumptionPage() {
+function ConsumptionStats() {
   const { roles } = useConsole()
   const params = useParams()
   const span = readGrsaiRange(params.get('grsaiRange'))
@@ -876,6 +877,27 @@ export function ConsumptionPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  )
+}
+
+export function ConsumptionPage() {
+  const params = useParams()
+  const tab = params.get('tab') === 'logs' ? 'logs' : 'stats'
+  return (
+    <div className='space-y-4'>
+      <Tabs
+        value={tab}
+        onValueChange={(value) =>
+          setParams({ tab: value === 'logs' ? 'logs' : '' })
+        }
+      >
+        <TabsList>
+          <TabsTrigger value='stats'>消费统计</TabsTrigger>
+          <TabsTrigger value='logs'>日志明细</TabsTrigger>
+        </TabsList>
+      </Tabs>
+      {tab === 'logs' ? <ConsumptionLogs /> : <ConsumptionStats />}
     </div>
   )
 }

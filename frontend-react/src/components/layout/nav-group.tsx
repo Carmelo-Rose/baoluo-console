@@ -3,6 +3,7 @@ import {
   SidebarGroup,
   SidebarGroupLabel,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   useSidebar,
@@ -44,6 +45,7 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
           <span>{item.title}</span>
         </a>
       </SidebarMenuButton>
+      {item.badge ? <SidebarMenuBadge>{item.badge}</SidebarMenuBadge> : null}
     </SidebarMenuItem>
   )
 }

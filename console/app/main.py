@@ -132,6 +132,12 @@ def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/vue")
+def vue_fallback() -> FileResponse:
+    """旧版 Vue 管理台替补入口。默认首页仍是 React。"""
+    return FileResponse(WEB_DIR / "arco" / "index.html", headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/health")
 def health() -> dict:
     return {"ok": True}

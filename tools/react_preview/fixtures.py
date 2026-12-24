@@ -64,7 +64,8 @@ def initial_state():
                                   summary=dict(exists=True,copied=['workspace','skills'],skipped=['sessions'],dropsRecords=True)),
                     luopan=dict(enabled=True,lanes=[dict(name='运营报告',scopePrefixes=['运营'],recipients=[dict(user='linxiao',workspaceName='运营工作区')])]),
                     users=users,modelProviders=[dict(id='demo',name='演示供应商',api='openai-completions',baseURL='https://example.invalid/v1',models=['demo-text'],hasKey=True)],
-                    runtime=dict(listen='127.0.0.1',maxActive=16,idleTimeout='30m',defaultRole='member',adminRoles=['admin'],tenantRoot='/preview/tenants'),
+                    runtime=dict(listen='127.0.0.1',maxActive=16,idleTimeout='30m',defaultRole='member',adminRoles=['admin'],tenantRoot='/preview/tenants',
+                                 roleLabels=dict(admin='管理员',designer='设计师',member='普通成员',finance='财务')),
                     reasoning=dict(effort='high',source='default',choices=['off','low','high','max']))
     return dict(users=users,roles=roles,hosts=hosts,projects=projects,audit=audit,operations=operations,settings=settings,
                 bindings={},admins=[dict(username='preview-admin',enabled=True,visibleMenus=None)],

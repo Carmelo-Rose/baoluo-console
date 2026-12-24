@@ -498,7 +498,17 @@ export function LuopanContent() {
       <ContentHead
         title='罗盘报告'
         description='按线路设置收件人及工作区；保存后下一次投递生效。'
-        refresh={refresh}
+        refresh={() => {
+          setBackfillError({})
+          setBackfillBusy((prev) => {
+            const next = { ...prev }
+            for (const name of Object.keys(next)) {
+              if (jobs[name]?.status !== 'running') next[name] = false
+            }
+            return next
+          })
+          refresh()
+        }}
         loading={loading}
       />
       {error && <Notice error>罗盘设置读取失败 · {error}</Notice>}
@@ -684,6 +694,15 @@ export function LuopanContent() {
                               ...prev,
                               [lane.name]: undefined,
                             }))
+                            setBackfillError((prev) => ({
+                              ...prev,
+                              [lane.name]: '',
+                            }))
+                            if (jobs[lane.name]?.status !== 'running')
+                              setBackfillBusy((prev) => ({
+                                ...prev,
+                                [lane.name]: false,
+                              }))
                           }}
                         >
                           <option value=''>选择收件人</option>
@@ -736,7 +755,11 @@ export function LuopanContent() {
                               className='ml-2'
                               size='sm'
                               variant='outline'
-                              onClick={() =>
+                              onClick={() => {
+                                setBackfillError((prev) => ({
+                                  ...prev,
+                                  [lane.name]: '',
+                                }))
                                 void pollJob(
                                   lane.name,
                                   job.id,
@@ -762,7 +785,7 @@ export function LuopanContent() {
                                     }))
                                   }
                                 )
-                              }
+                              }}
                             >
                               重新查询
                             </Button>
