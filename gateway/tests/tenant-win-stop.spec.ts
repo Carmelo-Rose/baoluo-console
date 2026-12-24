@@ -125,17 +125,27 @@ afterEach(async () => {
   resetTenantLifecycleForTests()
   setSupervisorPlatformForTests(undefined)
   setRunnerStopWaitForTests(undefined)
-  for (const pool of pools.splice(0)) pool.shutdown()
-  for (const runner of runners.splice(0)) {
+  const closingPools = pools.splice(0)
+  for (const pool of closingPools) pool.shutdown()
+  // Fake runners may never emit exit. Bound the wait so cleanup cannot stall
+  // the next case, then kill any real leftover processes before removing roots.
+  await Promise.race([
+    Promise.all(closingPools.map(pool => pool.awaitShutdown().catch(() => undefined))),
+    pause(1_500),
+  ])
+  const leftover = runners.splice(0)
+  for (const runner of leftover) {
     try { runner.kill('SIGKILL') } catch { /* already gone */ }
   }
+  await Promise.all(leftover.map(runner => waitForChildExit(runner)))
   for (const marker of markers.splice(0)) killMarked(marker)
   await Promise.all(closing.map(gateway => gateway.awaitShutdown()))
+  await pause(40)
   for (const [key, value] of savedEnv) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0)) await removeRoot(root)
 })
 
 function killMarked(marker: string): void {
@@ -143,6 +153,28 @@ function killMarked(marker: string): void {
   for (const match of readFileSync(marker, 'utf8').matchAll(/^pid (\d+)$/gm)) {
     if (match[1] === undefined) continue
     try { process.kill(Number(match[1]), 'SIGKILL') } catch { /* already gone */ }
+  }
+}
+
+function waitForChildExit(child: ChildProcess, timeoutMs = 2_000): Promise<void> {
+  if (child.exitCode != null || child.signalCode != null) return Promise.resolve()
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, timeoutMs)
+    child.once('exit', () => { clearTimeout(timer); resolve() })
+  })
+}
+
+async function removeRoot(root: string): Promise<void> {
+  const deadline = Date.now() + 2_000
+  for (;;) {
+    try {
+      rmSync(root, { recursive: true, force: true })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if ((code !== 'EPERM' && code !== 'EBUSY' && code !== 'ENOTEMPTY') || Date.now() >= deadline) throw error
+      await new Promise<void>(resolve => { setTimeout(resolve, 40) })
+    }
   }
 }
 

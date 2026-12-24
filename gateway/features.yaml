@@ -20,12 +20,6 @@
 # model-facing tool with only a result card; service = background delivery and its presentation.
 
 features:
-  - id: agent-preset
-    kind: chip
-    name: 智能体预设
-    description: 在输入框中选择智能体预设。
-    rows: [ui-agent-preset]
-
   - id: image2
     kind: chip
     name: Image2 出图

@@ -579,6 +579,9 @@ export class Supervisor {
     await this.recoverConfirmedStop(user)
     this.assertRootIdentity()
     if (this.stopped) throw new Error('gateway: shutting down')
+    // The ready path is a launch too: a leftover home must not be handed out.
+    // Deletion is checked here so an unconfirmed stop still reports that refusal.
+    this.assertAccountHome(user)
     if (this.quiescing.has(user)) {
       const gate = this.exitGates.get(user)
       if (gate === undefined || !await gate.promise) throw new Error(`gateway: ${user} backend exit is not confirmed`)
@@ -586,8 +589,6 @@ export class Supervisor {
       if (this.exitGates.get(user) === gate) { this.quiescing.delete(user); this.stopIds.delete(user) }
       return this.ensureReady(user)
     }
-    // The ready path is a launch too: a leftover home must not be handed out.
-    this.assertAccountHome(user)
     const existing = this.backends.get(user)
     if (existing?.ready === true && existing.child !== undefined) {
       existing.lastActivity = Date.now()
@@ -1250,6 +1251,7 @@ export class Supervisor {
     this.exitGates.set(user, { generation, runnerPid: child.pid, observed, promise: new Promise(resolve => {
       let settled = false
       let proved = false
+      let failedProof = false
       // The observer inherits stderr until its receipt is committed and the
       // per-tenant lock is released. Close orders the read, never proves exit.
       let streamsClosed = !observed
@@ -1266,7 +1268,12 @@ export class Supervisor {
       const finishIfComplete = (): void => {
         if (exitObserved && proved) {
           if (streamsClosed) finish(true)
-        } else if (exitObserved && ipcDisconnected) finish(false)
+        } else if (exitObserved && (failedProof || ipcDisconnected) && streamsClosed) {
+          // A force-kill report is not a graceful proof. Still wait until this
+          // runner has exited and, on Windows, the observer has released stdio
+          // so Job drain can finish before callers treat the stop as settled.
+          finish(false)
+        }
       }
       const timer = setTimeout(() => { finish(false) }, timeoutMs)
       timer.unref()
@@ -1274,7 +1281,8 @@ export class Supervisor {
         const proof = acceptedTreeExit(message, process.platform === 'win32' && platformForTests === undefined)
         if (proof === undefined) return
         if (!proof.ok || !proof.graceful) {
-          finish(false)
+          failedProof = true
+          finishIfComplete()
           return
         }
         proved = true
