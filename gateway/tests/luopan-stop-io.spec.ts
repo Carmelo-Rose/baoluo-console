@@ -6,13 +6,26 @@ import type { ChildProcess } from 'node:child_process'
 import { expect, it, vi } from 'vitest'
 import type { GatewayConfig } from '../src/config.ts'
 
-const fault = vi.hoisted(() => ({ fail: false, failStopUnlink: false, inspect: undefined as (() => void) | undefined }))
+const fault = vi.hoisted(() => ({
+  fail: false,
+  failStopUnlink: false,
+  inspect: undefined as (() => void) | undefined,
+  renameFailures: 0,
+  persistRename: false,
+}))
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>()
   return { ...fs, fsyncSync(fd: number) { fault.inspect?.(); if (fault.fail) throw new Error('injected fsync failure'); fs.fsyncSync(fd) },
     unlinkSync(path: Parameters<typeof fs.unlinkSync>[0]) {
       if (fault.failStopUnlink && String(path).includes('-stops') && String(path).endsWith('bob.json')) throw new Error('injected unlink failure')
       fs.unlinkSync(path)
+    },
+    renameSync(from: Parameters<typeof fs.renameSync>[0], to: Parameters<typeof fs.renameSync>[1]) {
+      if (fault.persistRename || fault.renameFailures > 0) {
+        if (fault.renameFailures > 0) fault.renameFailures -= 1
+        throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+      }
+      fs.renameSync(from, to)
     } }
 })
 
@@ -125,4 +138,23 @@ it('does not signal or close a backend if stop reservation fsync fails', async (
     expect(await supervisor.ensureReady('bob')).toBe(backend)
     await expect(internal.makeRoom('other')).resolves.toBeUndefined()
   } finally { fault.fail = false; delete backend.child; supervisor.shutdown() }
+})
+
+it('retries a transient rename lock and still throws a persistent EPERM', () => {
+  const root = mkdtempSync(join(tmpdir(), 'luopan-rename-retry-'))
+  const tenantRoot = join(root, 'tenants')
+  try {
+    fault.renameFailures = 2
+    const id = beginStopHold(tenantRoot, 'bob', 12345)
+    expect(fault.renameFailures).toBe(0)
+    expect(readStopHolds(tenantRoot)).toMatchObject([{ user: 'bob', id, pid: 12345 }])
+    fault.persistRename = true
+    expect(() => confirmStopHold(tenantRoot, 'bob', id, 12345)).toThrow(/EPERM/u)
+    expect(readStopHolds(tenantRoot)).toMatchObject([{ user: 'bob', id, pid: 12345 }])
+    expect(readStopHolds(tenantRoot)[0]?.confirmed).toBeUndefined()
+  } finally {
+    fault.renameFailures = 0
+    fault.persistRename = false
+    rmSync(root, { recursive: true, force: true })
+  }
 })

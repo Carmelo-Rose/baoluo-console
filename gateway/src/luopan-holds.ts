@@ -6,6 +6,36 @@ import { isValidUsername } from './users.ts'
 const legacyDirectory = (root: string): string => join(dirname(root), `.${basename(root)}-luopan-unconfirmed`)
 const comparePath = (path: string): string => process.platform === 'win32' ? path.toLowerCase() : path
 const exitConfirmation = (): string => process.platform === 'win32' ? 'runner-win32-job-graceful-v1' : 'runner-graceful-exit-v1'
+const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+const FS_RETRY_BUDGET_MS = 1_000
+const fsRetryWait = new Int32Array(new SharedArrayBuffer(4))
+
+function pauseSync(ms: number): void {
+  Atomics.wait(fsRetryWait, 0, 0, ms)
+}
+
+/** Windows readers and scanners can briefly deny replace/delete. Retry only those codes. */
+function retryTransientFs<T>(action: () => T): T {
+  const deadline = Date.now() + FS_RETRY_BUDGET_MS
+  let waitMs = 10
+  for (;;) {
+    try { return action() }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === undefined || !TRANSIENT_FS_CODES.has(code) || Date.now() >= deadline) throw error
+      pauseSync(waitMs)
+      waitMs = Math.min(waitMs * 2, 50)
+    }
+  }
+}
+
+function replaceFile(from: string, to: string): void {
+  retryTransientFs(() => { renameSync(from, to) })
+}
+
+function removeFile(path: string): void {
+  retryTransientFs(() => { unlinkSync(path) })
+}
 
 /** Resolve aliases without silently abandoning records created beside an old alias. */
 export function canonicalTenantRoot(root: string): string {
@@ -37,7 +67,7 @@ function locked<T>(root: string, user: string, action: () => T): T {
   mkdirSync(locks(root), { recursive: true })
   const path = join(locks(root), `${encodeURIComponent(user)}.lock`)
   const fd = openSync(path, 'wx')
-  try { return action() } finally { closeSync(fd); unlinkSync(path) }
+  try { return action() } finally { closeSync(fd); removeFile(path) }
 }
 
 function content(root: string, user: string): { raw: string, version: string, id: string, state?: 'damaged' } {
@@ -72,7 +102,7 @@ export function beginStopHold(root: string, user: string, pid: number): string {
     const temporary = join(staging, `${user}-${id}.tmp`)
     const fd = openSync(temporary, 'wx')
     try { writeFileSync(fd, JSON.stringify({ user, id, pid, startedAt: new Date().toISOString() })); fsyncSync(fd) } finally { closeSync(fd) }
-    renameSync(temporary, stopFile(root, user))
+    replaceFile(temporary, stopFile(root, user))
     return id
   })
 }
@@ -86,7 +116,7 @@ export function updateStopPid(root: string, user: string, id: string, pid: numbe
     const temporary = join(staging, `${user}-${randomUUID()}.tmp`)
     const fd = openSync(temporary, 'wx')
     try { writeFileSync(fd, JSON.stringify({ user, id, pid, startedAt: new Date().toISOString() })); fsyncSync(fd) } finally { closeSync(fd) }
-    renameSync(temporary, stopFile(root, user))
+    replaceFile(temporary, stopFile(root, user))
   })
 }
 
@@ -133,7 +163,7 @@ export function confirmStopHold(root: string, user: string, id: string, runnerPi
       : { ...record, confirmation: 'win32-job-empty-v1', observedVersion })
     const fd = openSync(temporary, 'wx')
     try { writeFileSync(fd, confirmed); fsyncSync(fd) } finally { closeSync(fd) }
-    renameSync(temporary, stopFile(root, user))
+    replaceFile(temporary, stopFile(root, user))
     return createHash('sha256').update(confirmed).digest('hex')
   })
 }
@@ -143,12 +173,12 @@ export function endStopHold(root: string, user: string, id: string, audit?: () =
     const current = readStopHolds(root).find(row => row.user === user)
     if (id === '' || current?.id !== id || (version !== undefined && current.version !== version)) throw new Error('stop changed or unreadable; refresh before recovery')
     if (requireNoDelivery && hasLuopanHold(root, user)) throw new Error('resolve the luopan reservation first')
-    if (audit === undefined) unlinkSync(stopFile(root, user))
+    if (audit === undefined) removeFile(stopFile(root, user))
     else {
       const archive = `${stops(root)}-resolved`
       mkdirSync(archive, { recursive: true })
       audit()
-      renameSync(stopFile(root, user), join(archive, `${user}-${randomUUID()}.json`))
+      replaceFile(stopFile(root, user), join(archive, `${user}-${randomUUID()}.json`))
     }
   })
 }
@@ -169,7 +199,7 @@ export function beginLuopanHold(home: string, user: string, payload: string, pid
       writeFileSync(fd, JSON.stringify({ id, user, startedAt: new Date().toISOString(), pid, port, delivery: JSON.parse(payload) }))
       fsyncSync(fd)
     } finally { closeSync(fd) }
-    renameSync(temporary, marker(root, user))
+    replaceFile(temporary, marker(root, user))
     return id
   })
 }
@@ -178,7 +208,7 @@ export function endLuopanHold(home: string, user: string, id: string): void {
   const root = dirname(home)
   locked(root, user, () => {
     if (content(root, user).id !== id) throw new Error('reservation identity changed')
-    unlinkSync(marker(root, user))
+    removeFile(marker(root, user))
   })
 }
 
@@ -203,7 +233,7 @@ export function recoverLuopanHold(root: string, user: string, version: string, b
     const archive = `${directory(root)}-resolved`
     mkdirSync(archive, { recursive: true })
     beforeArchive(current.raw)
-    renameSync(marker(root, user), join(archive, `${encodeURIComponent(user)}-${current.id}-${randomUUID()}.json`))
+    replaceFile(marker(root, user), join(archive, `${encodeURIComponent(user)}-${current.id}-${randomUUID()}.json`))
   })
 }
 
