@@ -18,7 +18,6 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -28,7 +27,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
 import { PageHeader } from '@/components/page-header'
 import type {
   CapabilityReviewRole,
@@ -36,13 +34,14 @@ import type {
   Role,
   RolesData,
 } from '../../../frontend/src/types'
+import { displayRoleName } from './role-labels'
 import {
   affectedMembers,
   copyData,
   quotaChanges,
   quotaFromRole,
-  sourceLabel,
 } from './roles-logic'
+import { RolesPermissionPanels } from './roles-panels'
 
 type Change = { label: string; before: string; after: string }
 type Draft = {
@@ -302,6 +301,24 @@ export function RolesPage() {
     setDraft(changesFor(updated).length ? updated : null)
     setMessage('')
   }
+  function setFeatures(ids: string[], enabled: boolean) {
+    const next = begin('features')
+    if (!next) return
+    const features = { ...next.features }
+    const touched = new Set(next.touched || [])
+    for (const id of ids) {
+      features[id] = enabled
+      touched.add(id)
+    }
+    const updated = {
+      ...next,
+      features,
+      touched: [...touched],
+      preview: false,
+    }
+    setDraft(changesFor(updated).length ? updated : null)
+    setMessage('')
+  }
   function updateQuota(update: (q: Entitlements) => void) {
     const next = begin('quota')
     if (!next?.quota) return
@@ -517,7 +534,7 @@ export function RolesPage() {
       <span>
         {member.displayName || member.name}{' '}
         <span className='text-xs text-muted-foreground'>
-          {member.name} · {member.role}
+          {member.name} · {displayRoleName(member.role)}
         </span>
       </span>
       <span className='flex items-center gap-2 text-xs text-muted-foreground'>
@@ -586,8 +603,13 @@ export function RolesPage() {
                     }
                     onClick={() => choose(item.name)}
                   >
-                    <div className='font-medium'>{item.name}</div>
+                    <div className='font-medium'>
+                      {displayRoleName(item.name)}
+                    </div>
                     <div className='text-xs text-muted-foreground'>
+                      {displayRoleName(item.name) !== item.name
+                        ? item.name + ' · '
+                        : ''}
                       {item.holders} 位成员 ·{' '}
                       {item.isProtected ? '内置' : '继承 ' + (item.base || '—')}
                     </div>
@@ -610,7 +632,7 @@ export function RolesPage() {
                     <div className='flex items-center justify-between'>
                       <CardTitle className='flex items-center gap-2'>
                         <Shield className='size-4' />
-                        {role.name}
+                        {displayRoleName(role.name)}
                       </CardTitle>
                       {!role.isProtected && (
                         <Button
@@ -651,301 +673,18 @@ export function RolesPage() {
                     )}
                   </CardContent>
                 </Card>
-                <Card>
-                  <CardHeader>
-                    <CardTitle>功能开关</CardTitle>
-                    <CardDescription>
-                      功能关闭后，对话框入口和后台工具均不可用。
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className='space-y-4'>
-                    {roles.features.length === 0 && (
-                      <p className='text-sm text-muted-foreground'>
-                        暂无功能目录
-                      </p>
-                    )}
-                    {roles.features.map((feature) => {
-                      const state = role.featureStates[feature.id]
-                      const enabled =
-                        featureDraft?.[feature.id] ??
-                        featureValue(role, feature.id)
-                      return (
-                        <div
-                          key={feature.id}
-                          className='flex items-center justify-between gap-4 border-b pb-3 last:border-0'
-                        >
-                          <div>
-                            <div className='font-medium'>
-                              {feature.name}{' '}
-                              <Badge variant='outline'>
-                                {feature.kind === 'chip'
-                                  ? '对话框工具'
-                                  : '后台工具'}
-                              </Badge>
-                            </div>
-                            <p className='text-sm text-muted-foreground'>
-                              {feature.description}
-                            </p>
-                            <p className='text-xs break-all text-muted-foreground'>
-                              {sourceLabel(state?.source)}
-                              {state?.partial ? ' · 部分开启' : ''}
-                            </p>
-                          </div>
-                          <Switch
-                            aria-label={feature.name}
-                            checked={enabled}
-                            disabled={
-                              !writable ||
-                              busy ||
-                              (!!draft && draft.kind !== 'features')
-                            }
-                            onCheckedChange={(value) =>
-                              updateFeature(feature.id, value)
-                            }
-                          />
-                        </div>
-                      )
-                    })}
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardHeader>
-                    <CardTitle>配额</CardTitle>
-                    <CardDescription>
-                      设置可用范围和每日上限。空白上限表示不限。
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className='space-y-5'>
-                    {!roles.catalogReady && (
-                      <p className='text-sm text-muted-foreground'>
-                        权益目录未配置，暂时不能编辑。
-                      </p>
-                    )}
-                    {quota &&
-                      roles.catalog.keys.map((entry) => {
-                        const unrestricted =
-                          quota.allow[entry.key] === undefined
-                        const disabled =
-                          !writable ||
-                          !roles.catalogReady ||
-                          busy ||
-                          (!!draft && draft.kind !== 'quota')
-                        return (
-                          <div
-                            key={entry.key}
-                            className='space-y-2 rounded-md border p-3'
-                          >
-                            <div className='flex items-start justify-between gap-2'>
-                              <div>
-                                <div className='font-medium'>
-                                  {entry.moduleNameZh} · {entry.axisNameZh}
-                                </div>
-                                <div className='text-xs break-all text-muted-foreground'>
-                                  {entry.key} ·{' '}
-                                  {sourceLabel(
-                                    role.entitlementSources.allowSources[
-                                      entry.key
-                                    ] ||
-                                      role.entitlementSources.dailyLimitSources[
-                                        entry.key
-                                      ]
-                                  )}
-                                </div>
-                              </div>
-                              <label className='flex items-center gap-2 text-sm'>
-                                <Checkbox
-                                  checked={unrestricted}
-                                  disabled={disabled}
-                                  onCheckedChange={(checked) =>
-                                    updateQuota((q) => {
-                                      if (checked === true)
-                                        delete q.allow[entry.key]
-                                      else
-                                        q.allow[entry.key] =
-                                          entry.values.map(String)
-                                    })
-                                  }
-                                />
-                                全部可用
-                              </label>
-                            </div>
-                            {entry.values.map(String).map((value) => (
-                              <div
-                                key={value}
-                                className='flex flex-wrap items-center justify-between gap-2'
-                              >
-                                <label className='flex items-center gap-2 text-sm'>
-                                  <Checkbox
-                                    checked={
-                                      unrestricted ||
-                                      !!quota.allow[entry.key]?.includes(value)
-                                    }
-                                    disabled={disabled || unrestricted}
-                                    onCheckedChange={(checked) =>
-                                      updateQuota((q) => {
-                                        const values = q.allow[entry.key] || []
-                                        q.allow[entry.key] =
-                                          checked === true
-                                            ? [...new Set([...values, value])]
-                                            : values.filter((v) => v !== value)
-                                      })
-                                    }
-                                  />
-                                  {value}
-                                </label>
-                                <label className='flex items-center gap-2 text-xs text-muted-foreground'>
-                                  每日上限
-                                  <Input
-                                    type='number'
-                                    min={0}
-                                    step={1}
-                                    className='w-24'
-                                    placeholder='不限'
-                                    disabled={disabled}
-                                    aria-label={
-                                      entry.axisNameZh +
-                                      ' ' +
-                                      value +
-                                      ' 每日上限'
-                                    }
-                                    value={
-                                      quota.dailyLimits[entry.key]?.[value] ??
-                                      ''
-                                    }
-                                    onChange={(event) => {
-                                      const raw = event.target.value
-                                      if (
-                                        raw !== '' &&
-                                        (!Number.isSafeInteger(Number(raw)) ||
-                                          Number(raw) < 0)
-                                      )
-                                        return
-                                      updateQuota((q) => {
-                                        if (raw === '') {
-                                          if (q.dailyLimits[entry.key]) {
-                                            delete q.dailyLimits[entry.key][
-                                              value
-                                            ]
-                                            if (
-                                              !Object.keys(
-                                                q.dailyLimits[entry.key]
-                                              ).length
-                                            )
-                                              delete q.dailyLimits[entry.key]
-                                          }
-                                        } else
-                                          (q.dailyLimits[entry.key] ||= {})[
-                                            value
-                                          ] = Number(raw)
-                                      })
-                                    }}
-                                  />
-                                </label>
-                              </div>
-                            ))}
-                          </div>
-                        )
-                      })}
-                    {quota &&
-                      [
-                        ...new Set([
-                          ...Object.keys(quota.allow),
-                          ...Object.keys(quota.dailyLimits),
-                        ]),
-                      ].flatMap((key) => {
-                        const entry = roles.catalog.keys.find(
-                          (item) => item.key === key
-                        )
-                        const existing = [
-                          ...new Set([
-                            ...(quota.allow[key] || []),
-                            ...Object.keys(quota.dailyLimits[key] || {}),
-                          ]),
-                        ]
-                        const retired = existing.filter(
-                          (value) => !entry?.values.map(String).includes(value)
-                        )
-                        if (entry && !retired.length) return []
-                        return [
-                          <div
-                            key={key}
-                            className='space-y-2 rounded-md border p-3 text-sm'
-                          >
-                            <div className='font-medium'>
-                              {key} ·{' '}
-                              {entry
-                                ? '目录中已停用的取值'
-                                : '目录中已移除的维度'}
-                            </div>
-                            <p className='text-muted-foreground'>
-                              现有配置会保留。移除后可在保存前预览影响。
-                            </p>
-                            <div className='text-muted-foreground'>
-                              {retired.join('、')}
-                            </div>
-                            <Button
-                              size='sm'
-                              variant='outline'
-                              disabled={
-                                !writable ||
-                                !roles.catalogReady ||
-                                busy ||
-                                (!!draft && draft.kind !== 'quota')
-                              }
-                              onClick={() =>
-                                updateQuota((q) => {
-                                  if (!entry) {
-                                    delete q.allow[key]
-                                    delete q.dailyLimits[key]
-                                    return
-                                  }
-                                  if (q.allow[key])
-                                    q.allow[key] = q.allow[key]!.filter(
-                                      (value) => !retired.includes(value)
-                                    )
-                                  if (q.dailyLimits[key]) {
-                                    for (const value of retired)
-                                      delete q.dailyLimits[key][value]
-                                    if (!Object.keys(q.dailyLimits[key]).length)
-                                      delete q.dailyLimits[key]
-                                  }
-                                })
-                              }
-                            >
-                              移除旧配置
-                            </Button>
-                          </div>,
-                        ]
-                      })}
-                    {quota && (
-                      <label className='grid gap-2 text-sm'>
-                        每日配额重置时区
-                        <Input
-                          placeholder='Asia/Shanghai'
-                          value={quota.resetTimezone || ''}
-                          disabled={
-                            !writable ||
-                            !roles.catalogReady ||
-                            busy ||
-                            (!!draft && draft.kind !== 'quota')
-                          }
-                          onChange={(event) =>
-                            updateQuota((q) => {
-                              if (event.target.value.trim())
-                                q.resetTimezone = event.target.value
-                              else delete q.resetTimezone
-                            })
-                          }
-                        />
-                        <span className='text-xs text-muted-foreground'>
-                          {sourceLabel(
-                            role.entitlementSources.resetTimezoneSource
-                          )}
-                        </span>
-                      </label>
-                    )}
-                  </CardContent>
-                </Card>
+                <RolesPermissionPanels
+                  roles={roles}
+                  role={role}
+                  quota={quota}
+                  featureDraft={featureDraft}
+                  writable={writable}
+                  busy={busy}
+                  draftKind={showingDraft ? draft?.kind : undefined}
+                  onFeatureChange={updateFeature}
+                  onFeaturesChange={setFeatures}
+                  onQuotaChange={updateQuota}
+                />
               </div>
             )}
           </div>
@@ -964,7 +703,7 @@ export function RolesPage() {
                     className='space-y-2 rounded-md border p-3'
                   >
                     <div className='font-medium'>
-                      {review.name}{' '}
+                      {displayRoleName(review.name)}{' '}
                       {review.isAdmin && (
                         <Badge variant='outline'>业务管理员</Badge>
                       )}
@@ -1007,19 +746,19 @@ export function RolesPage() {
             </Card>
           )}
           {draft && dirty && (
-            <div className='sticky bottom-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background p-3 shadow-md'>
+            <div className='sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background/95 p-3 shadow-md backdrop-blur'>
               <span className='text-sm'>
-                {draft.role} · {changes.length} 处修改未保存
+                {displayRoleName(draft.role)} · {changes.length} 处修改未保存
               </span>
               <div className='flex gap-2'>
                 <Button variant='outline' disabled={busy} onClick={discard}>
-                  撤销
+                  重置
                 </Button>
                 <Button
                   disabled={busy}
                   onClick={() => setDraft({ ...draft, preview: true })}
                 >
-                  预览变更 <ArrowRight />
+                  保存
                 </Button>
               </div>
             </div>
@@ -1034,7 +773,9 @@ export function RolesPage() {
       >
         <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-2xl'>
           <DialogHeader>
-            <DialogTitle>预览 {draft?.role} 的变更</DialogTitle>
+            <DialogTitle>
+              预览 {draft ? displayRoleName(draft.role) : ''} 的变更
+            </DialogTitle>
             <DialogDescription>
               核对配置及受影响成员后保存。成员档案可单独打开，返回时保留此预览。
             </DialogDescription>
@@ -1145,7 +886,7 @@ export function RolesPage() {
             >
               {roles?.roles.map((item) => (
                 <option key={item.name} value={item.name}>
-                  {item.name}
+                  {displayRoleName(item.name)}
                 </option>
               ))}
             </select>

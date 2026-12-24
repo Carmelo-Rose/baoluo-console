@@ -194,9 +194,9 @@ export const MODEL_SLOTS: {
   { id: 'complianceVision', title: '商品合规检测', capability: 'image' },
   {
     id: 'productAngle',
-    title: '商品套图角度识别',
+    title: '商品套图角度',
     capability: 'image',
-    note: '仅影响角度识别',
+    note: '只作用于套图流程中的角度判断',
   },
 ]
 

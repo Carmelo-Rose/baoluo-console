@@ -593,14 +593,12 @@ export function ModelPage() {
                   >
                     <div className='flex flex-wrap items-center justify-between gap-2'>
                       <div>
-                        <div className='font-medium'>
-                          {slot.title}
-                          {slot.note ? (
-                            <span className='ms-2 text-xs font-normal text-muted-foreground'>
-                              {slot.note}
-                            </span>
-                          ) : null}
-                        </div>
+                        <div className='font-medium'>{slot.title}</div>
+                        {slot.note ? (
+                          <p className='text-xs text-muted-foreground'>
+                            {slot.note}
+                          </p>
+                        ) : null}
                         <p className='text-xs text-muted-foreground'>
                           {current
                             ? '草稿：' + routeText(current, providers)

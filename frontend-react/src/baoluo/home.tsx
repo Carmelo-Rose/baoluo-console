@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageHeader } from '@/components/page-header'
+import { HomeTenantStatus } from './home-tenant-status'
 
 type Edition = {
   date: string
@@ -353,6 +354,7 @@ export function HomePage() {
           </TabsList>
         </div>
         <TabsContent value='overview' className='space-y-4'>
+          <HomeTenantStatus />
           <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
             {stats.map(({ label, value, hint, Icon, path }) => (
               <Card key={label} className='relative gap-6'>

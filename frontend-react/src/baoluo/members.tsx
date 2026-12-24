@@ -54,6 +54,7 @@ import { PageHeader } from '@/components/page-header'
 import type { Member } from '../../../frontend/src/types'
 import { MemberActionDialog, type ActionRequest } from './members-actions'
 import { MemberDrawer, MemberStatusTag } from './members-drawer'
+import { displayRoleName } from './role-labels'
 
 function statusOf(member: Member) {
   return !member.running ? 'offline' : member.stale ? 'stale' : 'online'
@@ -92,7 +93,7 @@ function RolePicker({
       <SelectContent>
         {roles.map((role) => (
           <SelectItem key={role} value={role}>
-            {role}
+            {displayRoleName(role)}
           </SelectItem>
         ))}
       </SelectContent>
@@ -313,7 +314,7 @@ export function MembersPage() {
                     <SelectItem value='all'>全部角色</SelectItem>
                     {roles.roles.map((role) => (
                       <SelectItem key={role.name} value={role.name}>
-                        {role.name}
+                        {displayRoleName(role.name)}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -368,7 +369,7 @@ export function MembersPage() {
                     <SelectContent>
                       {roles.roles.map((role) => (
                         <SelectItem key={role.name} value={role.name}>
-                          {role.name}
+                          {displayRoleName(role.name)}
                         </SelectItem>
                       ))}
                     </SelectContent>

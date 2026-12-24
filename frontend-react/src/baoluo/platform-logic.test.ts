@@ -8,6 +8,7 @@ import {
   hasUnsavedModelChanges,
   isConflictStatus,
   maskSavedSecret,
+  MODEL_SLOTS,
   menusLabel,
   menusPayload,
   parseProviderModels,
@@ -143,5 +144,11 @@ describe('model draft and selection rules', () => {
     expect(conflictRefreshMessage()).toContain('刷新')
     expect(maskSavedSecret(true)).toBe('••••••••')
     expect(maskSavedSecret(true)).not.toContain('sk-')
+  })
+  it('keeps model slot titles separate from helper notes', () => {
+    const slot = MODEL_SLOTS.find((item) => item.id === 'productAngle')
+    expect(slot?.title).toBe('商品套图角度')
+    expect(slot?.note).toBe('只作用于套图流程中的角度判断')
+    expect(slot?.title.includes(slot?.note || '')).toBe(false)
   })
 })

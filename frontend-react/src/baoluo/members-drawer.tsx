@@ -40,6 +40,7 @@ import { StatusTag } from '@/components/status-tag'
 import type { Member } from '../../../frontend/src/types'
 import { MemberActionDialog, type ActionRequest } from './members-actions'
 import { MemberPermissions } from './members-permissions'
+import { displayRoleName } from './role-labels'
 import { MemberUsage } from './usage'
 
 type Status = 'online' | 'stale' | 'offline'
@@ -257,7 +258,7 @@ export function MemberDrawer({ user }: { user: string }) {
                         <SelectContent>
                           {roles.roles.map((item) => (
                             <SelectItem key={item.name} value={item.name}>
-                              {item.name}
+                              {displayRoleName(item.name)}
                             </SelectItem>
                           ))}
                         </SelectContent>
