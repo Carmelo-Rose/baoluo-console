@@ -104,7 +104,7 @@ export function AnnouncementPreview({
         </div>
       ) : (
         <p className='py-12 text-center text-sm text-muted-foreground'>
-          勾选选题并配齐视频和封面后，可在这里预览。
+          选题并配齐视频、封面后可预览
         </p>
       )}
     </div>

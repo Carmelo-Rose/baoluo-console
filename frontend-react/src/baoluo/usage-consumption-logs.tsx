@@ -33,6 +33,8 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { StatusTag } from '@/components/status-tag'
+import { DataPagination } from '@/components/data-pagination'
+import { useClientPagination } from '@/hooks/use-client-pagination'
 import type { GrsaiLogRow, GrsaiLogsResponse } from '../../../frontend/src/types'
 import { categoryLabel, formatCredits, formatYuanRef } from './grsai-logic'
 import {
@@ -42,7 +44,6 @@ import {
   defaultLogRange,
   logDetailRows,
   nextLogSort,
-  pageCount,
   readLogView,
   resultLabel,
   resultTone,
@@ -161,16 +162,19 @@ export function ConsumptionLogs() {
     setPage(1)
   }
 
-  const pages = pageCount(data?.total ?? 0, pageSize)
+  const dayPager = useClientPagination(data?.summary.byDay ?? [], {
+    resetKey: `${since}|${until}|${model}|${resultType}|${appliedKeyword}|day`,
+  })
+  const modelPager = useClientPagination(data?.summary.byModel ?? [], {
+    resetKey: `${since}|${until}|${model}|${resultType}|${appliedKeyword}|model`,
+  })
 
   return (
     <div className='space-y-4'>
       <Card>
         <CardHeader>
           <CardTitle>日志明细</CardTitle>
-          <CardDescription>
-            明细来自每日采集的本地镜像 · 按 taskId 实时查询待实现
-          </CardDescription>
+          <CardDescription>每日采集</CardDescription>
         </CardHeader>
         <CardContent className='space-y-4'>
           <div className='flex flex-wrap items-center gap-2'>
@@ -361,50 +365,21 @@ export function ConsumptionLogs() {
               {!loading && !(data?.rows.length ?? 0) && (
                 <p className='text-sm text-muted-foreground'>无匹配日志</p>
               )}
-              <div className='flex flex-wrap items-center justify-end gap-2 text-sm'>
-                <span className='text-muted-foreground'>
-                  第 {page} / {pages} 页
-                </span>
-                <Select
-                  value={String(pageSize)}
-                  onValueChange={(value) => {
-                    setPageSize(
-                      Number(value) as (typeof LOG_PAGE_SIZES)[number]
-                    )
-                    setPage(1)
-                  }}
-                >
-                  <SelectTrigger aria-label='每页条数' className='w-28'>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {LOG_PAGE_SIZES.map((size) => (
-                      <SelectItem key={size} value={String(size)}>
-                        {size} 条/页
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  disabled={page <= 1}
-                  onClick={() => setPage((n) => n - 1)}
-                >
-                  上一页
-                </Button>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  disabled={page >= pages}
-                  onClick={() => setPage((n) => n + 1)}
-                >
-                  下一页
-                </Button>
-              </div>
+              <DataPagination
+                total={data?.total ?? 0}
+                page={page}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                pageSizes={LOG_PAGE_SIZES}
+                onPageSizeChange={(size) => {
+                  setPageSize(size as (typeof LOG_PAGE_SIZES)[number])
+                  setPage(1)
+                }}
+              />
             </>
           )}
           {view === 'day' && (
+            <>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -415,7 +390,7 @@ export function ConsumptionLogs() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(data?.summary.byDay ?? []).map((row) => (
+                {dayPager.pageRows.map((row) => (
                   <TableRow key={row.date}>
                     <TableCell>{row.date}</TableCell>
                     <TableCell>{row.tasks}</TableCell>
@@ -427,8 +402,17 @@ export function ConsumptionLogs() {
                 ))}
               </TableBody>
             </Table>
+            <DataPagination
+              total={dayPager.total}
+              page={dayPager.page}
+              pageSize={dayPager.pageSize}
+              onPageChange={dayPager.setPage}
+              onPageSizeChange={dayPager.setPageSize}
+            />
+            </>
           )}
           {view === 'model' && (
+            <>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -439,7 +423,7 @@ export function ConsumptionLogs() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(data?.summary.byModel ?? []).map((row) => (
+                {modelPager.pageRows.map((row) => (
                   <TableRow key={row.model}>
                     <TableCell>
                       <span className='font-mono'>{row.model}</span>{' '}
@@ -459,6 +443,14 @@ export function ConsumptionLogs() {
                 ))}
               </TableBody>
             </Table>
+            <DataPagination
+              total={modelPager.total}
+              page={modelPager.page}
+              pageSize={modelPager.pageSize}
+              onPageChange={modelPager.setPage}
+              onPageSizeChange={modelPager.setPageSize}
+            />
+            </>
           )}
         </CardContent>
       </Card>

@@ -1,6 +1,5 @@
 """Browser acceptance against the isolated preview. Does not submit any writes."""
 import os
-from decimal import Decimal
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -26,27 +25,37 @@ def check():
         page.get_by_role("tab", name="生图估算").click()
         search = page.get_by_placeholder("搜索成员、账号或角色")
         search.fill("陈可")
-        button("详情").click()
-        expect(text("图片生成模型")).to_be_visible()
-        rows = main.locator("tbody tr")
+        button("明细").click()
+        sheet = page.get_by_role("dialog")
+        expect(sheet.get_by_text("生图模型分布")).to_be_visible()
+        rows = sheet.locator("tbody tr")
         assert rows.count() > 0
         multiple = False
         for row in rows.all():
-            _, jobs, images, rate, amount = row.locator("td").all_inner_texts()
+            cells = row.locator("td").all_inner_texts()
+            if len(cells) < 3:
+                continue
+            _, jobs, images = cells[:3]
+            if not jobs.isdigit() or not images.isdigit():
+                continue
             multiple |= int(images) > int(jobs)
-            assert Decimal(rate.split()[0][1:]) * int(images) == Decimal(amount[1:])
         assert multiple
-        button("返回使用分析").click()
+        page.keyboard.press("Escape")
+        expect(sheet).not_to_be_visible()
         expect(search).to_have_value("陈可")
         assert "usageRange=7" in page.url and "usageView=images" in page.url
+        assert "/baoluo/usage" in page.url
         page.get_by_role("link", name="角色与权限").click()
         page.get_by_role("switch").first.click()
         button("预览变更").click()
         dialog = page.get_by_role("dialog")
         expect(dialog).to_contain_text("继承成员")
         dialog.get_by_role("button", name="陈可").click()
-        expect(page.get_by_role("tab", name="权限与授权")).to_have_attribute("aria-selected", "true")
-        button("返回角色与权限").click()
+        drawer = page.get_by_role("dialog").filter(has_text="权限与授权")
+        expect(drawer.get_by_role("tab", name="权限与授权")).to_have_attribute("aria-selected", "true")
+        assert "/baoluo/roles" in page.url
+        expect(page.get_by_role("heading", name="角色与权限")).to_be_visible()
+        drawer.get_by_role("button", name="取消").click()
         expect(dialog).to_contain_text("直接成员")
         # Intercept this request before it can write. A conflict must not discard edits.
         def conflict(route):

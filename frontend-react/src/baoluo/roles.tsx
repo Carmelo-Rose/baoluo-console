@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { api, openMember, useConsole, useParams } from '@/baoluo/core'
+import { api, setParams, useConsole, useParams } from '@/baoluo/core'
 import {
   AlertCircle,
   ArrowRight,
@@ -9,8 +9,8 @@ import {
   Shield,
   Trash2,
 } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { StatusTag } from '@/components/status-tag'
 import {
   Card,
   CardContent,
@@ -35,6 +35,8 @@ import type {
   RolesData,
 } from '../../../frontend/src/types'
 import { displayRoleName } from './role-labels'
+import { MemberDrawer } from './members-drawer'
+import { clearMemberDrawerQuery, memberDrawerQuery } from './member-drawer-nav'
 import {
   confirmRolesLeave,
   rolesLeave,
@@ -549,7 +551,7 @@ export function RolesPage() {
     <button
       key={member.name}
       className='flex w-full items-center justify-between gap-2 rounded-md border p-2 text-left hover:bg-muted'
-      onClick={() => openMember(member.name, 'permissions')}
+      onClick={() => setParams(memberDrawerQuery(member.name, 'permissions'))}
     >
       <span>
         {member.displayName || member.name}{' '}
@@ -597,9 +599,6 @@ export function RolesPage() {
               当前配置只读。请在网关配置管理台生成目录。
             </p>
           )}
-          <p className='text-sm text-muted-foreground'>
-            默认角色和业务管理员角色由网关配置文件管理。
-          </p>
           <div className='grid items-start gap-5 lg:grid-cols-[240px_minmax(0,1fr)]'>
             <Card>
               <CardHeader>
@@ -615,8 +614,8 @@ export function RolesPage() {
                     className={
                       'w-full rounded-md border p-3 text-left ' +
                       (role?.name === item.name
-                        ? 'border-primary bg-muted'
-                        : 'hover:bg-muted/50') +
+                        ? 'border-primary bg-selected'
+                        : 'hover:bg-accent') +
                       (requestedRole === item.name
                         ? ' ring-2 ring-primary/40'
                         : '')
@@ -635,10 +634,10 @@ export function RolesPage() {
                     </div>
                     <div className='mt-1 flex flex-wrap gap-1'>
                       {item.name === roles.defaultRole && (
-                        <Badge variant='secondary'>默认</Badge>
+                        <StatusTag>默认</StatusTag>
                       )}
                       {item.isAdmin && (
-                        <Badge variant='outline'>业务管理员</Badge>
+                        <StatusTag>业务管理员</StatusTag>
                       )}
                     </div>
                   </button>
@@ -656,7 +655,7 @@ export function RolesPage() {
                       </CardTitle>
                       {!role.isProtected && (
                         <Button
-                          variant='destructive'
+                          variant='destructiveOutline'
                           size='sm'
                           disabled={!writable || dirty}
                           onClick={() =>
@@ -712,9 +711,7 @@ export function RolesPage() {
             <Card>
               <CardHeader>
                 <CardTitle>新版本功能与权益审阅</CardTitle>
-                <CardDescription>
-                  确认仅记录审阅结果，不修改现有开关和配额。
-                </CardDescription>
+                <CardDescription>仅记录，不改配置</CardDescription>
               </CardHeader>
               <CardContent className='space-y-3'>
                 {reviews.map((review) => (
@@ -725,7 +722,7 @@ export function RolesPage() {
                     <div className='font-medium'>
                       {displayRoleName(review.name)}{' '}
                       {review.isAdmin && (
-                        <Badge variant='outline'>业务管理员</Badge>
+                        <StatusTag>业务管理员</StatusTag>
                       )}
                     </div>
                     {review.changes.map((change, index) => (
@@ -797,7 +794,7 @@ export function RolesPage() {
               预览 {draft ? displayRoleName(draft.role) : ''} 的变更
             </DialogTitle>
             <DialogDescription>
-              核对配置及受影响成员后保存。成员档案可单独打开，返回时保留此预览。
+              核对后保存
             </DialogDescription>
           </DialogHeader>
           {staleDraft && (
@@ -887,7 +884,7 @@ export function RolesPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>新建角色</DialogTitle>
-            <DialogDescription>从现有角色继承配置。</DialogDescription>
+            <DialogDescription className='sr-only'>新建角色</DialogDescription>
           </DialogHeader>
           <label className='grid gap-2 text-sm'>
             角色名
@@ -900,7 +897,7 @@ export function RolesPage() {
           <label className='grid gap-2 text-sm'>
             复制自
             <select
-              className='rounded-md border bg-background p-2'
+              className='rounded-md border border-input bg-input-bg p-2'
               value={copyFrom}
               onChange={(event) => setCopyFrom(event.target.value)}
             >
@@ -1006,6 +1003,16 @@ export function RolesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {params.get('member') ? (
+        <MemberDrawer
+          key={params.get('member')}
+          user={params.get('member') || ''}
+          tab={params.get('tab') || 'permissions'}
+          allowFullProfile
+          onTabChange={(tab) => setParams({ tab })}
+          onClose={() => setParams(clearMemberDrawerQuery())}
+        />
+      ) : null}
     </div>
   )
 }

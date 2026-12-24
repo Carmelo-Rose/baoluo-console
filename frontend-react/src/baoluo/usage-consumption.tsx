@@ -54,6 +54,8 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { PageHeader } from '@/components/page-header'
 import { StatusTag } from '@/components/status-tag'
+import { DataPagination } from '@/components/data-pagination'
+import { useClientPagination } from '@/hooks/use-client-pagination'
 import type {
   GrsaiBindingsResponse,
   GrsaiStats,
@@ -227,6 +229,21 @@ function ConsumptionStats() {
     !!stats && (stats.aggregateRows > 0 || stats.totals.tasks > 0)
   const members = roles?.users ?? []
   const hasAttribution = !!stats && stats.aggregateRows > 0
+  const tenantPager = useClientPagination(stats?.byTenant ?? [], {
+    resetKey: `${view}|${span}`,
+  })
+  const modelPager = useClientPagination(stats?.byModel ?? [], {
+    resetKey: `${view}|${span}`,
+  })
+  const keyPager = useClientPagination(stats?.byKey ?? [], {
+    resetKey: `${view}|${span}`,
+  })
+  const dayPager = useClientPagination(stats?.byDay ?? [], {
+    resetKey: `${view}|${span}`,
+  })
+  const bindingPager = useClientPagination(bindings?.bindings ?? [], {
+    resetKey: String(bindings?.bindings.length ?? 0),
+  })
   const knownKeys = useMemo(() => {
     const keys = new Set<string>([
       ...(bindings?.knownKeys ?? []),
@@ -550,7 +567,7 @@ function ConsumptionStats() {
                 <TableBody>
                   {view === 'tenant' &&
                     hasAttribution &&
-                    stats.byTenant.map((row) => (
+                    tenantPager.pageRows.map((row) => (
                       <TableRow key={row.group}>
                         <TableCell>
                           {row.tenant
@@ -570,7 +587,7 @@ function ConsumptionStats() {
                       </TableRow>
                     ))}
                   {view === 'model' &&
-                    stats.byModel.map((row) => (
+                    modelPager.pageRows.map((row) => (
                       <TableRow key={row.model}>
                         <TableCell>
                           {row.name || row.model}
@@ -585,7 +602,7 @@ function ConsumptionStats() {
                     ))}
                   {view === 'key' &&
                     hasAttribution &&
-                    stats.byKey.map((row) => (
+                    keyPager.pageRows.map((row) => (
                       <TableRow key={row.apikey}>
                         <TableCell>
                           {row.apikey}
@@ -615,7 +632,7 @@ function ConsumptionStats() {
                       </TableRow>
                     ))}
                   {view === 'day' &&
-                    stats.byDay.map((row) => (
+                    dayPager.pageRows.map((row) => (
                       <TableRow key={row.date}>
                         <TableCell>{row.date}</TableCell>
                         <TableCell>{credits(row.consumedCredits)}</TableCell>
@@ -631,15 +648,59 @@ function ConsumptionStats() {
                 (view === 'day' && !stats.byDay.length)) && (
                 <p className='text-sm text-muted-foreground'>暂无明细</p>
               )}
+              <DataPagination
+                total={
+                  view === 'tenant'
+                    ? tenantPager.total
+                    : view === 'model'
+                      ? modelPager.total
+                      : view === 'key'
+                        ? keyPager.total
+                        : dayPager.total
+                }
+                page={
+                  view === 'tenant'
+                    ? tenantPager.page
+                    : view === 'model'
+                      ? modelPager.page
+                      : view === 'key'
+                        ? keyPager.page
+                        : dayPager.page
+                }
+                pageSize={
+                  view === 'tenant'
+                    ? tenantPager.pageSize
+                    : view === 'model'
+                      ? modelPager.pageSize
+                      : view === 'key'
+                        ? keyPager.pageSize
+                        : dayPager.pageSize
+                }
+                onPageChange={
+                  view === 'tenant'
+                    ? tenantPager.setPage
+                    : view === 'model'
+                      ? modelPager.setPage
+                      : view === 'key'
+                        ? keyPager.setPage
+                        : dayPager.setPage
+                }
+                onPageSizeChange={
+                  view === 'tenant'
+                    ? tenantPager.setPageSize
+                    : view === 'model'
+                      ? modelPager.setPageSize
+                      : view === 'key'
+                        ? keyPager.setPageSize
+                        : dayPager.setPageSize
+                }
+              />
             </CardContent>
           </Card>
           {bindings && (
             <Card>
               <CardHeader>
                 <CardTitle>API Key 归属</CardTitle>
-                <CardDescription>
-                  从已知脱敏 Key 选择后维护租户、标签和备注。
-                </CardDescription>
               </CardHeader>
               <CardContent>
                 <Table>
@@ -652,7 +713,7 @@ function ConsumptionStats() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {bindings.bindings.map((row) => (
+                    {bindingPager.pageRows.map((row) => (
                       <TableRow key={row.apikey}>
                         <TableCell className='font-mono text-xs'>
                           {row.apikey}
@@ -669,7 +730,7 @@ function ConsumptionStats() {
                           </Button>
                           <Button
                             size='sm'
-                            variant='outline'
+                            variant='destructiveOutline'
                             onClick={() => setUnbindKey(row.apikey)}
                           >
                             解除绑定
@@ -682,6 +743,15 @@ function ConsumptionStats() {
                 {!bindings.bindings.length && (
                   <p className='text-sm text-muted-foreground'>还没有绑定记录</p>
                 )}
+                <div className='mt-3'>
+                  <DataPagination
+                    total={bindingPager.total}
+                    page={bindingPager.page}
+                    pageSize={bindingPager.pageSize}
+                    onPageChange={bindingPager.setPage}
+                    onPageSizeChange={bindingPager.setPageSize}
+                  />
+                </div>
               </CardContent>
             </Card>
           )}
@@ -698,7 +768,7 @@ function ConsumptionStats() {
           <SheetHeader>
             <SheetTitle>{form.apikey ? '编辑 API Key 绑定' : '新增 API Key 绑定'}</SheetTitle>
             <SheetDescription>
-              租户与标签至少填一项。租户不超过 64 字，标签不超过 32 字，备注不超过 200 字。
+              租户与标签至少填一项
             </SheetDescription>
           </SheetHeader>
           <div className='space-y-4 px-4'>
@@ -845,7 +915,7 @@ function ConsumptionStats() {
           <DialogHeader>
             <DialogTitle>更新 Grsai Token</DialogTitle>
             <DialogDescription>
-              已保存的 Token 不会回显，也不能复制。请粘贴新的三段式 JWT 后保存。
+              Token 不回显；粘贴新 JWT
             </DialogDescription>
           </DialogHeader>
           <div className='space-y-2'>

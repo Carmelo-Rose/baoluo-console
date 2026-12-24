@@ -1,11 +1,10 @@
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
+import { StatusTag } from '@/components/status-tag'
 import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -47,9 +46,9 @@ function GroupHeader({
       <CollapsibleTrigger className='flex min-w-0 items-center gap-2 text-start'>
         <ChevronDown className='size-4 shrink-0 text-muted-foreground transition-transform [[data-state=closed]_&]:-rotate-90' />
         <span className='font-medium'>{title}</span>
-        <Badge variant='secondary'>
+        <StatusTag>
           已选 {selected}/{total}
-        </Badge>
+        </StatusTag>
       </CollapsibleTrigger>
       <div className='flex gap-1'>
         <Button
@@ -113,9 +112,6 @@ export function RolesPermissionPanels({
     <Card>
       <CardHeader>
         <CardTitle>权限配置</CardTitle>
-        <CardDescription>
-          按模块分组调整功能开关和配额，保存前可预览影响。
-        </CardDescription>
       </CardHeader>
       <CardContent>
         <Tabs value={tab} onValueChange={setTab} className='space-y-3'>
@@ -399,9 +395,7 @@ export function RolesPermissionPanels({
                       {key} ·{' '}
                       {entry ? '目录中已停用的取值' : '目录中已移除的维度'}
                     </div>
-                    <p className='text-muted-foreground'>
-                      现有配置会保留。移除后可在保存前预览影响。
-                    </p>
+                    <p className='text-muted-foreground'>现有配置保留</p>
                     <div className='text-muted-foreground'>
                       {retired.join('、')}
                     </div>

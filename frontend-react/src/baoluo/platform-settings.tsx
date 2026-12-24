@@ -277,7 +277,7 @@ export function SettingsPage() {
             </CardHeader>
             <CardContent className='space-y-3'>
               <p className='text-sm text-muted-foreground'>
-                此处供应商与模型管理页的凭据相互独立。保存后需重启在线成员后端。
+                与模型管理凭据独立；保存后需重启
               </p>
               {!(s.modelProviders ?? []).length ? (
                 <p className='text-sm text-muted-foreground'>
@@ -306,7 +306,7 @@ export function SettingsPage() {
                       </Button>
                       <Button
                         size='sm'
-                        variant='destructive'
+                        variant='destructiveOutline'
                         onClick={() => setDeleting(provider)}
                       >
                         删除
@@ -327,7 +327,7 @@ export function SettingsPage() {
             </CardHeader>
             <CardContent className='space-y-3'>
               <p className='text-sm text-muted-foreground'>
-                新成员第一次登录时，从服务机目录复制个人配置。已有个人目录不受影响。
+                仅影响新成员首次登录
               </p>
               {s.template.summary && !s.template.summary.exists && (
                 <p role='alert' className='text-sm text-destructive'>
@@ -353,7 +353,7 @@ export function SettingsPage() {
                   {templateBusy ? '保存中…' : '保存模板'}
                 </Button>
                 <Button
-                  variant='outline'
+                  variant='destructiveOutline'
                   disabled={templateBusy}
                   onClick={() => setDisableOpen(true)}
                 >
@@ -394,7 +394,7 @@ export function SettingsPage() {
               </CardHeader>
               <CardContent className='space-y-3'>
                 <p className='text-sm text-muted-foreground'>
-                  统一设定所有非管理员成员的思考档位。在线成员需重启后端才生效。
+                  非管理员成员；重启后生效
                 </p>
                 <Select
                   value={effort}
@@ -441,7 +441,7 @@ export function SettingsPage() {
             </CardHeader>
             <CardContent className='space-y-3'>
               <p className='text-sm text-muted-foreground'>
-                运行参数只读，需修改配置文件并重启网关。
+                只读
               </p>
               {runtime.length ? (
                 <dl className='divide-y rounded-md border'>
@@ -482,7 +482,7 @@ export function SettingsPage() {
               {editingId ? '编辑模型供应商' : '新增模型供应商'}
             </SheetTitle>
             <SheetDescription>
-              密钥不会回显。编辑时留空表示保留原密钥。
+              留空保留原密钥
             </SheetDescription>
           </SheetHeader>
           <div className='min-h-0 flex-1 space-y-3 overflow-y-auto p-4'>
