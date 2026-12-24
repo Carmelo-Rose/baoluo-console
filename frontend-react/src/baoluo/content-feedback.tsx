@@ -737,6 +737,7 @@ export function FeedbackContent() {
         {data && (
           <>
             <GridTable
+              compact
               headers={[
                 '时间',
                 '租户',
@@ -751,7 +752,7 @@ export function FeedbackContent() {
                 row.tenantName || row.tenant,
                 <StatusTag>{verdict(row)}</StatusTag>,
                 category(row.category),
-                <div className='max-w-sm truncate'>
+                <div className='max-w-[14rem] truncate'>
                   {row.note || row.prompt || row.sessionTitle || '—'}
                   {row.kind === 'product' && row.hasScreenshot && (
                     <span className='ml-2 text-muted-foreground'>附截图</span>

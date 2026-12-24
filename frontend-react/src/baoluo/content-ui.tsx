@@ -76,18 +76,30 @@ export function Metrics({ items }: { items: [string, string | number][] }) {
 export function GridTable({
   headers,
   rows,
+  compact = false,
 }: {
   headers: string[]
   rows: React.ReactNode[][]
+  compact?: boolean
 }) {
   if (!rows.length) return <Empty>没有符合条件的记录</Empty>
   return (
     <div className='overflow-x-auto'>
-      <table className='w-full text-left text-sm'>
+      <table
+        className={
+          'w-full text-left text-sm ' + (compact ? 'min-w-[56rem]' : '')
+        }
+      >
         <thead>
           <tr className='border-b text-muted-foreground'>
             {headers.map((h) => (
-              <th key={h} className='px-3 py-3 font-medium whitespace-nowrap'>
+              <th
+                key={h}
+                className={
+                  'font-medium whitespace-nowrap ' +
+                  (compact ? 'px-2 py-2' : 'px-3 py-3')
+                }
+              >
                 {h}
               </th>
             ))}
@@ -97,7 +109,15 @@ export function GridTable({
           {rows.map((row, i) => (
             <tr key={i} className='border-b last:border-0 hover:bg-muted/40'>
               {row.map((cell, j) => (
-                <td key={j} className='px-3 py-3 align-top'>
+                <td
+                  key={j}
+                  className={
+                    'align-top ' +
+                    (compact
+                      ? 'max-w-[16rem] px-2 py-2 whitespace-nowrap'
+                      : 'px-3 py-3')
+                  }
+                >
                   {cell}
                 </td>
               ))}

@@ -12,6 +12,10 @@ import {
   type Session,
   type Data,
 } from './core'
+import {
+  readRoleLabelsFromBackend,
+  setBackendRoleLabels,
+} from './role-labels'
 
 export function ConsoleProvider({
   session,
@@ -65,6 +69,7 @@ export function ConsoleProvider({
     if (seq.current !== current) return
     setRevision(etag)
     update(next)
+    setBackendRoleLabels(readRoleLabelsFromBackend(next.settings, next.roles))
     setErrors(failures)
     setLoading(false)
     setReady(true)

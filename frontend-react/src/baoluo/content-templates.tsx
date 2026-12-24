@@ -22,6 +22,16 @@ import type {
 import { dateTime, useRead } from './content-data'
 import { ContentHead, Empty, GridTable, Metrics, Notice } from './content-ui'
 import {
+  catalogHint,
+  catalogStatusLabel,
+  catalogStatusTone,
+  filterCatalogRows,
+  scopeTemplatesForTenant,
+  tenantCatalogActive,
+  unrecordedTenantCount,
+  type CatalogView,
+} from './content-templates-logic'
+import {
   MAX_CREATOR,
   MAX_TEMPLATE_NAME,
   creatorBlockReason,
@@ -99,21 +109,18 @@ export function TemplatesContent() {
   const [tenant, setTenant] = useState('')
   const [status, setStatus] = useState('all')
   const [version, setVersion] = useState('all')
+  const [catalogView, setCatalogView] = useState<CatalogView>('used')
   const [selected, setSelected] = useState<string | null>(null)
-  const scoped = (usage.data?.templates || [])
-    .filter((r) => version === 'all' || r.release === version)
-    .map((r) => {
-      if (!tenant) return r
-      const u = r.tenants.find((t) => t.user === tenant)
-      return {
-        ...r,
-        useCount: u?.useCount || 0,
-        tenantCount: u ? 1 : 0,
-        firstUsedAt: u?.firstUsedAt ?? null,
-        lastUsedAt: u?.lastUsedAt ?? null,
-        tenants: u ? [u] : [],
-      }
-    })
+  const usedTab = tenantCatalogActive(tenant, catalogView)
+  const scoped = filterCatalogRows(
+    scopeTemplatesForTenant(
+      (usage.data?.templates || []).filter(
+        (r) => version === 'all' || r.release === version
+      ),
+      tenant
+    ),
+    { tenant, catalogView }
+  )
   const rows = scoped
     .filter(
       (r) =>
@@ -128,6 +135,7 @@ export function TemplatesContent() {
     )
     .sort((a, b) => b.useCount - a.useCount)
   const current = scoped.find((r) => r.workflowId === selected)
+  const unrecorded = unrecordedTenantCount(usage.data?.tenants || [], tenant)
   return (
     <>
       <ContentHead
@@ -172,7 +180,11 @@ export function TemplatesContent() {
                 aria-label='租户'
                 className='rounded-md border bg-background px-3 text-sm'
                 value={tenant}
-                onChange={(e) => setTenant(e.target.value)}
+                onChange={(e) => {
+                  setTenant(e.target.value)
+                  if (e.target.value) setCatalogView('used')
+                  if (e.target.value && status === 'unused') setStatus('all')
+                }}
               >
                 <option value=''>全部租户</option>
                 {usage.data.tenants.map((t) => (
@@ -189,7 +201,9 @@ export function TemplatesContent() {
               >
                 <option value='all'>全部使用状态</option>
                 <option value='used'>使用过</option>
-                <option value='unused'>零次使用</option>
+                <option value='unused' disabled={usedTab}>
+                  零次使用
+                </option>
               </select>
               <select
                 aria-label='模板版本'
@@ -202,6 +216,32 @@ export function TemplatesContent() {
                 <option value='beta'>Beta 实验</option>
               </select>
             </div>
+            {tenant && (
+              <div className='mb-4 space-y-2'>
+                <div className='flex flex-wrap gap-2'>
+                  <Button
+                    size='sm'
+                    variant={catalogView === 'used' ? 'default' : 'outline'}
+                    onClick={() => {
+                      setCatalogView('used')
+                      if (status === 'unused') setStatus('all')
+                    }}
+                  >
+                    该租户用过
+                  </Button>
+                  <Button
+                    size='sm'
+                    variant={catalogView === 'all' ? 'default' : 'outline'}
+                    onClick={() => setCatalogView('all')}
+                  >
+                    全目录对照
+                  </Button>
+                </div>
+                <p className='text-xs text-muted-foreground'>
+                  {catalogHint(catalogView)}
+                </p>
+              </div>
+            )}
             <GridTable
               headers={[
                 '模板',
@@ -211,14 +251,37 @@ export function TemplatesContent() {
                 '使用次数',
                 '租户数',
                 '最近使用',
+                '目录状态',
                 '详情',
               ]}
               rows={rows.map((r) => [
                 <div>
-                  <b>{shown(r)}</b>
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <b>{shown(r)}</b>
+                    {shown(r) !== r.name && (
+                      <StatusTag tone='success'>已改名</StatusTag>
+                    )}
+                    <Button
+                      size='sm'
+                      variant='ghost'
+                      onClick={() =>
+                        go(
+                          '/content/template-names?workflow=' +
+                            encodeURIComponent(r.workflowId)
+                        )
+                      }
+                    >
+                      改名
+                    </Button>
+                  </div>
                   <div className='text-xs text-muted-foreground'>
                     {r.workflowId}
                   </div>
+                  {shown(r) !== r.name && (
+                    <div className='text-xs text-muted-foreground'>
+                      目录名：{r.name}
+                    </div>
+                  )}
                 </div>,
                 [r.brand, r.category].filter(Boolean).join(' / ') || '—',
                 release(r.release),
@@ -226,6 +289,9 @@ export function TemplatesContent() {
                 r.useCount,
                 r.tenantCount,
                 dateTime(r.lastUsedAt),
+                <StatusTag tone={catalogStatusTone(r.available)}>
+                  {catalogStatusLabel(r.available)}
+                </StatusTag>,
                 <Button
                   size='sm'
                   variant='ghost'
@@ -238,6 +304,7 @@ export function TemplatesContent() {
             <p className='mt-3 text-xs text-muted-foreground'>
               共 {rows.length} 个模板 · 更新于{' '}
               {dateTime(usage.data.generatedAt)}
+              {unrecorded ? ` · ${unrecorded} 个租户暂无采集记录` : ''}
             </p>
           </div>
           <section className='mt-5 rounded-lg border p-4'>
@@ -413,7 +480,9 @@ export function TemplateNamesContent() {
       setEditing(null)
       refresh()
     } catch (cause) {
-      setEditError(cause instanceof Error ? cause.message : '保存失败')
+      const message = cause instanceof Error ? cause.message : '保存失败'
+      setEditError(message)
+      if (name === null) toast.error('恢复默认失败 · ' + message)
       refresh()
     } finally {
       setSaving(false)

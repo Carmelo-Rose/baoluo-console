@@ -45,6 +45,7 @@ import {
 } from '@/components/ui/table'
 import { StatusTag } from '@/components/status-tag'
 import { displayRoleName } from './role-labels'
+import { prioritizeProjects } from './project-order'
 import { tenantMatchesStatus } from './tenant-status'
 
 type ConsoleData = ReturnType<typeof useConsole>
@@ -442,14 +443,16 @@ function Projects({ store, confirm, logs }: { store: ConsoleData } & Actions) {
   const [status, setStatus] = useState('')
   const [detail, setDetail] = useState<string | null>(null)
   const selected = store.projects.find((p) => p.id === detail)
-  const rows = store.projects.filter(
-    (p) =>
-      (!host || p.host === host) &&
-      (!status || p.status === status) &&
-      [p.name, p.name_zh, p.id, ...(p.tags || []), purpose(p)[1]]
-        .join(' ')
-        .toLowerCase()
-        .includes(query.toLowerCase())
+  const rows = prioritizeProjects(
+    store.projects.filter(
+      (p) =>
+        (!host || p.host === host) &&
+        (!status || p.status === status) &&
+        [p.name, p.name_zh, p.id, ...(p.tags || []), purpose(p)[1]]
+          .join(' ')
+          .toLowerCase()
+          .includes(query.toLowerCase())
+    )
   )
   const groups = [
     'DSH',

@@ -135,7 +135,7 @@ def grsai_data(query):
         total+=r['credits']
     days=[dict(date=k,**v) for k,v in sorted(byday.items())]
     models=[dict(model=k,name=k,category='image',sharePct=round(v['consumedCredits']/total*100,1) if total else 0,**v) for k,v in sorted(bymodel.items())]
-    totals=dict(consumedCredits=total,credits=total,yuan=total/20000,tasks=len(selected),keys=len(bykey),days=len(days))
+    totals=dict(consumedCredits=total,credits=total,yuan=total/20000,tasks=len(selected),keys=len(bykey),days=len(days),models=len(models))
     keys=[]
     for k,v in bykey.items():
         binding=state['bindings'].get(k,dict(tenant=KEY_USERS[k],label='试用' if not KEY_USERS[k] else ''))
@@ -257,8 +257,17 @@ async def api(path: str, request: Request):
             return response(dict(generatedAt=NOW*1000,total=0,offset=0,limit=20,items=[],tenants=[],tags=[],models=[],
                                  stats=dict(positive=0,negative=0,session=0,total=0,positiveRate=None,byStatus=dict.fromkeys(['new','confirmed','planned','resolved','ignored'],0),byCategory=[],byTenant=[],byModel=[],daily=[])))
         if path=='baoluo/product-template-usage':
-            return response(dict(generatedAt=NOW*1000,templates=[dict(workflowId='demo-template',name='白底主图',brand='演示品牌',category='服饰',available=True,release='stable',creator='林晓',useCount=24,tenantCount=2,firstUsedAt=(NOW-86400*20)*1000,lastUsedAt=NOW*1000,tenants=[dict(user='linxiao',displayName='林晓',useCount=24,firstUsedAt=(NOW-86400*20)*1000,lastUsedAt=NOW*1000)])],tenants=[],imageInspirations=[]))
-        if path=='baoluo/product-template-names': return response(dict(shelves=[]),True)
+            return response(dict(generatedAt=NOW*1000,templates=[
+                dict(workflowId='demo-template',name='白底主图',brand='演示品牌',category='服饰',available=True,release='stable',creator='林晓',useCount=24,tenantCount=2,firstUsedAt=(NOW-86400*20)*1000,lastUsedAt=NOW*1000,tenants=[dict(user='linxiao',displayName='林晓',useCount=24,firstUsedAt=(NOW-86400*20)*1000,lastUsedAt=NOW*1000)]),
+                dict(workflowId='idle-template',name='场景图',brand='演示品牌',category='服饰',available=False,release='beta',creator='',useCount=0,tenantCount=0,firstUsedAt=None,lastUsedAt=None,tenants=[]),
+                dict(workflowId='pending-template',name='待确认模板',brand='演示品牌',category='配件',available=None,release=None,creator='',useCount=0,tenantCount=0,firstUsedAt=None,lastUsedAt=None,tenants=[]),
+            ],tenants=[dict(user='linxiao',displayName='林晓',recorded=True),dict(user='zhouning',displayName='周宁',recorded=False)],imageInspirations=[]))
+        if path=='baoluo/product-template-names':
+            return response(dict(shelves=[dict(key='demo/apparel',brandId='demo',categoryId='apparel',original='服饰',name=None,templates=[
+                dict(workflowId='demo-template',original='白底主图',name='白底主图·新'),
+                dict(workflowId='idle-template',original='场景图',name=None),
+                dict(workflowId='pending-template',original='待确认模板',name=None),
+            ])]),True)
         if path=='proxy-health/latest':
             return response(dict(checks=[dict(ts=NOW,ip='192.0.2.10',label='演示节点',api_country='US',info_country='US',guide_country='US',consistent=True,proxy_flag='false',hosting_flag='true')],
                                  probes=[dict(ts=NOW,source='预览探针',egress_ip='192.0.2.10',loc='US',colo='SJC',claude='401')],

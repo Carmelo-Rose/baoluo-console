@@ -55,6 +55,7 @@ import {
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
@@ -68,6 +69,11 @@ import { Main } from '@/components/layout/main'
 import { NavGroup } from '@/components/layout/nav-group'
 import type { NavGroup as Group } from '@/components/layout/types'
 import { go, useConsole, useRoute } from './core'
+import {
+  luopanMenuVisible,
+  staleTenantCount,
+  statusMenuBadge,
+} from './workspace-nav'
 
 const HomePage = lazy(() =>
   import('./home').then((m) => ({ default: m.HomePage }))
@@ -212,15 +218,29 @@ export function Workspace() {
     loading,
     connected,
     roles,
+    settings,
+    gateway,
   } = useConsole()
   const [search, setSearch] = useState(false)
   const { resolvedTheme, setTheme } = useTheme()
   const allow = (url: string) =>
     can(url === '/baoluo/grsai' ? '/baoluo/usage' : url)
+  const staleCount = staleTenantCount(gateway?.tenants)
   const groups = menu
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => !item.items && allow(item.url)),
+      items: group.items
+        .filter((item) => !item.items && allow(item.url))
+        .filter(
+          (item) =>
+            item.url !== '/baoluo/luopan' ||
+            luopanMenuVisible(settings?.luopan.enabled)
+        )
+        .map((item) =>
+          item.url === '/baoluo/status'
+            ? { ...item, badge: statusMenuBadge(staleCount) }
+            : item
+        ),
     }))
     .filter((group) => group.items.length)
   const flat = groups.flatMap((group) =>
@@ -294,6 +314,17 @@ export function Workspace() {
             <NavGroup key={group.title || 'pinned'} {...group} />
           ))}
         </SidebarContent>
+        <SidebarFooter>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton asChild tooltip='旧版入口'>
+                <a href='/vue'>
+                  <span className='text-xs text-muted-foreground'>旧版入口</span>
+                </a>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
         <SidebarRail />
       </Sidebar>
       <SidebarInset className='@container/content min-w-0'>
