@@ -7,6 +7,12 @@ import {
   readUsageSection,
   resolveNamedItem,
   resolveShelfKey,
+  USAGE_MEMBERS_TABLE_SCROLL,
+  USAGE_RANK_TABLE_SCROLL,
+  creatorEditorSurface,
+  normalizeSavedInlineDraft,
+  productCatalogShowsWorkflowId,
+  resolveInlineEditorTarget,
   templateEditorDirty,
   usageSectionParam,
 } from './content-split-logic'
@@ -78,5 +84,58 @@ describe('split layout selection helpers', () => {
       { key: 'a', rows: [{ shelf: 'a', id: 1 }, { shelf: 'a', id: 2 }] },
       { key: 'b', rows: [{ shelf: 'b', id: 3 }] },
     ])
+  })
+
+  it('opens orphan creator editing inline on xl and keeps the dialog below xl', () => {
+    expect(creatorEditorSurface(true)).toBe('inline')
+    expect(creatorEditorSurface(false)).toBe('dialog')
+    expect(
+      resolveInlineEditorTarget(['demo-template'], ['pending-template'], 'pending-template')
+    ).toBe('orphan')
+    expect(
+      resolveInlineEditorTarget(['demo-template'], ['demo-template'], 'demo-template')
+    ).toBe('catalog')
+    expect(resolveInlineEditorTarget(['demo-template'], [], null)).toBeNull()
+  })
+
+  it('writes trimmed inline drafts back after a successful save', () => {
+    expect(
+      normalizeSavedInlineDraft({
+        nameDraft: '  新显示名  ',
+        creatorDraft: '  林晓  ',
+        originalName: '白底主图',
+        nameSaved: true,
+        creatorSaved: true,
+        savedName: '新显示名',
+      })
+    ).toEqual({ nameDraft: '新显示名', creatorDraft: '林晓' })
+    expect(
+      normalizeSavedInlineDraft({
+        nameDraft: '白底主图',
+        creatorDraft: '  ',
+        originalName: '白底主图',
+        nameSaved: true,
+        creatorSaved: false,
+        savedName: null,
+      })
+    ).toEqual({ nameDraft: '白底主图', creatorDraft: '  ' })
+    expect(
+      templateEditorDirty({
+        nameDraft: '新显示名',
+        creatorDraft: '林晓',
+        currentName: '新显示名',
+        currentCreator: '林晓',
+      })
+    ).toBe(false)
+  })
+
+  it('keeps product workflow ids visible and usage tables independently scrollable', () => {
+    expect(productCatalogShowsWorkflowId()).toBe(true)
+    expect(USAGE_RANK_TABLE_SCROLL).toContain('lg:max-h-[calc(100vh-20rem)]')
+    expect(USAGE_RANK_TABLE_SCROLL).toContain('lg:overflow-auto')
+    expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('lg:max-h-[calc(100vh-22rem)]')
+    expect(USAGE_MEMBERS_TABLE_SCROLL).toContain(
+      '[&_[data-slot=table-container]]:overflow-visible'
+    )
   })
 })

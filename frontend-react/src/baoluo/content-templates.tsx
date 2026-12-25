@@ -50,10 +50,14 @@ import {
   validateDisplayName,
 } from './content-template-names-logic'
 import {
+  creatorEditorSurface,
   groupConsecutive,
+  normalizeSavedInlineDraft,
   pickVisibleSelection,
+  productCatalogShowsWorkflowId,
   productViewParam,
   readProductView,
+  resolveInlineEditorTarget,
   resolveShelfKey,
   templateEditorDirty,
 } from './content-split-logic'
@@ -87,6 +91,13 @@ function useTemplateReports() {
 }
 const release = (r: ProductTemplateUsage['release']) =>
   r === 'stable' ? '正式' : r === 'beta' ? 'Beta 实验' : '—'
+const shortDate = (value?: number | string | null) => {
+  if (value === undefined || value === null || value === '') return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleDateString('zh-CN')
+}
 function ReportWarnings({
   usage,
   names,
@@ -401,7 +412,7 @@ export function TemplatesContent() {
                               <th
                                 key={index}
                                 className={
-                                  'bg-surface-sunken px-2 py-2 font-medium whitespace-nowrap' +
+                                  'bg-surface-sunken px-1.5 py-2 font-medium whitespace-nowrap' +
                                   (wide && index === headers.length - 1
                                     ? ' sticky right-0 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.18)]'
                                     : '')
@@ -436,8 +447,8 @@ export function TemplatesContent() {
                                   }
                                 }}
                               >
-                                <td className='px-2 py-2 whitespace-nowrap'>
-                                  <div className='flex min-w-0 items-center gap-2'>
+                                <td className='px-1.5 py-2 whitespace-nowrap'>
+                                  <div className='flex min-w-0 items-center gap-1'>
                                     <span className='font-medium'>
                                       {shown(r)}
                                     </span>
@@ -446,15 +457,15 @@ export function TemplatesContent() {
                                         已改名
                                       </span>
                                     )}
-                                    {!wide && (
-                                      <span className='truncate text-xs text-muted-foreground'>
+                                    {productCatalogShowsWorkflowId() && (
+                                      <span className='max-w-20 truncate text-xs text-muted-foreground'>
                                         {r.workflowId}
                                       </span>
                                     )}
                                     <Button
                                       size='sm'
                                       variant='ghost'
-                                      className='h-7 px-1.5'
+                                      className='h-7 px-1'
                                       onClick={(event) => {
                                         event.stopPropagation()
                                         go(
@@ -467,26 +478,26 @@ export function TemplatesContent() {
                                     </Button>
                                   </div>
                                 </td>
-                                <td className='max-w-28 truncate px-2 py-2 whitespace-nowrap'>
+                                <td className='max-w-24 truncate px-1.5 py-2 whitespace-nowrap'>
                                   {[r.brand, r.category]
                                     .filter(Boolean)
                                     .join(' / ') || '—'}
                                 </td>
-                                <td className='px-2 py-2 whitespace-nowrap'>
+                                <td className='px-1.5 py-2 whitespace-nowrap'>
                                   {release(r.release)}
                                 </td>
-                                <td className='px-2 py-2 tabular-nums'>
+                                <td className='px-1.5 py-2 tabular-nums'>
                                   {r.useCount}
                                 </td>
-                                <td className='px-2 py-2 tabular-nums'>
+                                <td className='px-1.5 py-2 tabular-nums'>
                                   {r.tenantCount}
                                 </td>
-                                <td className='px-2 py-2 text-xs whitespace-nowrap'>
-                                  {dateTime(r.lastUsedAt)}
+                                <td className='px-1.5 py-2 text-xs whitespace-nowrap'>
+                                  {shortDate(r.lastUsedAt)}
                                 </td>
                                 <td
                                   className={
-                                    'px-2 py-2 whitespace-nowrap' +
+                                    'px-1.5 py-2 whitespace-nowrap' +
                                     (wide
                                       ? ' sticky right-0 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.18)] ' +
                                         (active ? 'bg-selected' : 'bg-card')
@@ -502,7 +513,7 @@ export function TemplatesContent() {
                                 {!wide && (
                                   <td
                                     className={
-                                      'sticky right-0 px-2 py-2 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.18)] ' +
+                                      'sticky right-0 px-1.5 py-2 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.18)] ' +
                                       (active ? 'bg-selected' : 'bg-card')
                                     }
                                   >
@@ -737,9 +748,26 @@ export function TemplateNamesContent() {
   })
   const groupedRows = groupConsecutive(namePager.pageRows, (row) => row.shelf.key)
   const selectedShelf = allShelves.find((shelf) => shelf.key === shelfKey)
+  const catalogIds = allShelves.flatMap((shelf) =>
+    shelf.templates.map((template) => template.workflowId)
+  )
   const inlineTemplate = allShelves
     .flatMap((shelf) => shelf.templates)
     .find((template) => template.workflowId === inlineId)
+  const inlineKind = resolveInlineEditorTarget(
+    catalogIds,
+    [...usageById.keys()],
+    inlineId
+  )
+  const inlineOrphan =
+    inlineKind === 'orphan' && inlineId ? usageById.get(inlineId) : undefined
+  const inlineLoadKey = inlineTemplate
+    ? 'catalog:' + inlineTemplate.workflowId
+    : inlineOrphan
+      ? 'orphan:' + inlineOrphan.workflowId
+      : inlineId
+        ? 'missing:' + inlineId
+        : ''
   const currentInlineName = inlineTemplate
     ? inlineTemplate.name ?? inlineTemplate.original
     : ''
@@ -747,13 +775,15 @@ export function TemplateNamesContent() {
     ? usageById.get(inlineId)?.creator || ''
     : ''
   const inlineDirty =
-    !!inlineTemplate &&
-    templateEditorDirty({
-      nameDraft: inlineName,
-      creatorDraft: inlineCreator,
-      currentName: currentInlineName,
-      currentCreator: currentInlineCreator,
-    })
+    inlineKind === 'catalog'
+      ? !!inlineTemplate &&
+        templateEditorDirty({
+          nameDraft: inlineName,
+          creatorDraft: inlineCreator,
+          currentName: currentInlineName,
+          currentCreator: currentInlineCreator,
+        })
+      : inlineKind === 'orphan' && inlineCreator !== currentInlineCreator
   const shelfPath = (shelf: ShelfNameRow) =>
     `/api/baoluo/product-template-names/shelves/${encodeURIComponent(shelf.brandId)}/${encodeURIComponent(shelf.categoryId)}`
   const templatePath = (row: TemplateNameRow) =>
@@ -763,16 +793,21 @@ export function TemplateNamesContent() {
     setSeenFocus(focus)
     if (focus) setInlineId(focus)
   }
-  if (inlineId !== loadedInlineId) {
-    setLoadedInlineId(inlineId)
-    if (!inlineTemplate) {
+  if (inlineLoadKey !== loadedInlineId) {
+    setLoadedInlineId(inlineLoadKey)
+    if (inlineTemplate) {
+      setInlineName(inlineTemplate.name ?? inlineTemplate.original)
+      setInlineCreator(usageById.get(inlineTemplate.workflowId)?.creator || '')
+      setInlineNameError('')
+      setInlineCreatorError('')
+    } else if (inlineOrphan) {
       setInlineName('')
-      setInlineCreator('')
+      setInlineCreator(inlineOrphan.creator || '')
       setInlineNameError('')
       setInlineCreatorError('')
     } else {
-      setInlineName(inlineTemplate.name ?? inlineTemplate.original)
-      setInlineCreator(usageById.get(inlineTemplate.workflowId)?.creator || '')
+      setInlineName('')
+      setInlineCreator('')
       setInlineNameError('')
       setInlineCreatorError('')
     }
@@ -820,7 +855,7 @@ export function TemplateNamesContent() {
   }
   function openCreator(workflowId: string, label: string) {
     if (creatorBlocked) return
-    if (xl) {
+    if (creatorEditorSurface(xl) === 'inline') {
       selectInline(workflowId)
       return
     }
@@ -889,13 +924,15 @@ export function TemplateNamesContent() {
     }
   }
   async function saveInline() {
-    if (!inlineTemplate) return
-    const nameChanged = inlineName !== currentInlineName
+    const workflowId = inlineTemplate?.workflowId || inlineOrphan?.workflowId
+    if (!workflowId) return
+    const nameChanged =
+      !!inlineTemplate && inlineName !== currentInlineName
     const creatorChanged =
       !creatorBlocked &&
       creatorPayload(inlineCreator) !== creatorPayload(currentInlineCreator)
     if (!nameChanged && !creatorChanged) return
-    if (nameChanged) {
+    if (nameChanged && inlineTemplate) {
       const checked = validateDisplayName(inlineName, inlineTemplate.original)
       if (checked.error) {
         setInlineNameError(checked.error)
@@ -914,10 +951,14 @@ export function TemplateNamesContent() {
     setInlineCreatorError('')
     let nameOk = true
     let creatorOk = true
-    if (nameChanged) {
+    let savedName: string | null = inlineTemplate
+      ? inlineTemplate.name ?? inlineTemplate.original
+      : null
+    if (nameChanged && inlineTemplate) {
       const checked = validateDisplayName(inlineName, inlineTemplate.original)
       try {
         await send('PUT', templatePath(inlineTemplate), { name: checked.name })
+        savedName = checked.name
         toast.success(
           checked.name ? '已保存，工作台刷新模板列表后生效' : '已恢复为原名'
         )
@@ -931,7 +972,7 @@ export function TemplateNamesContent() {
         await send(
           'PUT',
           '/api/baoluo/product-template-usage/' +
-            encodeURIComponent(inlineTemplate.workflowId) +
+            encodeURIComponent(workflowId) +
             '/creator',
           { creator: creatorPayload(inlineCreator) }
         )
@@ -943,6 +984,16 @@ export function TemplateNamesContent() {
         )
       }
     }
+    const normalized = normalizeSavedInlineDraft({
+      nameDraft: inlineName,
+      creatorDraft: inlineCreator,
+      originalName: inlineTemplate?.original || '',
+      nameSaved: nameChanged && nameOk,
+      creatorSaved: creatorChanged && creatorOk,
+      savedName,
+    })
+    setInlineName(normalized.nameDraft)
+    setInlineCreator(normalized.creatorDraft)
     if (nameOk || creatorOk) refresh()
     setSaving(false)
   }
@@ -1303,31 +1354,41 @@ export function TemplateNamesContent() {
           </Panel>
           {xl && (
             <Panel className={'p-4 ' + paneSticky}>
-              {!inlineTemplate ? (
+              {!inlineTemplate && !inlineOrphan ? (
                 <Empty>选择一个模板进行编辑</Empty>
               ) : (
                 <div className='space-y-3'>
                   <div>
                     <div className='text-sm font-semibold'>
-                      {inlineTemplate.name || inlineTemplate.original}
+                      {inlineTemplate
+                        ? inlineTemplate.name || inlineTemplate.original
+                        : inlineOrphan?.name || inlineOrphan?.workflowId}
                     </div>
                     <div className='text-xs text-muted-foreground'>
-                      {inlineTemplate.workflowId}
+                      {inlineTemplate?.workflowId || inlineOrphan?.workflowId}
                     </div>
                   </div>
-                  <label className='grid gap-1 text-sm'>
-                    显示名称
-                    <Input
-                      aria-label='显示名称'
-                      maxLength={MAX_TEMPLATE_NAME}
-                      value={inlineName}
-                      onChange={(event) => setInlineName(event.target.value)}
-                    />
-                  </label>
-                  <p className='text-xs text-muted-foreground'>
-                    原名：{inlineTemplate.original}
-                  </p>
-                  {inlineNameError && <Notice error>{inlineNameError}</Notice>}
+                  {inlineTemplate ? (
+                    <>
+                      <label className='grid gap-1 text-sm'>
+                        显示名称
+                        <Input
+                          aria-label='显示名称'
+                          maxLength={MAX_TEMPLATE_NAME}
+                          value={inlineName}
+                          onChange={(event) => setInlineName(event.target.value)}
+                        />
+                      </label>
+                      <p className='text-xs text-muted-foreground'>
+                        原名：{inlineTemplate.original}
+                      </p>
+                      {inlineNameError && <Notice error>{inlineNameError}</Notice>}
+                    </>
+                  ) : (
+                    <Notice>
+                      该模板不在当前名称目录中，不能改显示名，仍可编辑创建者。
+                    </Notice>
+                  )}
                   <label className='grid gap-1 text-sm'>
                     创建者
                     <Input
@@ -1345,7 +1406,7 @@ export function TemplateNamesContent() {
                     <Notice error>{inlineCreatorError}</Notice>
                   )}
                   <div className='flex flex-wrap gap-2'>
-                    {inlineTemplate.name && (
+                    {inlineTemplate?.name && (
                       <Button
                         variant='ghost'
                         disabled={saving}

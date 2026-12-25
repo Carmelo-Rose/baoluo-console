@@ -63,6 +63,49 @@ export function templateEditorDirty(options: {
   )
 }
 
+export function creatorEditorSurface(xl: boolean): 'inline' | 'dialog' {
+  return xl ? 'inline' : 'dialog'
+}
+
+export function resolveInlineEditorTarget(
+  catalogIds: readonly string[],
+  usageIds: readonly string[],
+  inlineId: string | null
+): 'catalog' | 'orphan' | null {
+  if (!inlineId) return null
+  if (catalogIds.includes(inlineId)) return 'catalog'
+  if (usageIds.includes(inlineId)) return 'orphan'
+  return null
+}
+
+export function normalizeSavedInlineDraft(options: {
+  nameDraft: string
+  creatorDraft: string
+  originalName: string
+  nameSaved: boolean
+  creatorSaved: boolean
+  savedName: string | null
+}): { nameDraft: string; creatorDraft: string } {
+  return {
+    nameDraft: options.nameSaved
+      ? (options.savedName ?? options.originalName)
+      : options.nameDraft,
+    creatorDraft: options.creatorSaved
+      ? options.creatorDraft.trim()
+      : options.creatorDraft,
+  }
+}
+
+export function productCatalogShowsWorkflowId(): boolean {
+  return true
+}
+
+export const USAGE_RANK_TABLE_SCROLL =
+  'lg:max-h-[calc(100vh-20rem)] lg:overflow-auto [&_[data-slot=table-container]]:overflow-visible'
+
+export const USAGE_MEMBERS_TABLE_SCROLL =
+  'px-0 lg:max-h-[calc(100vh-22rem)] lg:overflow-auto [&_[data-slot=table-container]]:overflow-visible'
+
 export function groupConsecutive<T>(
   rows: readonly T[],
   key: (row: T) => string

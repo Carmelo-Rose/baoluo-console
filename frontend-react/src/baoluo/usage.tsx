@@ -84,6 +84,8 @@ import {
   type TenantRow,
 } from './usage-logic'
 import {
+  USAGE_MEMBERS_TABLE_SCROLL,
+  USAGE_RANK_TABLE_SCROLL,
   USAGE_SECTIONS,
   readUsageSection,
   usageSectionParam,
@@ -525,8 +527,9 @@ export function UsagePage() {
                   ))}
                 </TabsList>
               </Tabs>
+              <div className={USAGE_RANK_TABLE_SCROLL}>
               <Table>
-                <TableHeader>
+                <TableHeader className='sticky top-0 z-10'>
                   <TableRow>
                     <TableHead>名称</TableHead>
                     <TableHead>调用次数</TableHead>
@@ -547,6 +550,7 @@ export function UsagePage() {
                   ))}
                 </TableBody>
               </Table>
+              </div>
               {!ranks.length && (
                 <p className='text-sm text-muted-foreground'>所选周期没有该类调用记录</p>
               )}
@@ -661,9 +665,9 @@ export function UsagePage() {
                   />
                 </div>
               </div>
-              <div className='overflow-x-auto px-0'>
+              <div className={USAGE_MEMBERS_TABLE_SCROLL}>
                 <Table className='min-w-[72rem]'>
-                  <TableHeader>
+                  <TableHeader className='sticky top-0 z-10'>
                     <TableRow>
                       <TableHead>
                         <Button variant='ghost' size='sm' onClick={() => sortBy('name')}>
