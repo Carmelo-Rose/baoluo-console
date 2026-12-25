@@ -12,10 +12,8 @@ import {
   type Session,
   type Data,
 } from './core'
-import {
-  readRoleLabelsFromBackend,
-  setBackendRoleLabels,
-} from './role-labels'
+import { mergeRefreshData } from './refresh-merge'
+import { readRoleLabelsFromBackend, setBackendRoleLabels } from './role-labels'
 
 export function ConsoleProvider({
   session,
@@ -33,6 +31,13 @@ export function ConsoleProvider({
   const [ready, setReady] = useState(false)
   const [connected, setConnected] = useState(false)
   const seq = useRef(0)
+  const dataRef = useRef(empty)
+  const revisionRef = useRef('')
+  const commitData = useCallback((recipe: (prev: Data) => Data) => {
+    const next = recipe(dataRef.current)
+    dataRef.current = next
+    update(next)
+  }, [])
   const can = useCallback(
     (path: string) =>
       session.visibleMenus == null ||
@@ -42,9 +47,10 @@ export function ConsoleProvider({
   const refresh = useCallback(async () => {
     const current = ++seq.current
     if (current > 1) setLoading(true)
-    const next = { ...empty },
+    const succeeded: Partial<Data> = {},
       failures: Record<string, string> = {}
     let etag = ''
+    let rolesOk = false
     await Promise.all(
       (Object.keys(paths) as (keyof Data)[]).map(async (k) => {
         if (k === 'usage' && !can('/baoluo/usage')) return
@@ -60,20 +66,28 @@ export function ConsoleProvider({
           })
           if (!value || Array.isArray(empty[k]) !== Array.isArray(value))
             throw new Error('返回数据格式异常')
-          Object.assign(next, { [k]: value })
+          Object.assign(succeeded, { [k]: value })
+          if (k === 'roles') rolesOk = true
         } catch (err) {
           failures[k] = err instanceof Error ? err.message : '读取失败'
         }
       })
     )
     if (seq.current !== current) return
-    setRevision(etag)
-    update(next)
-    setBackendRoleLabels(readRoleLabelsFromBackend(next.settings, next.roles))
+    if (rolesOk) {
+      revisionRef.current = etag
+      setRevision(etag)
+    } else {
+      setRevision(revisionRef.current)
+    }
+    commitData((prev) => mergeRefreshData(prev, succeeded))
+    setBackendRoleLabels(
+      readRoleLabelsFromBackend(dataRef.current.settings, dataRef.current.roles)
+    )
     setErrors(failures)
     setLoading(false)
     setReady(true)
-  }, [can])
+  }, [can, commitData])
   useEffect(() => {
     let stopped = false,
       retry = 0,
@@ -106,7 +120,7 @@ export function ConsoleProvider({
         if (m.type === 'log')
           window.dispatchEvent(new CustomEvent('project-log', { detail: m }))
         if (m.type === 'host_status')
-          update((prev) => ({
+          commitData((prev) => ({
             ...prev,
             hosts: prev.hosts.map((h) =>
               h.id === m.host_id ? { ...h, online: m.online } : h
@@ -119,7 +133,7 @@ export function ConsoleProvider({
             ),
           }))
         if (m.type === 'project_state' || m.type === 'snapshot')
-          update((prev) => ({
+          commitData((prev) => ({
             ...prev,
             projects: prev.projects.map((p) => ({
               ...p,
@@ -131,7 +145,7 @@ export function ConsoleProvider({
             })),
           }))
         if (m.type === 'tasks')
-          update((prev) => ({
+          commitData((prev) => ({
             ...prev,
             tasks: [
               ...prev.tasks.filter((t) => t.host !== m.host_id),
@@ -174,7 +188,7 @@ export function ConsoleProvider({
       clearRevision()
       onUnauthorized(() => {})
     }
-  }, [expire, refresh])
+  }, [commitData, expire, refresh])
   const logout = async () => {
     await send('POST', '/api/auth/logout')
     expire()

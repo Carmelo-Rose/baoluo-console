@@ -38,8 +38,15 @@ def check():
         page.get_by_role("tab", name="成员总表").click()
         search = page.get_by_placeholder("搜索成员、账号或角色")
         search.fill("陈可")
-        button("明细").click()
+        expect(page.get_by_role("button", name="明细", exact=True)).to_have_count(0)
+        button("陈可").click()
         sheet = page.get_by_role("dialog")
+        expect(sheet.get_by_text("个人每日趋势")).to_be_visible()
+        expect(
+            sheet.get_by_text(
+                "生图费用估算（按出图单价估算，与平台消费参考金额口径不同）"
+            ).first
+        ).to_be_visible()
         expect(sheet.get_by_text("生图模型分布")).to_be_visible()
         rows = sheet.locator("tbody tr")
         assert rows.count() > 0

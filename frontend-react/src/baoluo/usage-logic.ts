@@ -132,7 +132,10 @@ export function presetLabel(span: number) {
 
 export function previousDays<D extends { date: string }>(days: D[]) {
   if (!days.length) return []
-  return rangeDays(Date.parse(days[0].date + 'T12:00:00+08:00') - DAY_MS, days.length)
+  return rangeDays(
+    Date.parse(days[0].date + 'T12:00:00+08:00') - DAY_MS,
+    days.length
+  )
 }
 
 export function previousAvailable(span: number, windowDays: number) {
@@ -140,7 +143,8 @@ export function previousAvailable(span: number, windowDays: number) {
 }
 
 export function safeRate(part: number, total: number): number | null {
-  if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return null
+  if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0)
+    return null
   return part / total
 }
 
@@ -161,8 +165,15 @@ export interface CompareDelta {
 }
 
 /** Absolute change under 0.5% is flat. A zero previous window never becomes infinity. */
-export function compareDelta(current: number, previous: number | null): CompareDelta {
-  if (previous === null || !Number.isFinite(previous) || !Number.isFinite(current)) {
+export function compareDelta(
+  current: number,
+  previous: number | null
+): CompareDelta {
+  if (
+    previous === null ||
+    !Number.isFinite(previous) ||
+    !Number.isFinite(current)
+  ) {
     return { text: '无环比', tone: 'none', pct: null }
   }
   if (previous === 0) {
@@ -203,7 +214,10 @@ export interface TenantRow extends UsageCounters {
 
 export function rangeLastActive(
   tenant:
-    | { totals: { lastActive: number | null }; days: { date: string; active: boolean }[] }
+    | {
+        totals: { lastActive: number | null }
+        days: { date: string; active: boolean }[]
+      }
     | undefined,
   dates: Set<string>
 ) {
@@ -221,13 +235,22 @@ export function rangeLastActive(
 
 export function lastActiveText(lastActive: number | null, now: number) {
   if (lastActive === null) return '无记录'
-  const days = Math.round((Date.parse(dayOf(now)) - Date.parse(dayOf(lastActive))) / DAY_MS)
+  const days = Math.round(
+    (Date.parse(dayOf(now)) - Date.parse(dayOf(lastActive))) / DAY_MS
+  )
   if (days <= 0)
-    return '今天 ' + new Date(lastActive + SHANGHAI_OFFSET_MS).toISOString().slice(11, 16)
+    return (
+      '今天 ' +
+      new Date(lastActive + SHANGHAI_OFFSET_MS).toISOString().slice(11, 16)
+    )
   return days === 1 ? '昨天' : days + ' 天前'
 }
 
-export function rangeLastActiveText(active: number | null, hasData: boolean, now: number) {
+export function rangeLastActiveText(
+  active: number | null,
+  hasData: boolean,
+  now: number
+) {
   if (!hasData) return '无数据'
   if (active === null) return '所选时间内无'
   return lastActiveText(active, now)
@@ -235,11 +258,16 @@ export function rangeLastActiveText(active: number | null, hasData: boolean, now
 
 export function formatMs(ms: number | null | undefined) {
   if (!ms) return '—'
-  return new Date(ms + SHANGHAI_OFFSET_MS).toISOString().slice(5, 16).replace('T', ' ')
+  return new Date(ms + SHANGHAI_OFFSET_MS)
+    .toISOString()
+    .slice(5, 16)
+    .replace('T', ' ')
 }
 
 function emptyCounters(): UsageCounters {
-  return Object.fromEntries(COUNTER_KEYS.map((key) => [key, 0])) as unknown as UsageCounters
+  return Object.fromEntries(
+    COUNTER_KEYS.map((key) => [key, 0])
+  ) as unknown as UsageCounters
 }
 
 export function tenantRows(
@@ -251,7 +279,8 @@ export function tenantRows(
   const tenants = new Map<string, UsageTenant | undefined>(
     report.tenants.map((tenant) => [tenant.user, tenant])
   )
-  for (const member of members) if (!tenants.has(member.name)) tenants.set(member.name, undefined)
+  for (const member of members)
+    if (!tenants.has(member.name)) tenants.set(member.name, undefined)
   return [...tenants].map(([user, tenant]) => {
     const row: TenantRow = {
       ...emptyCounters(),
@@ -262,7 +291,10 @@ export function tenantRows(
       activeDays: 0,
       firstActive: tenant?.totals.firstActive ?? null,
       lastActive: tenant?.totals.lastActive ?? null,
-      imageCountsVerified: Object.hasOwn(report.categories, 'image2ModelImagesMissing'),
+      imageCountsVerified: Object.hasOwn(
+        report.categories,
+        'image2ModelImagesMissing'
+      ),
       rangeLastActive: rangeLastActive(tenant, dates),
       uiClicks: 0,
       features: new Map(),
@@ -306,12 +338,17 @@ export interface RankItem {
 
 function rankLabel(kind: RankKind, id: string) {
   if (kind === 'ui') return uiActionLabel(id)
-  if (kind === 'tool' || kind === 'skill') return kind === 'skill' ? id : featureLabel(id)
+  if (kind === 'tool' || kind === 'skill')
+    return kind === 'skill' ? id : featureLabel(id)
   return id || '未知'
 }
 
 /** Rank one scanner category. Image2 model jobs keep their own list. */
-export function rankByKind(rows: TenantRow[], kind: RankKind, limit = 12): RankItem[] {
+export function rankByKind(
+  rows: TenantRow[],
+  kind: RankKind,
+  limit = 12
+): RankItem[] {
   const items = new Map<string, RankItem>()
   for (const row of rows) {
     const seen = new Set<string>()
@@ -374,7 +411,10 @@ export function categoryShare(
       counts.set(id, item)
     }
   }
-  const sum = [...counts.values()].reduce((total, item) => total + item.count, 0)
+  const sum = [...counts.values()].reduce(
+    (total, item) => total + item.count,
+    0
+  )
   return [...counts]
     .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
     .map(([id, item]) => ({
@@ -398,16 +438,71 @@ export function topShareText(items: ShareItem[], limit = 2) {
     .join(' · ')
 }
 
+/** Yuan per successful image, in milli-yuan (0.022 yuan = 22). */
+export const IMAGE_CALL_PRICE_MILLI: Record<string, number> = {
+  'gpt-image-2': 30,
+  'gpt-image-2.5': 30,
+  'gpt-image-2.6': 30,
+  'gpt-image-2.5-flare': 100,
+  'gpt-image-2.6-flare': 100,
+  'gpt-image-2-vip': 100,
+  'gpt-image-2.5-sunburst': 120,
+  'gpt-image-2.6-sunburst': 120,
+  'nano-banana-2': 60,
+  'nano-banana-2.1': 60,
+  'nano-banana-3': 70,
+  'nano-banana-2-lite': 22,
+  'nano-banana-fast': 22,
+  'nano-banana-pro': 90,
+  'nano-banana-2-cl': 300,
+  'nano-banana-2-2k-cl': 450,
+  'nano-banana-pro-cl': 500,
+  'nano-banana-2-4k-cl': 650,
+  'nano-banana-pro-4k-vip': 900,
+}
+
 export interface ImageModelUsage {
   model: string
   jobs: number
   images: number | null
+  amount: number | null
+}
+
+/** At least two decimal places, and a third only when the milli-yuan remainder needs it. */
+export function formatYuan(milli: number) {
+  return '¥' + (milli / 1000).toFixed(3).replace(/(\.\d\d)0$/, '$1')
+}
+
+export const IMAGE_COST_CAPTION =
+  '生图费用估算（按出图单价估算，与平台消费参考金额口径不同）'
+
+export interface ImageCostSummary {
+  total: number | null
+  unpriced: number
+}
+
+export function imageCostSummary(models: ImageModelUsage[]): ImageCostSummary {
+  const priced = models.filter((item) => item.amount !== null)
+  return {
+    total: priced.length
+      ? priced.reduce((sum, item) => sum + (item.amount ?? 0), 0)
+      : models.length
+        ? null
+        : 0,
+    unpriced: models.filter((item) => item.amount === null).length,
+  }
 }
 
 export function imageModelUsage(row: TenantRow): ImageModelUsage[] {
   const models = new Map<
     string,
-    { model: string; jobs: number; images: number; hasImages: boolean; missing: boolean }
+    {
+      model: string
+      jobs: number
+      images: number
+      hasImages: boolean
+      missing: boolean
+    }
   >()
   for (const [key, total] of row.features) {
     const [category, feature] = key.split('\u0000') as [string, string]
@@ -434,12 +529,23 @@ export function imageModelUsage(row: TenantRow): ImageModelUsage[] {
   }
   return [...models.values()]
     .filter((item) => item.jobs > 0)
-    .map((item) => ({
-      model: item.model,
-      jobs: item.jobs,
-      images:
-        row.imageCountsVerified && item.hasImages && !item.missing ? item.images : null,
-    }))
+    .map((item) => {
+      const unit = IMAGE_CALL_PRICE_MILLI[item.model]
+      const images =
+        row.imageCountsVerified && item.hasImages && !item.missing
+          ? item.images
+          : null
+      // Layer splitting is recorded as an operation and is priced per task.
+      const perJob = item.model.startsWith('nano-banana-3 图层拆分 · ')
+      const quantity = perJob ? item.jobs : images
+      return {
+        model: item.model,
+        jobs: item.jobs,
+        images,
+        amount:
+          unit === undefined || quantity === null ? null : quantity * unit,
+      }
+    })
     .sort((a, b) => b.jobs - a.jobs || a.model.localeCompare(b.model, 'en'))
 }
 
@@ -542,7 +648,10 @@ export function isSilentMember(row: TenantRow) {
 export function isHighErrorMember(row: TenantRow) {
   const toolRate = safeRate(row.toolErrors, row.toolCalls)
   const imageRate = safeRate(row.image2Failed, row.image2Jobs)
-  return (toolRate !== null && toolRate >= 0.1) || (imageRate !== null && imageRate >= 0.2)
+  return (
+    (toolRate !== null && toolRate >= 0.1) ||
+    (imageRate !== null && imageRate >= 0.2)
+  )
 }
 
 export function filterMembers(
@@ -575,7 +684,10 @@ export type MemberSort =
   | 'product'
   | 'cuts'
 
-export function memberSortValue(row: TenantRow, key: MemberSort): string | number | null {
+export function memberSortValue(
+  row: TenantRow,
+  key: MemberSort
+): string | number | null {
   switch (key) {
     case 'name':
       return row.name
