@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 import uvicorn
 
-from fixtures import BJ, CATALOG, FEATURES, NOW, PEOPLE, ROOT, grsai_rows, initial_state, usage_report
+from fixtures import BJ, CATALOG, FEATURES, NOW, PEOPLE, ROOT, grsai_rows, initial_state, usage_analytics, usage_report
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 state = initial_state()
@@ -229,6 +229,7 @@ async def api(path: str, request: Request):
         if path=='baoluo/roles/capability-review': return response(dict(roles=[]),True)
         if path=='baoluo/connection': return response(dict(project_id='dsh-gateway',configured=True,host_online=True,service=dict(status='running')),True)
         if path=='usage': return response(dict(status=dict(configured=True,running=False,generatedAt=usage['generatedAt'],lastAttemptAt=usage['generatedAt'],error='',intervalMinutes=60,days=90),report=usage))
+        if path=='usage/analytics': return response(usage_analytics(q))
         if path=='grsai/status':
             return response(dict(configured=True,enabled=True,running=False,error='',nextRunAt=NOW+86400,creditsPerYuan=20000,dailyRunTime='02:00',
                                  rows=len(logs),aggregateRows=len(logs),oldestCreateTs=logs[0]['createTs'],newestCreateTs=logs[-1]['createTs'],

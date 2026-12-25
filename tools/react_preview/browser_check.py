@@ -33,8 +33,26 @@ def check():
         button("查看成功出图").click()
         expect(main.get_by_role("heading", name="使用分析")).to_be_visible()
         expect(main.get_by_role("tab", name="数据总览")).to_be_visible()
+        expect(main.get_by_role("tab", name="功能与漏斗")).to_be_visible()
+        expect(main.get_by_role("tab", name="成员总表")).to_be_visible()
         expect(main.get_by_role("navigation", name="使用分析分区")).to_have_count(0)
+        expect(main.get_by_text("留存概况")).to_be_visible()
+        expect(main.get_by_text("功能采纳摘要")).to_be_visible()
+        expect(main.get_by_text("双口径费用对照")).to_be_visible()
+        expect(main.get_by_text("生图费用估算", exact=True).first).to_be_visible()
+        expect(main.get_by_text("grsai 平台参考金额", exact=True).first).to_be_visible()
+        expect(main.get_by_text("绝不相加")).to_be_visible()
         page.get_by_role("tab", name="生图模型").click()
+        page.get_by_role("tab", name="功能与漏斗").click()
+        expect(main.get_by_text("Image2 生图漏斗")).to_be_visible()
+        expect(main.get_by_text("入口偏好分布")).to_be_visible()
+        expect(main.get_by_text("结果操作分布")).to_be_visible()
+        expect(main.get_by_text("入口操作仅覆盖模板卡/管理模板/历史，不作为漏斗第一步分母")).to_be_visible()
+        expect(main.get_by_text("功能采纳明细")).to_be_visible()
+        page.reload()
+        expect(main.get_by_role("tab", name="功能与漏斗")).to_have_attribute(
+            "aria-selected", "true"
+        )
         page.get_by_role("tab", name="成员总表").click()
         search = page.get_by_placeholder("搜索成员、账号或角色")
         search.fill("陈可")
@@ -42,11 +60,16 @@ def check():
         button("陈可").click()
         sheet = page.get_by_role("dialog")
         expect(sheet.get_by_text("个人每日趋势")).to_be_visible()
+        expect(sheet.get_by_text("个人功能采纳")).to_be_visible()
+        expect(sheet.get_by_text("个人生图漏斗")).to_be_visible()
         expect(
             sheet.get_by_text(
                 "生图费用估算（按出图单价估算，与平台消费参考金额口径不同）"
             ).first
         ).to_be_visible()
+        expect(sheet.get_by_text("更多分布")).to_be_visible()
+        expect(sheet.get_by_text("生图模型分布")).to_have_count(0)
+        sheet.get_by_text("更多分布").click()
         expect(sheet.get_by_text("生图模型分布")).to_be_visible()
         rows = sheet.locator("tbody tr")
         assert rows.count() > 0

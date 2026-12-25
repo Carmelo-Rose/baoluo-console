@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import { send, setParams, useConsole, useParams } from '@/baoluo/core'
-import { ArrowUpDown, Download, RefreshCw, Search } from 'lucide-react'
+import { api, send, setParams, useConsole, useParams } from '@/baoluo/core'
+import {
+  ArrowUpDown,
+  ChevronDown,
+  Download,
+  RefreshCw,
+  Search,
+} from 'lucide-react'
 import {
   CartesianGrid,
   Line,
@@ -20,6 +26,11 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import {
   Select,
@@ -57,6 +68,23 @@ import {
   type UsageSection,
 } from './content-split-logic'
 import { rolesRefreshHint } from './refresh-merge'
+import {
+  analyticsRangeQuery,
+  emptyImageGenFunnel,
+  hasAnalyticsData,
+  memberAnalytics,
+  retentionStatusLabel,
+  type AnalyticsMember,
+  type UsageAnalyticsReport,
+} from './usage-analytics-logic'
+import {
+  AdoptionSummaryCard,
+  CostCompareCard,
+  FunnelTabPanel,
+  ImageFunnelCard,
+  MemberAdoptionList,
+  RetentionOverviewCard,
+} from './usage-analytics-panels'
 import {
   categoryShare,
   compareDelta,
@@ -293,16 +321,62 @@ function DailyTrendChart({
   )
 }
 
+function useUsageAnalytics(
+  days: { date: string }[],
+  enabled: boolean,
+  nonce: number
+) {
+  const [result, setResult] = useState<{
+    key: string
+    analytics: UsageAnalyticsReport | null
+    error: string
+  }>({ key: '', analytics: null, error: '' })
+  const query = analyticsRangeQuery(days)
+  const active = enabled && !!query
+  const requestKey = active ? `${query}#${nonce}` : ''
+  useEffect(() => {
+    if (!requestKey) return
+    let cancelled = false
+    void api<UsageAnalyticsReport>(`/api/usage/analytics?${query}`)
+      .then((value) => {
+        if (cancelled) return
+        setResult({ key: requestKey, analytics: value, error: '' })
+      })
+      .catch((cause) => {
+        if (cancelled) return
+        setResult({
+          key: requestKey,
+          analytics: null,
+          error: cause instanceof Error ? cause.message : '读取使用分析失败',
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [query, requestKey])
+  return {
+    analytics: active ? result.analytics : null,
+    error: active && result.key === requestKey ? result.error : '',
+    loading: active && result.key !== requestKey,
+  }
+}
+
 function MemberDetail({
   row,
   now,
   report,
   days,
+  analyticsMember,
+  analyticsReady,
+  analyticsLoading,
 }: {
   row: TenantRow
   now: number
   report: UsageReportData
   days: { date: string; label: string; weekend: boolean }[]
+  analyticsMember?: AnalyticsMember | null
+  analyticsReady?: boolean
+  analyticsLoading?: boolean
 }) {
   const models = imageModelUsage(row)
   const cost = imageCostSummary(models)
@@ -312,8 +386,24 @@ function MemberDetail({
   const ranges = categoryShare([row], 'productRange')
   const modes = categoryShare([row], 'scriptCutMode')
   const chats = modelShare([row])
+  const memberFunnel = analyticsMember?.funnel ?? emptyImageGenFunnel()
   return (
     <div className='min-w-0 space-y-4 overflow-x-hidden'>
+      <div className='flex flex-wrap gap-2'>
+        <StatusTag tone={row.activeDays > 0 ? 'success' : 'muted'}>
+          {row.activeDays > 0 ? '活跃' : '沉默'}
+        </StatusTag>
+        <StatusTag>
+          留存 ·{' '}
+          {analyticsMember
+            ? analyticsMember.retentionStatusLabel ||
+              retentionStatusLabel(analyticsMember.retentionStatus)
+            : '未知'}
+        </StatusTag>
+        <StatusTag>
+          最近活跃 {rangeLastActiveText(row.rangeLastActive, row.hasData, now)}
+        </StatusTag>
+      </div>
       <div className='grid gap-3 sm:grid-cols-2'>
         <div>
           <div className='text-xs text-muted-foreground'>首次活跃</div>
@@ -335,6 +425,48 @@ function MemberDetail({
           <DailyTrendChart data={trend} compact />
         </CardContent>
       </Card>
+      {analyticsLoading ? (
+        <Card className='min-w-0 gap-2 py-3'>
+          <CardHeader className='px-4'>
+            <CardTitle>个人功能采纳</CardTitle>
+          </CardHeader>
+          <CardContent className='px-4 text-sm text-muted-foreground'>
+            正在读取个人功能采纳
+          </CardContent>
+        </Card>
+      ) : analyticsReady === false ? (
+        <Card className='min-w-0 gap-2 py-3'>
+          <CardHeader className='px-4'>
+            <CardTitle>个人功能采纳</CardTitle>
+          </CardHeader>
+          <CardContent className='px-4 text-sm text-muted-foreground'>
+            埋点数据尚未产生
+          </CardContent>
+        </Card>
+      ) : (
+        <MemberAdoptionList features={analyticsMember?.adoption} />
+      )}
+      {analyticsLoading ? (
+        <Card className='min-w-0 gap-2 py-3'>
+          <CardHeader className='px-4'>
+            <CardTitle>个人生图漏斗</CardTitle>
+          </CardHeader>
+          <CardContent className='px-4 text-sm text-muted-foreground'>
+            正在读取个人生图漏斗
+          </CardContent>
+        </Card>
+      ) : analyticsReady === false ? (
+        <Card className='min-w-0 gap-2 py-3'>
+          <CardHeader className='px-4'>
+            <CardTitle>个人生图漏斗</CardTitle>
+          </CardHeader>
+          <CardContent className='px-4 text-sm text-muted-foreground'>
+            埋点数据尚未产生
+          </CardContent>
+        </Card>
+      ) : (
+        <ImageFunnelCard funnel={memberFunnel} compact />
+      )}
       <Card className='min-w-0 gap-2 py-3'>
         <CardHeader className='px-4'>
           <CardTitle>生图费用估算</CardTitle>
@@ -357,79 +489,94 @@ function MemberDetail({
           )}
         </CardContent>
       </Card>
-      <ShareList
-        title='对话模型占比'
-        items={chats}
-        empty='所选周期没有对话模型记录'
-      />
-      <ShareList
-        title='生图画面比例'
-        items={ratios}
-        empty='所选周期没有画面比例记录'
-      />
-      <Card>
-        <CardHeader>
-          <CardTitle>生图模型分布</CardTitle>
-          <CardDescription>{IMAGE_COST_CAPTION}</CardDescription>
-        </CardHeader>
-        <CardContent className='min-w-0 overflow-x-auto'>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>模型</TableHead>
-                <TableHead>任务</TableHead>
-                <TableHead>出图</TableHead>
-                <TableHead>估算费用</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {models.map((item) => (
-                <TableRow key={item.model}>
-                  <TableCell className='max-w-40 truncate' title={item.model}>
-                    {item.model}
-                  </TableCell>
-                  <TableCell className='tabular-nums'>
-                    {formatCount(item.jobs)}
-                  </TableCell>
-                  <TableCell className='tabular-nums'>
-                    {item.images === null ? '未知' : formatCount(item.images)}
-                  </TableCell>
-                  <TableCell className='tabular-nums'>
-                    {item.amount === null ? '未计价' : formatYuan(item.amount)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-          {!models.length && (
-            <p className='text-sm text-muted-foreground'>
-              所选周期没有生图任务
-            </p>
-          )}
-          {models.length > 0 && (
-            <p className='mt-2 text-xs text-muted-foreground'>
-              {cost.unpriced ? '已知费用' : '合计'}{' '}
-              {cost.total === null ? '—' : formatYuan(cost.total)}
-              {cost.unpriced ? ` · ${cost.unpriced} 个模型未计价` : ''}
-            </p>
-          )}
-        </CardContent>
-      </Card>
-      <ShareList
-        title='套图模板'
-        items={templates}
-        empty='所选周期没有套图模板记录'
-      />
-      <ShareList
-        title='套图范围'
-        items={ranges}
-        empty='所选周期没有套图范围记录'
-      />
-      <ShareList
-        title='视频剪辑模式'
-        items={modes}
-        empty='所选周期没有剪辑模式记录'
-      />
+      <Collapsible className='rounded-lg border border-border'>
+        <CollapsibleTrigger className='flex w-full items-center gap-2 px-4 py-3 text-start text-sm font-medium'>
+          <ChevronDown className='size-4 shrink-0 text-muted-foreground transition-transform [[data-state=closed]_&]:-rotate-90' />
+          更多分布
+        </CollapsibleTrigger>
+        <CollapsibleContent className='space-y-4 px-4 pb-4'>
+          <ShareList
+            title='对话模型占比'
+            items={chats}
+            empty='所选周期没有对话模型记录'
+          />
+          <ShareList
+            title='生图画面比例'
+            items={ratios}
+            empty='所选周期没有画面比例记录'
+          />
+          <Card>
+            <CardHeader>
+              <CardTitle>生图模型分布</CardTitle>
+              <CardDescription>{IMAGE_COST_CAPTION}</CardDescription>
+            </CardHeader>
+            <CardContent className='min-w-0 overflow-x-auto'>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>模型</TableHead>
+                    <TableHead>任务</TableHead>
+                    <TableHead>出图</TableHead>
+                    <TableHead>估算费用</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {models.map((item) => (
+                    <TableRow key={item.model}>
+                      <TableCell
+                        className='max-w-40 truncate'
+                        title={item.model}
+                      >
+                        {item.model}
+                      </TableCell>
+                      <TableCell className='tabular-nums'>
+                        {formatCount(item.jobs)}
+                      </TableCell>
+                      <TableCell className='tabular-nums'>
+                        {item.images === null
+                          ? '未知'
+                          : formatCount(item.images)}
+                      </TableCell>
+                      <TableCell className='tabular-nums'>
+                        {item.amount === null
+                          ? '未计价'
+                          : formatYuan(item.amount)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              {!models.length && (
+                <p className='text-sm text-muted-foreground'>
+                  所选周期没有生图任务
+                </p>
+              )}
+              {models.length > 0 && (
+                <p className='mt-2 text-xs text-muted-foreground'>
+                  {cost.unpriced ? '已知费用' : '合计'}{' '}
+                  {cost.total === null ? '—' : formatYuan(cost.total)}
+                  {cost.unpriced ? ` · ${cost.unpriced} 个模型未计价` : ''}
+                </p>
+              )}
+            </CardContent>
+          </Card>
+          <ShareList
+            title='套图模板'
+            items={templates}
+            empty='所选周期没有套图模板记录'
+          />
+          <ShareList
+            title='套图范围'
+            items={ranges}
+            empty='所选周期没有套图范围记录'
+          />
+          <ShareList
+            title='视频剪辑模式'
+            items={modes}
+            empty='所选周期没有剪辑模式记录'
+          />
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   )
 }
@@ -441,6 +588,7 @@ export function UsagePage() {
   const [detailUser, setDetailUser] = useState<string | null>(null)
   const [rankKind, setRankKind] = useState<RankKind>('tool')
   const [usagePageSize, setUsagePageSize] = useState(20)
+  const [analyticsNonce, setAnalyticsNonce] = useState(0)
   useEffect(() => {
     if (!usage?.status.running) return
     const timer = window.setInterval(() => void refresh(), 2000)
@@ -455,6 +603,7 @@ export function UsagePage() {
       )
       setScanError('')
       toast.success(result.started ? '已开始扫描' : '正在扫描中')
+      setAnalyticsNonce((value) => value + 1)
       await refresh()
     } catch (cause) {
       setScanError(cause instanceof Error ? cause.message : '扫描失败')
@@ -483,6 +632,12 @@ export function UsagePage() {
     () => (report ? presetDays(now, span) : []),
     [report, now, span]
   )
+  const {
+    analytics,
+    error: analyticsError,
+    loading: analyticsLoading,
+  } = useUsageAnalytics(days, !!report, analyticsNonce + now)
+  const analyticsReady = hasAnalyticsData(analytics)
   const rows = useMemo(
     () =>
       report
@@ -530,6 +685,9 @@ export function UsagePage() {
   const productRanges = categoryShare(rows, 'productRange')
   const cutModes = categoryShare(rows, 'scriptCutMode')
   const detail = rows.find((row) => row.user === detailUser) ?? null
+  const detailAnalytics = detail
+    ? memberAnalytics(analytics, detail.user)
+    : null
   function sortBy(key: MemberSort) {
     setParams({
       usageSort: key,
@@ -558,9 +716,12 @@ export function UsagePage() {
             }
             className='min-w-0 gap-0'
           >
-            <TabsList className='h-10 w-full max-w-full justify-start overflow-x-auto rounded-none bg-transparent p-0'>
+            <TabsList className='h-auto min-h-10 w-full max-w-full flex-wrap justify-start rounded-none bg-transparent p-0'>
               <TabsTrigger value='overview' className={usageTabTriggerClass}>
                 数据总览
+              </TabsTrigger>
+              <TabsTrigger value='funnel' className={usageTabTriggerClass}>
+                功能与漏斗
               </TabsTrigger>
               <TabsTrigger value='members' className={usageTabTriggerClass}>
                 {usageMembersTabLabel(rows.length)}
@@ -591,6 +752,11 @@ export function UsagePage() {
       {errors.usage && (
         <p role='alert' className='text-sm text-destructive'>
           {errors.usage}
+        </p>
+      )}
+      {analyticsError && (
+        <p role='alert' className='text-sm text-destructive'>
+          {analyticsError}
         </p>
       )}
       {errors.roles && (
@@ -805,7 +971,28 @@ export function UsagePage() {
                   </CardContent>
                 </Card>
               </div>
+              <div className='grid min-w-0 gap-2 lg:grid-cols-2'>
+                <RetentionOverviewCard
+                  analytics={analytics}
+                  loading={analyticsLoading}
+                />
+                <AdoptionSummaryCard
+                  analytics={analytics}
+                  loading={analyticsLoading}
+                />
+              </div>
+              <CostCompareCard
+                analytics={analytics}
+                loading={analyticsLoading}
+              />
             </>
+          )}
+          {section === 'funnel' && (
+            <FunnelTabPanel
+              analytics={analytics}
+              loading={analyticsLoading}
+              error={analyticsError}
+            />
           )}
           {section === 'members' && (
             <Card className='max-w-full min-w-0 gap-3 py-4'>
@@ -899,7 +1086,7 @@ export function UsagePage() {
                       {pagedMembers.map((row) => (
                         <TableRow key={row.user}>
                           <TableCell>
-                            <div className='flex items-center gap-2'>
+                            <div className='flex flex-wrap items-center gap-2'>
                               <Button
                                 variant='link'
                                 className='h-auto p-0 font-medium'
@@ -907,6 +1094,17 @@ export function UsagePage() {
                               >
                                 {row.name}
                               </Button>
+                              {memberAnalytics(analytics, row.user) ? (
+                                <StatusTag>
+                                  留存 ·{' '}
+                                  {memberAnalytics(analytics, row.user)
+                                    ?.retentionStatusLabel ||
+                                    retentionStatusLabel(
+                                      memberAnalytics(analytics, row.user)
+                                        ?.retentionStatus
+                                    )}
+                                </StatusTag>
+                              ) : null}
                             </div>
                             <div className='text-xs text-muted-foreground'>
                               {row.user}
@@ -1004,6 +1202,9 @@ export function UsagePage() {
                 now={now}
                 report={report}
                 days={days}
+                analyticsMember={detailAnalytics}
+                analyticsReady={analyticsReady}
+                analyticsLoading={analyticsLoading}
               />
             ) : null}
           </div>
@@ -1022,6 +1223,11 @@ export function MemberUsage({ user }: { user: string }) {
   const days = useMemo(
     () => (report ? presetDays(now, span) : []),
     [report, now, span]
+  )
+  const { analytics, loading: analyticsLoading } = useUsageAnalytics(
+    days,
+    !!report,
+    now
   )
   const row = useMemo(
     () =>
@@ -1078,7 +1284,15 @@ export function MemberUsage({ user }: { user: string }) {
             />
           </div>
           {report ? (
-            <MemberDetail row={row} now={now} report={report} days={days} />
+            <MemberDetail
+              row={row}
+              now={now}
+              report={report}
+              days={days}
+              analyticsMember={memberAnalytics(analytics, row.user)}
+              analyticsReady={hasAnalyticsData(analytics)}
+              analyticsLoading={analyticsLoading}
+            />
           ) : null}
         </>
       )}

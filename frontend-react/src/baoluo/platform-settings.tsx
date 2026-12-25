@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { send, useConsole } from '@/baoluo/core'
 import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
@@ -109,11 +109,13 @@ export function SettingsPage() {
   const [effortBusy, setEffortBusy] = useState(false)
   const [heroDraft, setHeroDraft] = useState<HeroEffectsSettings | null>(null)
   const [heroBusy, setHeroBusy] = useState(false)
-  useEffect(() => {
-    if (!s?.heroEffects) return
+  const [heroSeed, setHeroSeed] = useState('')
+  const heroKey = s?.heroEffects ? JSON.stringify(s.heroEffects) : ''
+  if (heroKey && heroKey !== heroSeed && s?.heroEffects) {
     const { source: _source, ...fields } = s.heroEffects
+    setHeroSeed(heroKey)
     setHeroDraft(fields)
-  }, [s?.heroEffects])
+  }
   async function saveHeroEffects(reset = false) {
     if (!reset && !heroDraft) return
     setHeroBusy(true)

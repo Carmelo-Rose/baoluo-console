@@ -1,17 +1,22 @@
-export type UsageSection = 'overview' | 'members'
+export type UsageSection = 'overview' | 'funnel' | 'members'
 export type ProductView = 'catalog' | 'inspiration'
 
 export const USAGE_SECTIONS: { id: UsageSection; label: string }[] = [
   { id: 'overview', label: '数据总览' },
+  { id: 'funnel', label: '功能与漏斗' },
   { id: 'members', label: '成员总表' },
 ]
 
 export function readUsageSection(raw: string | null): UsageSection {
-  return raw === 'members' ? 'members' : 'overview'
+  if (raw === 'members') return 'members'
+  if (raw === 'funnel') return 'funnel'
+  return 'overview'
 }
 
 export function usageSectionParam(section: UsageSection): string {
-  return section === 'members' ? 'members' : ''
+  if (section === 'members') return 'members'
+  if (section === 'funnel') return 'funnel'
+  return ''
 }
 
 export function usageMembersTabLabel(count: number): string {
