@@ -52,6 +52,7 @@ PLAN_MODEL_CATALOG = [
     {"id": "qwen3.7-max", "capabilities": ["text", "tools"]},
     {"id": "deepseek-v4.1-flash", "capabilities": ["text", "image", "tools"]},
     {"id": "deepseek-v4.1-flash-1017", "capabilities": ["text", "image", "tools"]},
+    {"id": "deepseek-v4.1-flash-1214", "capabilities": ["text", "image", "tools"]},
     {"id": "deepseek-v4-pro", "capabilities": ["text", "tools"]},
     {"id": "deepseek-v4-pro-0813", "capabilities": ["text", "tools"]},
     {"id": "deepseek-v4-flash-0731", "capabilities": ["text", "tools"]},
