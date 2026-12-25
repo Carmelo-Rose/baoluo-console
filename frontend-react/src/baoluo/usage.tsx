@@ -83,6 +83,13 @@ import {
   type RankKind,
   type TenantRow,
 } from './usage-logic'
+import {
+  USAGE_SECTIONS,
+  readUsageSection,
+  usageSectionParam,
+} from './content-split-logic'
+import { paneItemClass, paneSticky } from './split-layout'
+import { Panel } from '@/components/panel'
 
 const rankTabs: { id: RankKind; label: string }[] = [
   { id: 'tool', label: '工具' },
@@ -152,7 +159,7 @@ function Metric({
         <CardTitle className='text-2xl tabular-nums'>{value}</CardTitle>
       </CardHeader>
       <CardContent className='space-y-1 text-xs text-muted-foreground'>
-        <div>{note}</div>
+        {note ? <div>{note}</div> : null}
         {delta ? <div>{delta}</div> : null}
       </CardContent>
     </Card>
@@ -300,6 +307,7 @@ export function UsagePage() {
     }
   }
   const params = useParams()
+  const section = readUsageSection(params.get('usageSection'))
   const span = readUsageRange(params.get('usageRange'))
   const search = params.get('usageSearch') ?? ''
   const focus = (params.get('usageFocus') as MemberFocus | null) ?? 'all'
@@ -412,7 +420,37 @@ export function UsagePage() {
           </CardContent>
         </Card>
       ) : (
-        <>
+        <div className='grid items-start gap-4 lg:grid-cols-[180px_minmax(0,1fr)]'>
+          <Panel className={'p-2 ' + paneSticky}>
+            <div className='mb-1 hidden px-3 py-2 text-sm font-semibold lg:block'>
+              分区
+            </div>
+            <div
+              className='flex gap-1 overflow-x-auto lg:block lg:space-y-0.5'
+              role='navigation'
+              aria-label='使用分析分区'
+            >
+              {USAGE_SECTIONS.map((item) => (
+                <button
+                  key={item.id}
+                  type='button'
+                  aria-pressed={section === item.id}
+                  className={
+                    paneItemClass(section === item.id) +
+                    ' min-w-20 shrink-0 lg:min-w-0 lg:shrink'
+                  }
+                  onClick={() =>
+                    setParams({ usageSection: usageSectionParam(item.id) })
+                  }
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </Panel>
+          <div className='min-w-0 space-y-4'>
+          {section === 'overview' && (
+          <>
           <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-5'>
             <Metric
               title='活跃成员'
@@ -423,7 +461,7 @@ export function UsagePage() {
             <Metric
               title='会话 / 对话轮次'
               value={`${formatCount(totals.sessions)} / ${formatCount(totals.turns)}`}
-              note='所选周期内的会话与轮次'
+              note=''
               delta={compareDelta(totals.turns, prior ? prior.turns : null).text}
             />
             <Metric
@@ -470,6 +508,9 @@ export function UsagePage() {
               </ResponsiveContainer>
             </CardContent>
           </Card>
+          </>
+          )}
+          {section === 'rank' && (
           <Card>
             <CardHeader>
               <CardTitle>功能 / 技能 / 界面点击排行</CardTitle>
@@ -518,7 +559,9 @@ export function UsagePage() {
               />
             </CardContent>
           </Card>
-          <div className='grid gap-3 lg:grid-cols-2'>
+          )}
+          {section === 'share' && (
+          <div className='grid gap-3 lg:grid-cols-3'>
             <Card>
               <CardHeader>
                 <CardTitle>生图专题</CardTitle>
@@ -527,7 +570,7 @@ export function UsagePage() {
                   失败率 {formatRate(totals.image2Failed, totals.image2Jobs)}
                 </CardDescription>
               </CardHeader>
-              <CardContent className='grid gap-4 sm:grid-cols-2'>
+              <CardContent className='grid gap-4'>
                 <ShareList
                   framed={false}
                   title='画面比例'
@@ -550,7 +593,7 @@ export function UsagePage() {
                   其他 {formatCount(totals.productOther)}
                 </CardDescription>
               </CardHeader>
-              <CardContent className='grid gap-4 sm:grid-cols-2'>
+              <CardContent className='grid gap-4'>
                 <ShareList
                   framed={false}
                   title='按模板'
@@ -565,8 +608,10 @@ export function UsagePage() {
                 />
               </CardContent>
             </Card>
+            <ShareList title='视频剪辑（按模式）' items={cutModes} empty='所选周期没有视频剪辑记录' />
           </div>
-          <ShareList title='视频剪辑（按模式）' items={cutModes} empty='所选周期没有视频剪辑记录' />
+          )}
+          {section === 'members' && (
           <Card>
             <CardHeader>
               <CardTitle>成员核心总表</CardTitle>
@@ -617,7 +662,7 @@ export function UsagePage() {
                 </div>
               </div>
               <div className='overflow-x-auto px-0'>
-                <Table>
+                <Table className='min-w-[72rem]'>
                   <TableHeader>
                     <TableRow>
                       <TableHead>
@@ -719,11 +764,13 @@ export function UsagePage() {
               </div>
             </CardContent>
           </Card>
+          )}
           <p className='text-xs text-muted-foreground'>
             报告生成于 {formatMs(report.generatedAt)}
             {!prior ? ' 当前周期无法计算环比。' : ''}
           </p>
-        </>
+          </div>
+        </div>
       )}
       <Sheet open={!!detail} onOpenChange={(open) => !open && setDetailUser(null)}>
         <SheetContent className='w-full overflow-y-auto sm:max-w-lg'>
