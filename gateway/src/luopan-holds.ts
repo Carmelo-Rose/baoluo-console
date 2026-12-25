@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { isValidUsername } from './users.ts'
 
@@ -120,7 +121,29 @@ export function updateStopPid(root: string, user: string, id: string, pid: numbe
   })
 }
 
-export function readStopHolds(root: string): { user: string, id: string, version: string, pid: number | null, confirmed?: true, jobDrained?: true, state?: 'damaged' }[] {
+// The reservation digest binds the name to this exact PID, generation and
+// start timestamp. Persist attachment before the runner may launch tenant code.
+export function tenantJobName(version: string): string {
+  return 'Global\\BaoluoTenant-' + version
+}
+
+export function recordJobAttachment(root: string, user: string, id: string, pid: number, version: string): string {
+  return locked(root, user, () => {
+    const path = stopFile(root, user)
+    const raw = readFileSync(path, 'utf8')
+    const row = JSON.parse(raw)
+    if (row.user !== user || row.id !== id || row.pid !== pid || pid <= 0 || row.confirmation || row.jobHost ||
+        createHash('sha256').update(raw).digest('hex') !== version) throw new Error('reservation changed before Job attachment')
+    const contents = JSON.stringify({ ...row, jobHost: hostname(), jobVersion: version })
+    const temporary = join(stops(root) + '-pending', randomUUID() + '.tmp')
+    const fd = openSync(temporary, 'wx')
+    try { writeFileSync(fd, contents); fsyncSync(fd) } finally { closeSync(fd) }
+    replaceFile(temporary, path)
+    return createHash('sha256').update(contents).digest('hex')
+  })
+}
+
+export function readStopHolds(root: string): { jobName?: string, user: string, id: string, version: string, pid: number | null, confirmed?: true, jobDrained?: true, state?: 'damaged' }[] {
   let names: string[]
   try { names = readdirSync(stops(root)) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
@@ -140,6 +163,13 @@ export function readStopHolds(root: string): { user: string, id: string, version
         if (!Number.isSafeInteger(row.pid) || row.pid <= 0 || !row.id ||
             observedVersion !== createHash('sha256').update(JSON.stringify(original)).digest('hex')) throw new Error('invalid Job receipt')
         return { user, id: row.id, version, pid: row.pid, confirmed: true as const, jobDrained: true as const }
+      }
+      if (process.platform === 'win32' && !('confirmation' in row) && 'jobVersion' in row && 'jobHost' in row) {
+        const { jobHost, jobVersion, ...reservation } = row
+        if (jobHost !== hostname() || jobVersion !== createHash('sha256').update(JSON.stringify(reservation)).digest('hex')) {
+          throw new Error('invalid Job attachment')
+        }
+        return { user, id: row.id, version, pid: row.pid, jobName: tenantJobName(String(jobVersion)) }
       }
       return { user, id: row.id, version, pid: row.pid, ...('confirmation' in row && row.confirmation === exitConfirmation() && row.pid > 0 && row.id !== '' ? { confirmed: true as const } : {}) }
     } catch { return { user, id: `damaged-${version}`, version, pid: null, state: 'damaged' as const } }

@@ -25,7 +25,7 @@ export interface WindowsTenantJobObserver extends WindowsTenantJob {
 }
 
 function validateName(name: string): void {
-  if (typeof name !== 'string' || !/^Local\\[^\\\0]+$/u.test(name)) throw new Error('expected a session-local tenant Job name')
+  if (typeof name !== 'string' || !/^(?:Local|Global)\\[^\\\0]+$/u.test(name)) throw new Error('invalid tenant Job name')
 }
 
 function loadJobApi() {
@@ -55,7 +55,23 @@ function loadJobApi() {
   return { kernel, lastError, failure, current, close, activeProcesses }
 }
 
-/** Assign the runner before launching tenants. Use a fresh random session-local name for observation. */
+/** A machine-wide name lets a new console session inspect the same Job.
+ * Only accept an absent runner AND an empty or destroyed Job. An access
+ * error, a reused PID or a different machine must never count as exit.
+ */
+export function isPreviousJobGone(name: string, pid: number): boolean {
+  validateName(name)
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false
+  try { process.kill(pid, 0); return false }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false }
+  const { kernel, lastError, close, activeProcesses } = loadJobApi()
+  const open = kernel.func<NativeHandle | null>('void * __stdcall OpenJobObjectW(uint32, int, str16)')
+  const handle = open(JOB_OBJECT_QUERY, 0, name)
+  if (handle === null) return lastError() === 2 // ERROR_FILE_NOT_FOUND only
+  try { return activeProcesses(handle) === 0 } finally { close(handle) }
+}
+
+/** Assign the runner before launching tenants. Use a fresh random name for observation. */
 export function createWindowsTenantJob(name?: string): WindowsTenantJob {
   if (name !== undefined) validateName(name)
   const { kernel, lastError, failure, current, close, activeProcesses } = loadJobApi()

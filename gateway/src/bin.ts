@@ -20,6 +20,7 @@
  * Traffic is plain HTTP: cookies and prompts cross the LAN in the clear.
  */
 
+import { listenForWindowsStop, requestWindowsStop } from './windows-stop.ts'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { networkInterfaces } from 'node:os'
@@ -38,6 +39,7 @@ import { canonicalTenantRoot } from './luopan-holds.ts'
 const USAGE = `Baoluo Gateway
 
   serve                      run the gateway (default)
+  stop                       request graceful Windows shutdown and wait for root release
   adduser <name> [password] [--role <role>]
                              add or reset a user in users.yaml; --role sets the
                              business entitlement role; Console administrator
@@ -203,18 +205,26 @@ async function serve(): Promise<number> {
   process.stdout.write(`gateway: tenants under ${config.tenantRoot}; ${String(users.size)} user(s) configured\n`)
   process.stdout.write(`gateway: backends run from ${config.repoRoot} on 127.0.0.1:${String(config.basePort)}+\n`)
   process.stdout.write('gateway: convenience isolation only — one Windows account backs every tenant\n')
+  let stopping = false
   const stop = (signal: string): void => {
+    if (stopping) return
+    stopping = true
     process.stdout.write(`\ngateway: ${signal} received, stopping backends\n`)
     // Close code 1012 goes to every browser first. Give the frames a moment to
     // leave before the sockets are destroyed and the process exits.
     gateway.announceRestart()
     setTimeout(() => {
       try { gateway.close() } catch (error) {
+        stopping = false
         console.error(`gateway: shutdown refused because a stop record could not be persisted: ${String(error)}`)
         return
       }
       void gateway.awaitShutdown().finally(() => { process.exit(0) })
     }, 250)
+  }
+  if (process.platform === 'win32') {
+    try { listenForWindowsStop(config.tenantRoot, () => stop('operator request')) }
+    catch (error) { console.error('gateway: local stop unavailable', error) }
   }
   process.on('SIGINT', () => { stop('SIGINT') })
   process.on('SIGTERM', () => { stop('SIGTERM') })
@@ -226,6 +236,7 @@ async function main(): Promise<number> {
   const [command = 'serve', ...args] = process.argv.slice(2)
   switch (command) {
     case 'serve': return serve()
+    case 'stop': return requestWindowsStop(loadGatewayConfig().tenantRoot)
     case 'adduser': return adduser(args)
     case 'link': return link(args)
     case 'users': return listUsers()

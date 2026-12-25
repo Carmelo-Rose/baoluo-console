@@ -1,8 +1,7 @@
 import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
-import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { confirmStopHold, readStopHolds } from './luopan-holds.ts'
+import { confirmStopHold, readStopHolds, recordJobAttachment, tenantJobName } from './luopan-holds.ts'
 import { createWindowsTenantJob, observeWindowsTenantJob, type WindowsTenantJob } from './windows-tenant-job.ts'
 
 interface Attachment {
@@ -26,7 +25,7 @@ export async function startObservedJob(root: string, user: string, id: string): 
     hold = readStopHolds(root).find(row => row.user === user)
   }
   if (!hold || hold.id !== id || hold.pid !== process.pid || hold.confirmed || hold.state) throw new Error('runner reservation mismatch')
-  const name = 'Local\\BaoluoTenant-' + randomUUID()
+  const name = tenantJobName(hold.version)
   const observer = spawn(process.execPath, [process.argv[1]!, '--observe-tenant-job'], {
     // Keep the observer out of libuv's parent-lifetime Job as well.
     cwd: dirname(process.argv[1]!), detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
@@ -57,6 +56,8 @@ export async function observeUntilEmpty(): Promise<void> {
   const job = observeWindowsTenantJob(name, runnerPid)
   try {
     if (!process.send) throw new Error('missing runner IPC')
+    if (name !== tenantJobName(version)) throw new Error('wrong Job generation')
+    const attachedVersion = recordJobAttachment(root, user, id, runnerPid, version)
     process.send(name)
     // IPC loss alone cannot prove exit. Keep the native handle until signalled.
     while (!job.runnerExited()) await delay(process.connected ? 250 : 20)
@@ -67,7 +68,7 @@ export async function observeUntilEmpty(): Promise<void> {
       await delay(25)
     }
     const hold = readStopHolds(root).find(row => row.user === user)
-    if (hold?.id === id && !hold.confirmed) confirmStopHold(root, user, id, runnerPid, version)
+    if (hold?.id === id && !hold.confirmed) confirmStopHold(root, user, id, runnerPid, attachedVersion)
   } finally {
     job.close()
   }
