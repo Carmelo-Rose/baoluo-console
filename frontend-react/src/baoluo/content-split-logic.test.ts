@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   groupConsecutive,
+  luopanStayHash,
   pickVisibleSelection,
   productViewParam,
   readProductView,
@@ -133,9 +134,26 @@ describe('split layout selection helpers', () => {
     expect(productCatalogShowsWorkflowId()).toBe(true)
     expect(USAGE_RANK_TABLE_SCROLL).toContain('lg:max-h-[calc(100vh-20rem)]')
     expect(USAGE_RANK_TABLE_SCROLL).toContain('lg:overflow-auto')
+    expect(USAGE_RANK_TABLE_SCROLL).toContain('overflow-x-auto')
+    expect(USAGE_RANK_TABLE_SCROLL).toContain('min-w-0')
+    expect(USAGE_RANK_TABLE_SCROLL).toContain('max-w-full')
     expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('lg:max-h-[calc(100vh-22rem)]')
+    expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('overflow-x-auto')
+    expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('min-w-0')
+    expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('max-w-full')
     expect(USAGE_MEMBERS_TABLE_SCROLL).toContain(
-      '[&_[data-slot=table-container]]:overflow-visible'
+      'lg:[&_[data-slot=table-container]]:overflow-visible'
     )
+    expect(USAGE_MEMBERS_TABLE_SCROLL).not.toContain(
+      ' [&_[data-slot=table-container]]:overflow-visible'
+    )
+  })
+
+  it('keeps the current luopan lane query when blocking leave', () => {
+    expect(luopanStayHash('#/baoluo/luopan?lane=渠道报告')).toBe(
+      '#/baoluo/luopan?lane=渠道报告'
+    )
+    expect(luopanStayHash('/baoluo/luopan')).toBe('#/baoluo/luopan')
+    expect(luopanStayHash('#/baoluo/usage')).toBe('#/baoluo/luopan')
   })
 })

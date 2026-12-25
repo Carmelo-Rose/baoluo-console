@@ -101,10 +101,16 @@ export function productCatalogShowsWorkflowId(): boolean {
 }
 
 export const USAGE_RANK_TABLE_SCROLL =
-  'lg:max-h-[calc(100vh-20rem)] lg:overflow-auto [&_[data-slot=table-container]]:overflow-visible'
+  'min-w-0 max-w-full overflow-x-auto lg:max-h-[calc(100vh-20rem)] lg:overflow-auto lg:[&_[data-slot=table-container]]:overflow-visible'
 
 export const USAGE_MEMBERS_TABLE_SCROLL =
-  'px-0 lg:max-h-[calc(100vh-22rem)] lg:overflow-auto [&_[data-slot=table-container]]:overflow-visible'
+  'min-w-0 max-w-full overflow-x-auto px-0 lg:max-h-[calc(100vh-22rem)] lg:overflow-auto lg:[&_[data-slot=table-container]]:overflow-visible'
+
+export function luopanStayHash(hash: string): string {
+  const raw = hash.startsWith('#') ? hash : '#' + hash
+  const path = raw.slice(1).split('?')[0].replace(/\/$/, '') || '/overview'
+  return path === '/baoluo/luopan' ? raw : '#/baoluo/luopan'
+}
 
 export function groupConsecutive<T>(
   rows: readonly T[],

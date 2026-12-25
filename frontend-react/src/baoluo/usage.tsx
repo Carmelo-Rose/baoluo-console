@@ -422,8 +422,8 @@ export function UsagePage() {
           </CardContent>
         </Card>
       ) : (
-        <div className='grid items-start gap-4 lg:grid-cols-[180px_minmax(0,1fr)]'>
-          <Panel className={'p-2 ' + paneSticky}>
+        <div className='grid min-w-0 max-w-full items-start gap-4 lg:grid-cols-[180px_minmax(0,1fr)]'>
+          <Panel className={'min-w-0 max-w-full p-2 ' + paneSticky}>
             <div className='mb-1 hidden px-3 py-2 text-sm font-semibold lg:block'>
               分区
             </div>
@@ -450,7 +450,7 @@ export function UsagePage() {
               ))}
             </div>
           </Panel>
-          <div className='min-w-0 space-y-4'>
+          <div className='min-w-0 max-w-full space-y-4'>
           {section === 'overview' && (
           <>
           <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-5'>

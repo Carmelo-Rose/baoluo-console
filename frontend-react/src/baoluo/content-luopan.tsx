@@ -17,7 +17,7 @@ import { ApiError, send, setParams, useParams, useRoute } from './core'
 import { useRead } from './content-data'
 import { Panel } from '@/components/panel'
 import { ContentHead, Empty, GridTable, Notice } from './content-ui'
-import { resolveNamedItem } from './content-split-logic'
+import { luopanStayHash, resolveNamedItem } from './content-split-logic'
 import { paneItemClass, paneSticky, paneStickyNotice } from './split-layout'
 import {
   BACKFILL_LOST_HINT,
@@ -189,7 +189,12 @@ export function LuopanContent() {
   }, [data])
 
   useEffect(() => {
-    luopanLeave.stay = '#/baoluo/luopan'
+    const syncStay = () => {
+      luopanLeave.stay = luopanStayHash(location.hash)
+    }
+    syncStay()
+    window.addEventListener('hashchange', syncStay)
+    return () => window.removeEventListener('hashchange', syncStay)
   }, [route])
 
   useEffect(() => {
@@ -528,15 +533,15 @@ export function LuopanContent() {
         <Notice>有未保存的收件人修改。离开本页前请先保存或撤销。</Notice>
       )}
       {luopan?.enabled && (
-        <div className='grid items-start gap-4 lg:grid-cols-[240px_minmax(0,1fr)]'>
-          <Panel className={'p-2 ' + stickyClass}>
+        <div className='grid min-w-0 items-start gap-4 lg:grid-cols-[240px_minmax(0,1fr)]'>
+          <Panel className={'min-w-0 p-2 ' + stickyClass}>
             <div className='mb-1 flex items-center justify-between px-3 py-2'>
               <h2 className='text-sm font-semibold'>线路</h2>
               <span className='text-xs text-muted-foreground tabular-nums'>
                 {luopan.lanes.length}
               </span>
             </div>
-            <div className='flex gap-1 overflow-x-auto lg:block lg:space-y-0.5'>
+            <div className='flex max-w-full min-w-0 gap-1 overflow-x-auto lg:block lg:space-y-0.5'>
               {luopan.lanes.map((lane) => {
                 const draft =
                   drafts[lane.name] || cloneRecipients(lane.recipients)
@@ -571,7 +576,7 @@ export function LuopanContent() {
             </div>
           </Panel>
           {!selectedLane ? (
-            <Panel className='p-4'>
+            <Panel className='min-w-0 p-4'>
               <Empty>暂无报告线路</Empty>
             </Panel>
           ) : (
@@ -597,7 +602,7 @@ export function LuopanContent() {
               return (
                 <Panel
                   className={
-                    'overflow-hidden ' +
+                    'min-w-0 overflow-hidden ' +
                     stickyClass +
                     ' lg:overflow-y-auto'
                   }
