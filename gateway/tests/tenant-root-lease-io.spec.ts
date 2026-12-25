@@ -28,7 +28,7 @@ vi.mock('node:fs', async importOriginal => {
       return value
     },
     lstatSync(path: import('node:fs').PathLike) {
-      if (fault.cleanupStat && String(path).endsWith('.gateway-owner.lock')) throw new Error('injected cleanup verification failure')
+      if (fault.cleanupStat && String(path).endsWith('.gateway-owner.lock') && fs.existsSync(path)) throw new Error('injected cleanup verification failure')
       return fs.lstatSync(path, { bigint: true })
     },
   }

@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beginStopHold, readStopHolds } from '../src/luopan-holds.ts'
+import { beginStopHold, readStopHolds, recordJobAttachment, tenantJobName } from '../src/luopan-holds.ts'
 import { expect, it } from 'vitest'
-import { observeWindowsTenantJob } from '../src/windows-tenant-job.ts'
+import { isPreviousJobGone, observeWindowsTenantJob } from '../src/windows-tenant-job.ts'
 
 it.runIf(process.platform === 'win32')('keeps a durable empty-Job receipt when the IPC owner disappears', async () => {
   const root = mkdtempSync(join(tmpdir(), 'gateway-owner-loss-'))
@@ -52,6 +52,9 @@ it.runIf(process.platform === 'win32')('pins one runner, rejects an unrelated pr
     const [reply] = await Promise.race([once(child, 'message'), exited])
     expect(reply).toMatchObject({ count: 1, error: expect.stringContaining('already exists') })
     expect(() => observeWindowsTenantJob(name, process.pid)).toThrow(/outside/)
+    expect(isPreviousJobGone(name, child.pid!)).toBe(false)
+    // An absent PID alone is not evidence while the attached Job is occupied.
+    expect(isPreviousJobGone(name, 0x7fffffff)).toBe(false)
     const observer = observeWindowsTenantJob(name, child.pid!)
     try {
       expect(observer.runnerExited()).toBe(false)
@@ -64,5 +67,22 @@ it.runIf(process.platform === 'win32')('pins one runner, rejects an unrelated pr
   } finally {
     if (child.connected) child.disconnect()
     await exited
+  }
+})
+
+it.runIf(process.platform === 'win32')('does not adopt legacy or altered stop generations as observed Jobs', () => {
+  const root = mkdtempSync(join(tmpdir(), 'gateway-job-binding-'))
+  const tenants = join(root, 'tenants')
+  const id = beginStopHold(tenants, 'alpha', process.pid)
+  const initial = readStopHolds(tenants)[0]!
+  expect(initial.jobName).toBeUndefined()
+  expect(() => recordJobAttachment(tenants, 'alpha', id, process.pid, 'stale')).toThrow()
+  recordJobAttachment(tenants, 'alpha', id, process.pid, initial.version)
+  expect(readStopHolds(tenants)[0]?.jobName).toBe(tenantJobName(initial.version))
+  const file = join(root, '.tenants-luopan-unconfirmed-stops', 'alpha.json')
+  const original = JSON.parse(readFileSync(file, 'utf8'))
+  for (const changed of [{ pid: process.pid + 1 }, { id: randomUUID() }, { jobHost: 'other-' + original.jobHost }]) {
+    writeFileSync(file, JSON.stringify({ ...original, ...changed }))
+    expect(readStopHolds(tenants)[0]).toMatchObject({ state: 'damaged', pid: null })
   }
 })

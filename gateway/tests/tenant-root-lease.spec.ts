@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { createServer as createHttpServer } from 'node:http'
 import { EventEmitter } from 'node:events'
@@ -193,7 +193,7 @@ it('rejects a competing CLI before it can recreate a shared secret', async () =>
   }
 }, 15_000)
 
-it('retains root ownership after an unclean Gateway exit until verified manual archival', async () => {
+it('recovers a verified Windows owner after an unclean exit and retains non-Windows locks', async () => {
   const root = mkdtempSync(join(tmpdir(), 'gateway-root-crash-'))
   const tenantRoot = join(root, 'tenants')
   const module = pathToFileURL(resolve('src/server.ts')).href
@@ -205,14 +205,31 @@ it('retains root ownership after an unclean Gateway exit until verified manual a
     expect((await message(first)).ok).toBe(true)
     const exited = new Promise<void>(resolveExit => first.once('exit', () => resolveExit()))
     first.kill('SIGKILL'); await exited
-    const blocked = start()
-    expect((await message(blocked)).ok).toBe(false)
-    renameSync(join(tenantRoot, '.gateway-owner.lock'), join(tenantRoot, '.gateway-owner.verified-archive'))
+    if (process.platform !== 'win32') {
+      const blocked = start()
+      expect((await message(blocked)).ok).toBe(false)
+      renameSync(join(tenantRoot, '.gateway-owner.lock'), join(tenantRoot, '.gateway-owner.verified-archive'))
+    }
     const restarted = start()
     try {
       expect((await message(restarted)).ok).toBe(true)
+      if (process.platform === 'win32') {
+        expect(readdirSync(tenantRoot).filter(name => name.endsWith('.archived'))).toHaveLength(1)
+      }
       const stopped = new Promise<void>(resolveExit => restarted.once('exit', () => resolveExit()))
       restarted.send('stop'); await stopped
     } finally { if (restarted.exitCode === null) restarted.kill() }
   } finally { if (first.exitCode === null) first.kill() }
 }, 15_000)
+
+
+it.runIf(process.platform === 'win32')('retains legacy and corrupt Windows owner records', () => {
+  for (const contents of ['{"id":"legacy","pid":123}', '{broken', '{"version":2,"pid":0}']) {
+    const root = mkdtempSync(join(tmpdir(), 'gateway-owner-legacy-'))
+    const lock = join(root, '.gateway-owner.lock')
+    writeFileSync(lock, contents)
+    expect(() => acquireTenantRoot(root)).toThrow(/EEXIST/)
+    expect(readFileSync(lock, 'utf8')).toBe(contents)
+    expect(readdirSync(root).filter(name => name.endsWith('.archived'))).toEqual([])
+  }
+})

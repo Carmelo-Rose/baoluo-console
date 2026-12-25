@@ -33,6 +33,7 @@ import { loadUsers } from './users.ts'
 import { assignNewTenantDefault, tenantDeploymentsFile } from './admin-model-deployments.ts'
 import { isConversationModel, resolveTenantLaunch } from './tenant-deployments.ts'
 import { closeFrame, SERVICE_RESTART_CLOSE_CODE } from './ws-close.ts'
+import { isPreviousJobGone } from './windows-tenant-job.ts'
 import { appendRecoveryAudit } from './admin-audit.ts'
 import { beginStopHold, canonicalTenantRoot, confirmStopHold, endStopHold, hasLuopanHold, luopanHoldUsers, readStopHolds, updateStopPid } from './luopan-holds.ts'
 
@@ -554,11 +555,17 @@ export class Supervisor {
         if (current?.id !== hold.id || current.pid !== hold.pid || (gate.observed && !current.jobDrained)) return
         hold = current
       }
-      if (hold?.confirmed !== true) return
+      // Only a replacement gateway can take this path. Never override an
+      // in-flight stop or manufacture an observer receipt after tree kill.
+      const recoveredJob = !hold.confirmed && !gate && !this.stopIds.has(user) && this.validateRoot !== undefined &&
+        hold.jobName !== undefined && hold.pid !== null && isPreviousJobGone(hold.jobName, hold.pid)
+      if (!hold.confirmed && !recoveredJob) return
       const { id, version, jobDrained } = hold
       endStopHold(this.config.tenantRoot, user, id, () => {
         appendRecoveryAudit(this.config, { actor: 'gateway', action: 'luopan.recovery', target: user,
-          summary: JSON.stringify({ stopId: id, version, treeEvidence: jobDrained ? 'original runner handle signalled and Windows Job empty' : 'same-generation graceful runner report and runner exit' }) })
+          summary: JSON.stringify({ stopId: id, version, treeEvidence: recoveredJob
+            ? 'replacement gateway verified original runner absent and attached Windows Job empty or gone'
+            : jobDrained ? 'original runner handle signalled and Windows Job empty' : 'same-generation graceful runner report and runner exit' }) })
       }, version, true)
       this.quiescing.delete(user)
       if (this.stopIds.get(user) === id) this.stopIds.delete(user)
@@ -1090,7 +1097,7 @@ export class Supervisor {
       this.assertRootIdentity()
       if (this.stopped) throw new Error('gateway: shutting down')
       for (const hold of readStopHolds(this.config.tenantRoot)) {
-        if (hold.user !== user && hold.confirmed === true) await this.recoverConfirmedStop(hold.user)
+        if (hold.user !== user && (hold.confirmed || hold.jobName)) await this.recoverConfirmedStop(hold.user)
       }
       this.assertRootIdentity()
       if (this.stopped) throw new Error('gateway: shutting down')
