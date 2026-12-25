@@ -115,7 +115,7 @@ export function MemberPermissions({
                 <StatusTag>{displayRoleName(role.name)}</StatusTag>
                 {role.isAdmin && <StatusTag>业务管理员</StatusTag>}
               </div>
-              <div className='divide-y rounded-lg border'>
+              <div className='divide-y overflow-hidden rounded-lg border border-card-border'>
                 {data.features.map((feature) => {
                   const state = role.featureStates[feature.id]
                   const enabled = state?.enabled ?? true
@@ -181,7 +181,7 @@ export function MemberPermissions({
                   role.entitlementSources.allowSources[axis.key] ||
                   role.entitlementSources.dailyLimitSources[axis.key]
                 return (
-                  <div key={axis.key} className='rounded-lg border p-3'>
+                  <div key={axis.key} className='rounded-lg bg-surface-sunken p-3'>
                     <div className='flex flex-wrap items-center justify-between gap-2'>
                       <span className='text-sm font-medium'>
                         {axis.moduleNameZh} · {axis.axisNameZh}

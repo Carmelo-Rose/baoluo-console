@@ -88,7 +88,7 @@ export function GridTable({
         }
       >
         <thead>
-          <tr className='border-b bg-surface-sunken text-muted-foreground'>
+          <tr className='border-b border-table-head-border bg-surface-sunken text-muted-foreground'>
             {headers.map((h, index) => (
               <th
                 key={index}

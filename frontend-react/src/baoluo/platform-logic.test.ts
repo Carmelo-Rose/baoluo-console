@@ -15,6 +15,8 @@ import {
   publishBlocked,
   reorderRoute,
   selectionValidationMessage,
+  tenantConfigLabel,
+  tenantMatchesPermissionFilter,
   validateAdminPassword,
   validateAdminUsername,
   validateProviderForm,
@@ -144,6 +146,38 @@ describe('model draft and selection rules', () => {
     expect(conflictRefreshMessage()).toContain('刷新')
     expect(maskSavedSecret(true)).toBe('••••••••')
     expect(maskSavedSecret(true)).not.toContain('sk-')
+  })
+  it('filters tenant conversation permissions by authorization and custom overrides', () => {
+    expect(tenantMatchesPermissionFilter(undefined, 'all')).toBe(true)
+    expect(tenantMatchesPermissionFilter(undefined, 'authorized')).toBe(false)
+    expect(
+      tenantMatchesPermissionFilter(
+        { models: null, defaultModel: null },
+        'authorized'
+      )
+    ).toBe(true)
+    expect(
+      tenantMatchesPermissionFilter(
+        { models: null, defaultModel: null },
+        'custom'
+      )
+    ).toBe(false)
+    expect(
+      tenantMatchesPermissionFilter(
+        { models: [], defaultModel: null },
+        'custom'
+      )
+    ).toBe(true)
+    expect(tenantConfigLabel(undefined)).toBe('—')
+    expect(tenantConfigLabel({ models: null, defaultModel: null })).toBe(
+      '跟随全局'
+    )
+    expect(
+      tenantConfigLabel({
+        models: [{ provider: 'demo', model: 'a' }],
+        defaultModel: null,
+      })
+    ).toBe('单独配置 1 个')
   })
   it('keeps model slot titles separate from helper notes', () => {
     const slot = MODEL_SLOTS.find((item) => item.id === 'productAngle')

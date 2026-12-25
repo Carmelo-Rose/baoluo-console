@@ -508,7 +508,7 @@ function ConsumptionStats() {
               <Card key={title} className='gap-2 py-4'>
                 <CardHeader>
                   <CardDescription>{title}</CardDescription>
-                  <CardTitle className='text-2xl tabular-nums'>{value}</CardTitle>
+                  <CardTitle className='text-2xl font-semibold tabular-nums'>{value}</CardTitle>
                 </CardHeader>
                 <CardContent className='text-xs text-muted-foreground'>
                   {note}

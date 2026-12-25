@@ -87,7 +87,7 @@ function MenuPicker({
         仅控制侧栏显示，不限制访问。不勾选为空菜单
       </p>
       {!allMenus && (
-        <div className='space-y-3 rounded-md border p-3'>
+        <div className='space-y-3 rounded-lg bg-surface-sunken p-3'>
           {menuCatalog.map((group) => (
             <div key={group.id} className='space-y-2'>
               <div className='text-sm font-medium'>{group.title || '首页'}</div>
@@ -330,9 +330,9 @@ export function AdminPage() {
           {error}
         </p>
       )}
-      <Card>
-        <CardContent className='space-y-4'>
-          <div className='flex flex-wrap gap-2'>
+      <Card className='gap-0 overflow-hidden py-0'>
+        <CardContent className='space-y-0 px-0'>
+          <div className='flex flex-wrap gap-2 border-b border-border px-4 py-3'>
             <Input
               className='max-w-xs'
               aria-label='搜索账号'

@@ -1,13 +1,6 @@
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import { StatusTag } from '@/components/status-tag'
 import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   Collapsible,
@@ -42,13 +35,13 @@ function GroupHeader({
   onClear: () => void
 }) {
   return (
-    <div className='flex flex-wrap items-center justify-between gap-2'>
-      <CollapsibleTrigger className='flex min-w-0 items-center gap-2 text-start'>
+    <div className='flex flex-wrap items-center justify-between gap-2 bg-surface-sunken px-3 py-2'>
+      <CollapsibleTrigger className='flex min-w-0 items-center gap-2 text-start text-sm font-medium'>
         <ChevronDown className='size-4 shrink-0 text-muted-foreground transition-transform [[data-state=closed]_&]:-rotate-90' />
-        <span className='font-medium'>{title}</span>
-        <StatusTag>
+        <span>{title}</span>
+        <span className='text-xs font-normal text-muted-foreground tabular-nums'>
           已选 {selected}/{total}
-        </StatusTag>
+        </span>
       </CollapsibleTrigger>
       <div className='flex gap-1'>
         <Button
@@ -109,11 +102,7 @@ export function RolesPermissionPanels({
   const quotaGroups = groupQuotaKeys(roles.catalog.keys)
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>权限配置</CardTitle>
-      </CardHeader>
-      <CardContent>
+    <div>
         <Tabs value={tab} onValueChange={setTab} className='space-y-3'>
           <TabsList>
             <TabsTrigger value='features'>功能权限</TabsTrigger>
@@ -131,7 +120,7 @@ export function RolesPermissionPanels({
                 <Collapsible
                   key={group.id}
                   defaultOpen
-                  className='rounded-lg border p-3'
+                  className='overflow-hidden rounded-lg border border-card-border'
                 >
                   <GroupHeader
                     title={group.title}
@@ -151,7 +140,7 @@ export function RolesPermissionPanels({
                       )
                     }
                   />
-                  <CollapsibleContent className='mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3'>
+                  <CollapsibleContent className='grid gap-1 p-2 sm:grid-cols-2 xl:grid-cols-3'>
                     {group.items.map((feature) => {
                       const state = role.featureStates[feature.id]
                       const enabled = featureEnabled(
@@ -162,10 +151,17 @@ export function RolesPermissionPanels({
                       return (
                         <div
                           key={feature.id}
-                          className='flex items-start justify-between gap-2 rounded-md border bg-muted/20 p-2.5'
+                          className='flex items-start justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-accent'
                         >
                           <div className='min-w-0'>
-                            <div className='text-sm font-medium'>
+                            <div
+                              className={
+                                'text-sm font-medium ' +
+                                (enabled
+                                  ? 'text-foreground'
+                                  : 'text-muted-foreground')
+                              }
+                            >
                               {feature.name}
                             </div>
                             <p className='line-clamp-2 text-xs text-muted-foreground'>
@@ -214,7 +210,7 @@ export function RolesPermissionPanels({
                   <Collapsible
                     key={group.id}
                     defaultOpen
-                    className='rounded-lg border p-3'
+                    className='overflow-hidden rounded-lg border border-card-border'
                   >
                     <GroupHeader
                       title={group.title}
@@ -234,14 +230,14 @@ export function RolesPermissionPanels({
                         })
                       }
                     />
-                    <CollapsibleContent className='mt-3 grid gap-2 lg:grid-cols-2'>
+                    <CollapsibleContent className='grid gap-1 p-2 lg:grid-cols-2'>
                       {group.items.map((entry) => {
                         const unrestricted =
                           quota.allow[entry.key] === undefined
                         return (
                           <div
                             key={entry.key}
-                            className='space-y-2 rounded-md border bg-muted/20 p-2.5'
+                            className='space-y-2 rounded-md px-2 py-1.5 hover:bg-accent'
                           >
                             <div className='flex items-start justify-between gap-2'>
                               <div className='min-w-0'>
@@ -450,7 +446,6 @@ export function RolesPermissionPanels({
             )}
           </TabsContent>
         </Tabs>
-      </CardContent>
-    </Card>
+    </div>
   )
 }

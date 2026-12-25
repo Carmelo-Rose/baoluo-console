@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { go, setParams, useConsole, useParams } from '@/baoluo/core'
 import {
-  Activity,
   ArrowRight,
+  ChevronRight,
   CircleAlert,
-  ClipboardList,
-  Image,
   Megaphone,
   RefreshCw,
   Server,
@@ -23,13 +21,11 @@ import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageHeader } from '@/components/page-header'
-import { HomeTenantStatus } from './home-tenant-status'
 import { TenantStatusPage } from './ops'
 import { summarizeTenantStatus } from './tenant-status'
 
@@ -283,8 +279,6 @@ export function HomePage() {
     {
       label: '活跃成员',
       value: active,
-      hint: '',
-      Icon: UsersRound,
       path: '/baoluo/usage?usageRange=7&usageView=activity',
     },
     {
@@ -292,40 +286,37 @@ export function HomePage() {
       value: fullPeriod
         ? days.reduce((sum, day) => sum + (day.count || 0), 0)
         : null,
-      hint: '',
-      Icon: Image,
       path: '/baoluo/usage?usageRange=7&usageView=output',
     },
     {
       label: '运行项目',
       value: running,
-      hint: '',
-      Icon: Server,
       path: '/projects',
     },
     {
       label: '待处理',
       value: pendingKnown ? pending : null,
-      hint: '',
-      Icon: ClipboardList,
       path: '/overview?view=tasks',
     },
   ]
+  const weekTotal = fullPeriod
+    ? days.reduce((sum, day) => sum + (day.count || 0), 0)
+    : null
 
   const renderActivity = (limit: number) =>
     activity.length ? (
-      <div className='space-y-6'>
+      <div className='divide-y divide-border'>
         {activity.slice(0, limit).map((row, index) => (
-          <div className='flex items-center gap-4' key={`${row.time}-${index}`}>
-            <div className='flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground'>
-              <Activity className='size-4' />
-            </div>
-            <div className='min-w-0 flex-1 space-y-1'>
-              <p className='truncate text-sm leading-none font-medium'>
+          <div
+            className='flex items-center justify-between gap-3 py-2'
+            key={`${row.time}-${index}`}
+          >
+            <div className='min-w-0'>
+              <p className='truncate text-sm font-medium'>
                 {row.action}
                 {row.target ? ` · ${row.target}` : ''}
               </p>
-              <p className='truncate text-sm text-muted-foreground'>
+              <p className='truncate text-xs text-muted-foreground'>
                 {row.actor || '系统'}
               </p>
             </div>
@@ -339,7 +330,7 @@ export function HomePage() {
         ))}
       </div>
     ) : (
-      <p className='py-8 text-sm text-muted-foreground'>
+      <p className='py-4 text-sm text-muted-foreground'>
         {errors.audit || errors.operations
           ? '部分操作记录暂时无法读取'
           : '暂无近期动态'}
@@ -351,7 +342,12 @@ export function HomePage() {
       <PageHeader
         title='工作台'
         actions={
-          <Button size='sm' onClick={() => void reload()} disabled={refreshing}>
+          <Button
+            size='sm'
+            variant='outline'
+            onClick={() => void reload()}
+            disabled={refreshing}
+          >
             <RefreshCw className={refreshing ? 'animate-spin' : ''} />
             刷新
           </Button>
@@ -380,27 +376,22 @@ export function HomePage() {
           </TabsList>
         </div>
         <TabsContent value='overview' className='space-y-4'>
-          <HomeTenantStatus />
           <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
-            {stats.map(({ label, value, hint, Icon, path }) => (
-              <Card key={label} className='relative gap-6'>
-                <CardHeader className='flex flex-row items-center justify-between space-y-0 pb-2'>
-                  <CardTitle className='text-sm font-medium'>{label}</CardTitle>
-                  <Icon className='size-4 text-muted-foreground' />
+            {stats.map(({ label, value, path }) => (
+              <Card key={label} className='relative gap-2 py-4'>
+                <CardHeader className='space-y-0 pb-0'>
+                  <CardTitle className='text-sm font-medium text-muted-foreground'>
+                    {label}
+                  </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className='text-2xl font-bold'>
+                  <div className='text-[32px] leading-9 font-semibold tabular-nums text-foreground'>
                     {value === null ? '—' : number(value)}
                   </div>
-                  {value === null ? (
-                    <p className='text-xs text-muted-foreground'>数据暂不可用</p>
-                  ) : hint ? (
-                    <p className='text-xs text-muted-foreground'>{hint}</p>
-                  ) : null}
                 </CardContent>
                 {(path.startsWith('/overview') || can(path)) && (
                   <button
-                    className='absolute inset-0 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring'
+                    className='absolute inset-0 rounded-xl hover:border-control-border focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring'
                     aria-label={`查看${label}`}
                     onClick={() => go(path)}
                   />
@@ -408,29 +399,34 @@ export function HomePage() {
               </Card>
             ))}
           </div>
-          <div className='grid grid-cols-1 gap-4 lg:grid-cols-7'>
-            <Card className='col-span-1 lg:col-span-4'>
-              <CardHeader>
-                <CardTitle>每日成功出图</CardTitle>
-                <CardDescription>
-                  近 7 天
-                  {report &&
-                    ` · 扫描于 ${new Date(report.generatedAt + 8 * 3600000).toISOString().slice(0, 10)}`}
-                </CardDescription>
+          <div className='grid grid-cols-1 gap-4 lg:grid-cols-12'>
+            <Card className='gap-4 py-5 lg:col-span-7'>
+              <CardHeader className='flex flex-row items-center justify-between space-y-0'>
+                <CardTitle className='text-base font-semibold'>
+                  每日成功出图
+                </CardTitle>
+                <div className='flex items-baseline gap-2'>
+                  <span className='text-xs text-muted-foreground'>近 7 天</span>
+                  {weekTotal !== null && (
+                    <span className='text-lg font-semibold tabular-nums'>
+                      {number(weekTotal)}
+                    </span>
+                  )}
+                </div>
               </CardHeader>
-              <CardContent className='ps-2'>
+              <CardContent className='px-4 pb-4'>
                 {report ? (
-                  <ResponsiveContainer width='100%' height={350}>
+                  <ResponsiveContainer width='100%' height={300}>
                     <BarChart data={days} accessibilityLayer>
                       <XAxis
                         dataKey='label'
-                        stroke='#888888'
+                        stroke='var(--muted-foreground)'
                         fontSize={12}
                         tickLine={false}
                         axisLine={false}
                       />
                       <YAxis
-                        stroke='#888888'
+                        stroke='var(--muted-foreground)'
                         fontSize={12}
                         tickLine={false}
                         axisLine={false}
@@ -449,25 +445,63 @@ export function HomePage() {
                     </BarChart>
                   </ResponsiveContainer>
                 ) : (
-                  <div className='flex h-[350px] items-center justify-center text-sm text-muted-foreground'>
+                  <div className='flex h-[300px] items-center justify-center text-sm text-muted-foreground'>
                     使用统计暂不可用
                   </div>
                 )}
               </CardContent>
             </Card>
-            <Card className='col-span-1 lg:col-span-3'>
-              <CardHeader>
-                <CardTitle>近期动态</CardTitle>
-              </CardHeader>
-              <CardContent className='space-y-6'>
-                {renderActivity(5)}
+            <Card className='gap-3 py-5 lg:col-span-5'>
+              <CardHeader className='flex flex-row items-center justify-between space-y-0'>
+                <CardTitle className='text-base font-semibold'>
+                  待办与近期动态
+                </CardTitle>
                 <Button
                   variant='ghost'
                   size='sm'
-                  onClick={() => setParams({ view: 'activity' })}
+                  onClick={() => setParams({ view: 'tasks' })}
                 >
-                  查看动态 <ArrowRight />
+                  全部
                 </Button>
+              </CardHeader>
+              <CardContent className='space-y-3'>
+                {taskItems.length ? (
+                  <div className='divide-y divide-border'>
+                    {taskItems.slice(0, 3).map(({ title, count, path }) => (
+                      <button
+                        key={title}
+                        type='button'
+                        className='flex w-full items-center justify-between gap-3 py-2 text-left hover:bg-accent'
+                        onClick={() => go(path)}
+                      >
+                        <span className='text-sm'>{title}</span>
+                        <span className='flex items-center gap-2'>
+                          <span className='font-semibold tabular-nums'>
+                            {count}
+                          </span>
+                          <ChevronRight className='size-4 text-muted-foreground' />
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className='py-2 text-sm text-muted-foreground'>
+                    当前没有待处理事项
+                  </p>
+                )}
+                <div className='border-t border-border pt-3'>
+                  <div className='mb-1 flex items-center justify-between'>
+                    <div className='text-sm font-medium'>近期动态</div>
+                    <Button
+                      variant='ghost'
+                      size='sm'
+                      onClick={() => setParams({ view: 'activity' })}
+                    >
+                      查看动态
+                    </Button>
+                  </div>
+                  {renderActivity(5)}
+                </div>
               </CardContent>
             </Card>
           </div>
@@ -482,15 +516,12 @@ export function HomePage() {
             <CardHeader>
               <CardTitle>待办事项</CardTitle>
             </CardHeader>
-            <CardContent className='space-y-4'>
-              {taskItems.map(({ title, detail, count, path, Icon }) => (
+            <CardContent className='divide-y divide-border'>
+              {taskItems.map(({ title, detail, count, path }) => (
                 <div
                   key={title}
-                  className='flex items-center gap-4 rounded-lg border p-4'
+                  className='flex items-center gap-4 py-3'
                 >
-                  <div className='flex size-9 shrink-0 items-center justify-center rounded-full bg-muted'>
-                    <Icon className='size-4' />
-                  </div>
                   <div className='min-w-0 flex-1'>
                     <p className='text-sm font-medium'>
                       {title} · {count}
@@ -534,7 +565,7 @@ export function HomePage() {
             <CardHeader>
               <CardTitle>近期动态</CardTitle>
             </CardHeader>
-            <CardContent className='space-y-6'>
+            <CardContent className='space-y-4'>
               {renderActivity(30)}
               {can('/baoluo/audit') && (
                 <Button

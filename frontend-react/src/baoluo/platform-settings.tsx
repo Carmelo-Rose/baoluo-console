@@ -284,10 +284,11 @@ export function SettingsPage() {
                   尚未配置模型供应商
                 </p>
               ) : (
-                (s.modelProviders ?? []).map((provider) => (
+                <div className='divide-y divide-border'>
+                {(s.modelProviders ?? []).map((provider) => (
                   <div
                     key={provider.id}
-                    className='flex flex-wrap items-center justify-between gap-3 rounded-md border p-3'
+                    className='flex flex-wrap items-center justify-between gap-3 py-3'
                   >
                     <div className='min-w-0'>
                       <div className='font-medium'>{provider.name}</div>
@@ -313,7 +314,8 @@ export function SettingsPage() {
                       </Button>
                     </div>
                   </div>
-                ))
+                ))}
+                </div>
               )}
             </CardContent>
           </Card>
@@ -370,7 +372,7 @@ export function SettingsPage() {
                 )}
               </div>
               {s.template.summary && (
-                <div className='rounded-md border p-3 text-xs text-muted-foreground'>
+                <div className='rounded-md bg-surface-sunken p-3 text-xs text-muted-foreground'>
                   <p>
                     会复制：{s.template.summary.copied.join('、') || '空目录'}
                   </p>
@@ -444,7 +446,7 @@ export function SettingsPage() {
                 只读（改配置并重启生效）
               </p>
               {runtime.length ? (
-                <dl className='divide-y rounded-md border'>
+                <dl className='divide-y'>
                   {runtime.map(([label, value]) => (
                     <div
                       key={label}

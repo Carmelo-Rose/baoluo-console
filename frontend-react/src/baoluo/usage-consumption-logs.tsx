@@ -177,7 +177,7 @@ export function ConsumptionLogs() {
           <CardDescription>每日采集</CardDescription>
         </CardHeader>
         <CardContent className='space-y-4'>
-          <div className='flex flex-wrap items-center gap-2'>
+          <div className='flex flex-wrap items-center gap-2 border-b border-border pb-3'>
             <Input
               type='date'
               aria-label='开始日期'

@@ -18,13 +18,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DataPagination } from '@/components/data-pagination'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
@@ -233,7 +227,7 @@ export function MembersPage() {
               <button
                 key={title}
                 type='button'
-                className={`rounded-xl border bg-card p-4 text-start shadow-xs transition-colors hover:bg-muted/50 ${status === filter && filter ? 'border-primary/50' : ''}`}
+                className={`rounded-xl border bg-card p-4 text-start shadow-xs transition-colors hover:bg-muted/50 ${status === filter && filter ? 'border-primary/40 bg-selected' : ''}`}
                 onClick={() =>
                   changeFilter({
                     status: filter === 'stale' ? '' : filter,
@@ -246,7 +240,7 @@ export function MembersPage() {
                     {title}
                   </span>
                   <Icon
-                    className={`size-4 ${filter === 'stale' && count ? 'text-amber-600' : 'text-muted-foreground'}`}
+                    className={`size-4 ${filter === 'stale' && count ? 'text-warning' : 'text-muted-foreground'}`}
                   />
                 </div>
                 <div className='mt-2 text-2xl font-semibold tabular-nums'>
@@ -281,13 +275,9 @@ export function MembersPage() {
               </Button>
             </div>
           )}
-          <Card className='gap-0'>
-            <CardHeader>
-              <CardTitle>成员列表</CardTitle>
-              <CardDescription>共 {users.length} 位成员</CardDescription>
-            </CardHeader>
-            <CardContent className='space-y-4'>
-              <div className='flex flex-wrap items-center gap-2'>
+          <Card className='gap-0 overflow-hidden py-0'>
+            <CardContent className='space-y-0 px-0'>
+              <div className='flex flex-wrap items-center gap-2 border-b border-border px-4 py-3'>
                 <div className='relative min-w-48 flex-1 sm:max-w-xs'>
                   <Search className='absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground' />
                   <Input
@@ -342,9 +332,12 @@ export function MembersPage() {
                     清除筛选
                   </Button>
                 )}
+                <span className='ms-auto text-xs text-muted-foreground'>
+                  共 {users.length} 位成员
+                </span>
               </div>
               {selected.length > 0 && (
-                <div className='flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 p-2'>
+                <div className='mx-4 mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-surface-sunken p-2'>
                   <span className='me-2 text-sm'>
                     已选 {selected.length} 人
                   </span>
@@ -390,7 +383,7 @@ export function MembersPage() {
                   </Button>
                 </div>
               )}
-              <div className='overflow-x-auto rounded-lg border'>
+              <div className='overflow-x-auto'>
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -488,7 +481,7 @@ export function MembersPage() {
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <Button
-                                variant='ghost'
+                                variant='outline'
                                 size='icon'
                                 aria-label={user.name + ' 的更多操作'}
                               >
@@ -560,6 +553,7 @@ export function MembersPage() {
                   </TableBody>
                 </Table>
               </div>
+              <div className='px-4 py-3'>
               <DataPagination
                 total={filtered.length}
                 page={currentPage}
@@ -570,6 +564,7 @@ export function MembersPage() {
                   updateParams({ page: '' })
                 }}
               />
+              </div>
             </CardContent>
           </Card>
           {gateway === null && errors.gateway && (
