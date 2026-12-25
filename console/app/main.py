@@ -22,6 +22,7 @@ from .routes.test_models import router as test_models_router
 from .routes.admin_routes import router as admin_router
 from .routes.usage_routes import router as usage_router
 from .usage import scanner as usage_scanner
+from .usage_analytics import service as usage_analytics_service
 from .routes.grsai_routes import router as grsai_router
 from .grsai import service as grsai_service
 from .routes.ws import router as ws_router
@@ -74,15 +75,16 @@ async def lifespan(app: FastAPI):
     reap_task = asyncio.create_task(hub.reap_stale_agents())
     watch_task = asyncio.create_task(_watch_registry_mtime())
     usage_task = asyncio.create_task(usage_scanner.loop())
+    analytics_task = asyncio.create_task(usage_analytics_service.loop())
     grsai_task = asyncio.create_task(grsai_service.loop())
     checks_task = asyncio.create_task(proxy_health.run_checks_loop())
     egress_task = asyncio.create_task(proxy_health.run_egress_loop())
     try:
         yield
     finally:
-        for task in (reap_task, watch_task, usage_task, grsai_task, checks_task, egress_task):
+        for task in (reap_task, watch_task, usage_task, analytics_task, grsai_task, checks_task, egress_task):
             task.cancel()
-        for task in (reap_task, watch_task, usage_task, grsai_task, checks_task, egress_task):
+        for task in (reap_task, watch_task, usage_task, analytics_task, grsai_task, checks_task, egress_task):
             try:
                 await task
             except asyncio.CancelledError:
