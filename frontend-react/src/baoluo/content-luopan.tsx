@@ -13,10 +13,12 @@ import {
 import { Input } from '@/components/ui/input'
 import { StatusTag } from '@/components/status-tag'
 import type { Lane, Recipient, Settings } from '../../../frontend/src/types'
-import { ApiError, send, useRoute } from './core'
+import { ApiError, send, setParams, useParams, useRoute } from './core'
 import { useRead } from './content-data'
 import { Panel } from '@/components/panel'
-import { ContentHead, Empty, GridTable, Metrics, Notice } from './content-ui'
+import { ContentHead, Empty, GridTable, Notice } from './content-ui'
+import { luopanStayHash, resolveNamedItem } from './content-split-logic'
+import { paneItemClass, paneSticky, paneStickyNotice } from './split-layout'
 import {
   BACKFILL_LOST_HINT,
   DEFAULT_WORKSPACE,
@@ -114,6 +116,7 @@ if (typeof window !== 'undefined') {
 
 export function LuopanContent() {
   const route = useRoute()
+  const params = useParams()
   const { data, error, loading, refresh } = useRead<Settings>(
     '/api/baoluo/settings'
   )
@@ -186,7 +189,12 @@ export function LuopanContent() {
   }, [data])
 
   useEffect(() => {
-    luopanLeave.stay = '#/baoluo/luopan'
+    const syncStay = () => {
+      luopanLeave.stay = luopanStayHash(location.hash)
+    }
+    syncStay()
+    window.addEventListener('hashchange', syncStay)
+    return () => window.removeEventListener('hashchange', syncStay)
   }, [route])
 
   useEffect(() => {
@@ -495,6 +503,12 @@ export function LuopanContent() {
   }
 
   const luopan = data?.luopan
+  const selectedLane = resolveNamedItem(
+    luopan?.lanes || [],
+    params.get('lane') || '',
+    (item) => item.name
+  )
+  const stickyClass = dirty ? paneStickyNotice : paneSticky
   return (
     <>
       <ContentHead
@@ -519,21 +533,61 @@ export function LuopanContent() {
         <Notice>有未保存的收件人修改。离开本页前请先保存或撤销。</Notice>
       )}
       {luopan?.enabled && (
-        <>
-          <Metrics
-            items={[
-              ['报告线路', luopan.lanes.length],
-              [
-                '收件人配置',
-                luopan.lanes.reduce((n, lane) => n + lane.recipients.length, 0),
-              ],
-            ]}
-          />
-          <div className='grid gap-4'>
-            {luopan.lanes.map((lane) => {
+        <div className='grid min-w-0 items-start gap-4 lg:grid-cols-[240px_minmax(0,1fr)]'>
+          <Panel className={'min-w-0 p-2 ' + stickyClass}>
+            <div className='mb-1 flex items-center justify-between px-3 py-2'>
+              <h2 className='text-sm font-semibold'>线路</h2>
+              <span className='text-xs text-muted-foreground tabular-nums'>
+                {luopan.lanes.length}
+              </span>
+            </div>
+            <div className='flex max-w-full min-w-0 gap-1 overflow-x-auto lg:block lg:space-y-0.5'>
+              {luopan.lanes.map((lane) => {
+                const draft =
+                  drafts[lane.name] || cloneRecipients(lane.recipients)
+                const dirtyLane = laneDirty(draft, bases[lane.name])
+                const active = selectedLane?.name === lane.name
+                return (
+                  <button
+                    key={lane.name}
+                    type='button'
+                    aria-pressed={active}
+                    className={
+                      paneItemClass(active) +
+                      ' min-w-40 shrink-0 lg:min-w-0 lg:shrink'
+                    }
+                    onClick={() => setParams({ lane: lane.name })}
+                  >
+                    <span className='min-w-0 truncate'>{lane.name}</span>
+                    <span className='ms-auto flex items-center gap-1.5'>
+                      {dirtyLane && (
+                        <span
+                          aria-label='未保存'
+                          className='size-1.5 rounded-full bg-warning'
+                        />
+                      )}
+                      <span className='text-xs text-muted-foreground tabular-nums'>
+                        {draft.length}
+                      </span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </Panel>
+          {!selectedLane ? (
+            <Panel className='min-w-0 p-4'>
+              <Empty>暂无报告线路</Empty>
+            </Panel>
+          ) : (
+            (() => {
+              const lane = selectedLane
               const draft = drafts[lane.name] || cloneRecipients(lane.recipients)
               const dirtyLane = laneDirty(draft, bases[lane.name])
-              const eligible = eligibleSavedRecipients(lane.recipients, registered)
+              const eligible = eligibleSavedRecipients(
+                lane.recipients,
+                registered
+              )
               const blocked = backfillBlockReason({
                 lane: lane.name,
                 dirty: dirtyLane,
@@ -542,339 +596,416 @@ export function LuopanContent() {
               const chosen = selected[lane.name] || []
               const preview = previews[lane.name]
               const job = jobs[lane.name]
+              const allChecked =
+                eligible.length > 0 &&
+                eligible.every((row) => chosen.includes(row.user))
               return (
-                <Panel key={lane.name} className='p-4'>
-                  <div className='mb-3 flex flex-wrap items-center gap-2'>
-                    <h2 className='font-semibold'>{lane.name}</h2>
-                    <StatusTag
-                      tone={lane.source === 'console' ? 'success' : 'muted'}
-                    >
-                      {lane.source === 'console' ? '管理台设置' : '配置文件'}
-                    </StatusTag>
-                    {dirtyLane && <StatusTag tone='warning'>未保存</StatusTag>}
+                <Panel
+                  className={
+                    'min-w-0 overflow-hidden ' +
+                    stickyClass +
+                    ' lg:overflow-y-auto'
+                  }
+                >
+                  <div className='flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3'>
+                    <div className='flex min-w-0 flex-wrap items-center gap-2'>
+                      <h2 className='text-base font-semibold'>{lane.name}</h2>
+                      <StatusTag
+                        tone={lane.source === 'console' ? 'success' : 'muted'}
+                      >
+                        {lane.source === 'console' ? '管理台设置' : '配置文件'}
+                      </StatusTag>
+                      {dirtyLane && (
+                        <StatusTag tone='warning'>未保存</StatusTag>
+                      )}
+                    </div>
+                    <div className='flex flex-wrap items-center gap-2'>
+                      <Button
+                        variant='outline'
+                        disabled={!dirtyLane || saving[lane.name]}
+                        onClick={() =>
+                          updateDraft(
+                            lane.name,
+                            JSON.parse(bases[lane.name] || '[]') as Recipient[]
+                          )
+                        }
+                      >
+                        撤销
+                      </Button>
+                      <Button
+                        variant='outline'
+                        disabled={saving[lane.name]}
+                        onClick={() => setRevertLane(lane.name)}
+                      >
+                        回退配置文件
+                      </Button>
+                      <Button
+                        disabled={!dirtyLane || saving[lane.name]}
+                        onClick={() => void saveLane(lane, draft)}
+                      >
+                        {saving[lane.name] ? '保存中' : '保存收件人'}
+                      </Button>
+                    </div>
                   </div>
-                  <p className='mb-3 text-sm text-muted-foreground'>
+                  <p className='px-4 pt-3 text-xs text-muted-foreground'>
                     报告范围 · {lane.scopePrefixes.join('、') || '全部'}
                   </p>
-                  <div className='grid gap-2'>
-                    {draft.map((recipient, index) => (
-                      <div
-                        key={index}
-                        className='grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]'
-                      >
-                        <select
-                          aria-label={`${lane.name} 收件人 ${index + 1}`}
-                          className={selectClass}
-                          value={recipient.user}
-                          onChange={(event) => {
-                            const next = cloneRecipients(draft)
-                            next[index] = {
-                              ...next[index],
-                              user: event.target.value,
-                            }
-                            updateDraft(lane.name, next)
-                          }}
-                        >
-                          <option value=''>选择收件人</option>
-                          {recipient.user &&
-                            !registered.has(recipient.user) && (
-                              <option value={recipient.user}>
-                                {recipient.user}（未注册）
-                              </option>
-                            )}
-                          {(data?.users || []).map((user) => (
-                            <option
-                              key={user.name}
-                              value={user.name}
-                              disabled={draft.some(
-                                (row, rowIndex) =>
-                                  rowIndex !== index && row.user === user.name
-                              )}
+                  <div className='grid gap-4 p-4 xl:grid-cols-2'>
+                    <div>
+                      <h3 className='mb-2 text-sm font-semibold'>收件人</h3>
+                      <div className='grid gap-2'>
+                        {draft.map((recipient, index) => (
+                          <div
+                            key={index}
+                            className='grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2'
+                          >
+                            <select
+                              aria-label={`${lane.name} 收件人 ${index + 1}`}
+                              className={selectClass}
+                              value={recipient.user}
+                              onChange={(event) => {
+                                const next = cloneRecipients(draft)
+                                next[index] = {
+                                  ...next[index],
+                                  user: event.target.value,
+                                }
+                                updateDraft(lane.name, next)
+                              }}
                             >
-                              {userLabel(data?.users, user.name)}
-                            </option>
-                          ))}
-                        </select>
-                        <Input
-                          aria-label={`${lane.name} 工作区 ${index + 1}`}
-                          placeholder='留空使用默认工作区'
-                          value={recipient.workspaceName}
-                          onChange={(event) => {
-                            const next = cloneRecipients(draft)
-                            next[index] = {
-                              ...next[index],
-                              workspaceName: event.target.value,
-                            }
-                            updateDraft(lane.name, next)
-                          }}
-                        />
-                        <Button
-                          variant='destructiveOutline'
-                          onClick={() =>
-                            updateDraft(
-                              lane.name,
-                              draft.filter((_, rowIndex) => rowIndex !== index)
-                            )
-                          }
-                        >
-                          删除
-                        </Button>
+                              <option value=''>选择收件人</option>
+                              {recipient.user &&
+                                !registered.has(recipient.user) && (
+                                  <option value={recipient.user}>
+                                    {recipient.user}（未注册）
+                                  </option>
+                                )}
+                              {(data?.users || []).map((user) => (
+                                <option
+                                  key={user.name}
+                                  value={user.name}
+                                  disabled={draft.some(
+                                    (row, rowIndex) =>
+                                      rowIndex !== index &&
+                                      row.user === user.name
+                                  )}
+                                >
+                                  {userLabel(data?.users, user.name)}
+                                </option>
+                              ))}
+                            </select>
+                            <Input
+                              aria-label={`${lane.name} 工作区 ${index + 1}`}
+                              placeholder='留空使用默认工作区'
+                              value={recipient.workspaceName}
+                              onChange={(event) => {
+                                const next = cloneRecipients(draft)
+                                next[index] = {
+                                  ...next[index],
+                                  workspaceName: event.target.value,
+                                }
+                                updateDraft(lane.name, next)
+                              }}
+                            />
+                            <Button
+                              variant='destructiveOutline'
+                              onClick={() =>
+                                updateDraft(
+                                  lane.name,
+                                  draft.filter(
+                                    (_, rowIndex) => rowIndex !== index
+                                  )
+                                )
+                              }
+                            >
+                              删除
+                            </Button>
+                          </div>
+                        ))}
+                        {!draft.length && (
+                          <Empty>尚无收件人，这条线路的报告不会投递</Empty>
+                        )}
                       </div>
-                    ))}
-                    {!draft.length && (
-                      <Empty>尚无收件人，这条线路的报告不会投递</Empty>
-                    )}
-                  </div>
-                  {laneError[lane.name] && (
-                    <Notice error>{laneError[lane.name]}</Notice>
-                  )}
-                  <div className='mt-3 flex flex-wrap items-center gap-2'>
-                    <Button
-                      variant='outline'
-                      onClick={() =>
-                        updateDraft(lane.name, [
-                          ...draft,
-                          { user: '', workspaceName: DEFAULT_WORKSPACE },
-                        ])
-                      }
-                    >
-                      添加收件人
-                    </Button>
-                    <Button
-                      variant='outline'
-                      disabled={!dirtyLane || saving[lane.name]}
-                      onClick={() =>
-                        updateDraft(
-                          lane.name,
-                          JSON.parse(bases[lane.name] || '[]') as Recipient[]
-                        )
-                      }
-                    >
-                      撤销
-                    </Button>
-                    <Button
-                      disabled={!dirtyLane || saving[lane.name]}
-                      onClick={() => void saveLane(lane, draft)}
-                    >
-                      {saving[lane.name] ? '保存中' : '保存收件人'}
-                    </Button>
-                    <Button
-                      variant='outline'
-                      disabled={saving[lane.name]}
-                      onClick={() => setRevertLane(lane.name)}
-                    >
-                      回退配置文件
-                    </Button>
-                  </div>
-                  {!isPicksLane(lane.name) && (
-                    <div className='mt-5 border-t pt-4'>
-                      <h3 className='mb-1 text-sm font-semibold'>
-                        补发历史报告
-                      </h3>
-                      <p className='mb-3 text-sm text-muted-foreground'>
-                        补发今、昨两天报告（北京时间）
-                      </p>
-                      {blocked && <Notice>{blocked}</Notice>}
-                      <div className='mb-3 flex flex-wrap items-center gap-2'>
-                        <select
-                          aria-label={`${lane.name} 补发收件人`}
-                          className={selectClass}
-                          disabled={
-                            !!blocked ||
-                            backfillBusy[lane.name] ||
-                            previewBusy[lane.name]
-                          }
-                          value={backfillUser[lane.name] || ''}
-                          onChange={(event) => {
-                            setBackfillUser((prev) => ({
-                              ...prev,
-                              [lane.name]: event.target.value,
-                            }))
-                            setPreviews((prev) => ({
-                              ...prev,
-                              [lane.name]: undefined,
-                            }))
-                            setBackfillError((prev) => ({
-                              ...prev,
-                              [lane.name]: '',
-                            }))
-                            if (jobs[lane.name]?.status !== 'running')
-                              setBackfillBusy((prev) => ({
-                                ...prev,
-                                [lane.name]: false,
-                              }))
-                          }}
-                        >
-                          <option value=''>选择收件人</option>
-                          {eligible.map((recipient) => (
-                            <option key={recipient.user} value={recipient.user}>
-                              {userLabel(data?.users, recipient.user)}
-                            </option>
-                          ))}
-                        </select>
+                      {laneError[lane.name] && (
+                        <Notice error>{laneError[lane.name]}</Notice>
+                      )}
+                      <div className='mt-3'>
                         <Button
                           variant='outline'
-                          disabled={
-                            !!blocked ||
-                            !backfillUser[lane.name] ||
-                            backfillBusy[lane.name] ||
-                            previewBusy[lane.name]
+                          size='sm'
+                          onClick={() =>
+                            updateDraft(lane.name, [
+                              ...draft,
+                              { user: '', workspaceName: DEFAULT_WORKSPACE },
+                            ])
                           }
-                          onClick={() => void previewLane(lane)}
                         >
-                          {previewBusy[lane.name]
-                            ? '查询中'
-                            : '查询近两天报告'}
+                          添加收件人
                         </Button>
                       </div>
-                      {preview && (
-                        <div className='mb-3 rounded-md bg-surface-sunken p-3 text-sm'>
-                          <p>
-                            {userLabel(data?.users, preview.user)} ·{' '}
-                            {preview.startDate} 至 {preview.endDate}：找到{' '}
-                            {preview.total} 个批次。如批次发生变化，请重新查询。
-                          </p>
-                          <Button
-                            className='mt-2'
+                    </div>
+                    {!isPicksLane(lane.name) && (
+                      <div>
+                        <h3 className='mb-2 text-sm font-semibold'>
+                          补发历史报告
+                        </h3>
+                        {blocked && <Notice>{blocked}</Notice>}
+                        <div className='mb-3 flex flex-wrap items-center gap-2'>
+                          <select
+                            aria-label={`${lane.name} 补发收件人`}
+                            className={selectClass}
                             disabled={
                               !!blocked ||
                               backfillBusy[lane.name] ||
-                              preview.total === 0
+                              previewBusy[lane.name]
                             }
-                            onClick={() => void startLaneBackfill(lane)}
+                            value={backfillUser[lane.name] || ''}
+                            onChange={(event) => {
+                              setBackfillUser((prev) => ({
+                                ...prev,
+                                [lane.name]: event.target.value,
+                              }))
+                              setPreviews((prev) => ({
+                                ...prev,
+                                [lane.name]: undefined,
+                              }))
+                              setBackfillError((prev) => ({
+                                ...prev,
+                                [lane.name]: '',
+                              }))
+                              if (jobs[lane.name]?.status !== 'running')
+                                setBackfillBusy((prev) => ({
+                                  ...prev,
+                                  [lane.name]: false,
+                                }))
+                            }}
                           >
-                            {backfillBusy[lane.name] ? '补发中' : '确认补发'}
+                            <option value=''>选择收件人</option>
+                            {eligible.map((recipient) => (
+                              <option
+                                key={recipient.user}
+                                value={recipient.user}
+                              >
+                                {userLabel(data?.users, recipient.user)}
+                              </option>
+                            ))}
+                          </select>
+                          <Button
+                            variant='outline'
+                            disabled={
+                              !!blocked ||
+                              !backfillUser[lane.name] ||
+                              backfillBusy[lane.name] ||
+                              previewBusy[lane.name]
+                            }
+                            onClick={() => void previewLane(lane)}
+                          >
+                            {previewBusy[lane.name]
+                              ? '查询中'
+                              : '查询近两天报告'}
                           </Button>
                         </div>
-                      )}
-                      {backfillError[lane.name] && (
-                        <Notice error>
-                          {backfillError[lane.name]}
-                          {job && !lost[lane.name] && (
+                        {preview && (
+                          <div className='mb-3 rounded-md bg-surface-sunken p-3 text-sm'>
+                            <p>
+                              {userLabel(data?.users, preview.user)} ·{' '}
+                              {preview.startDate} 至 {preview.endDate}：找到{' '}
+                              {preview.total}{' '}
+                              个批次。如批次发生变化，请重新查询。
+                            </p>
                             <Button
-                              className='ml-2'
-                              size='sm'
-                              variant='outline'
-                              onClick={() => {
-                                setBackfillError((prev) => ({
-                                  ...prev,
-                                  [lane.name]: '',
-                                }))
-                                void pollJob(
-                                  lane.name,
-                                  job.id,
-                                  (next) => {
-                                    setJobs((prev) => ({
-                                      ...prev,
-                                      [lane.name]: next,
-                                    }))
-                                    if (next.status !== 'running')
-                                      setBackfillBusy((prev) => ({
-                                        ...prev,
-                                        [lane.name]: false,
-                                      }))
-                                  },
-                                  (message, lostJob) => {
-                                    setBackfillError((prev) => ({
-                                      ...prev,
-                                      [lane.name]: message,
-                                    }))
-                                    setLost((prev) => ({
-                                      ...prev,
-                                      [lane.name]: lostJob,
-                                    }))
-                                  }
-                                )
-                              }}
+                              className='mt-2'
+                              disabled={
+                                !!blocked ||
+                                backfillBusy[lane.name] ||
+                                preview.total === 0
+                              }
+                              onClick={() => void startLaneBackfill(lane)}
                             >
-                              重新查询
+                              {backfillBusy[lane.name] ? '补发中' : '确认补发'}
                             </Button>
-                          )}
-                        </Notice>
-                      )}
-                      {job && (
-                        <div className='mb-3 text-sm'>
-                          <p>
-                            {userLabel(data?.users, job.user)} · {job.startDate}{' '}
-                            至 {job.endDate}：补发 {job.counts.delivered} 条，已有{' '}
-                            {job.counts.duplicate} 条，失败 {job.counts.failed}{' '}
-                            条。
-                            {job.status === 'running' ? ' 正在补发…' : ''}
-                          </p>
-                          {job.results.length > 0 && (
-                            <ul className='mt-2 list-disc pl-5 text-muted-foreground'>
-                              {job.results.map((item) => (
-                                <li key={item.batchId}>
-                                  {item.beijingTime} · {item.batchId}：
-                                  {item.status === 'delivered'
-                                    ? '补发成功'
-                                    : item.status === 'duplicate'
-                                      ? '已有'
-                                      : '失败'}
-                                  {item.error ? `（${item.error}）` : ''}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      )}
-                      <div className='mt-4'>
-                        <h3 className='mb-2 text-sm font-semibold'>批量补发</h3>
-                        <div className='mb-3 grid gap-2'>
-                          {eligible.map((recipient) => {
-                            const checked = chosen.includes(recipient.user)
-                            return (
-                              <label
-                                key={recipient.user}
-                                className='flex items-center gap-2 text-sm'
-                              >
-                                <Checkbox
-                                  checked={checked}
-                                  disabled={!!blocked}
-                                  onCheckedChange={(value) => {
-                                    setSelected((prev) => {
-                                      const current = prev[lane.name] || []
-                                      return {
+                          </div>
+                        )}
+                        {backfillError[lane.name] && (
+                          <Notice error>
+                            {backfillError[lane.name]}
+                            {job && !lost[lane.name] && (
+                              <Button
+                                className='ml-2'
+                                size='sm'
+                                variant='outline'
+                                onClick={() => {
+                                  setBackfillError((prev) => ({
+                                    ...prev,
+                                    [lane.name]: '',
+                                  }))
+                                  void pollJob(
+                                    lane.name,
+                                    job.id,
+                                    (next) => {
+                                      setJobs((prev) => ({
                                         ...prev,
-                                        [lane.name]: value
-                                          ? [...current, recipient.user]
-                                          : current.filter(
-                                              (name) => name !== recipient.user
-                                            ),
-                                      }
-                                    })
-                                  }}
-                                />
-                                {userLabel(data?.users, recipient.user)}
-                              </label>
-                            )
-                          })}
-                          {!eligible.length && (
-                            <p className='text-sm text-muted-foreground'>
+                                        [lane.name]: next,
+                                      }))
+                                      if (next.status !== 'running')
+                                        setBackfillBusy((prev) => ({
+                                          ...prev,
+                                          [lane.name]: false,
+                                        }))
+                                    },
+                                    (message, lostJob) => {
+                                      setBackfillError((prev) => ({
+                                        ...prev,
+                                        [lane.name]: message,
+                                      }))
+                                      setLost((prev) => ({
+                                        ...prev,
+                                        [lane.name]: lostJob,
+                                      }))
+                                    }
+                                  )
+                                }}
+                              >
+                                重新查询
+                              </Button>
+                            )}
+                          </Notice>
+                        )}
+                        {job && (
+                          <div className='mb-3 text-sm'>
+                            <p>
+                              {userLabel(data?.users, job.user)} ·{' '}
+                              {job.startDate} 至 {job.endDate}：补发{' '}
+                              {job.counts.delivered} 条，已有{' '}
+                              {job.counts.duplicate} 条，失败 {job.counts.failed}{' '}
+                              条。
+                              {job.status === 'running' ? ' 正在补发…' : ''}
+                            </p>
+                            {job.results.length > 0 && (
+                              <ul className='mt-2 list-disc pl-5 text-muted-foreground'>
+                                {job.results.map((item) => (
+                                  <li key={item.batchId}>
+                                    {item.beijingTime} · {item.batchId}：
+                                    {item.status === 'delivered'
+                                      ? '补发成功'
+                                      : item.status === 'duplicate'
+                                        ? '已有'
+                                        : '失败'}
+                                    {item.error ? `（${item.error}）` : ''}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
+                        <div className='mt-4'>
+                          <h3 className='mb-2 text-sm font-semibold'>
+                            批量补发
+                          </h3>
+                          {eligible.length ? (
+                            <div
+                              className={
+                                'mb-3 overflow-x-auto rounded-md border ' +
+                                (eligible.length > 8
+                                  ? 'max-h-72 overflow-y-auto'
+                                  : '')
+                              }
+                            >
+                              <table className='w-full text-left text-sm'>
+                                <thead>
+                                  <tr className='border-b border-table-head-border bg-surface-sunken text-muted-foreground'>
+                                    <th className='w-10 px-3 py-2'>
+                                      <Checkbox
+                                        aria-label='全选可补发收件人'
+                                        checked={allChecked}
+                                        disabled={!!blocked}
+                                        onCheckedChange={(value) => {
+                                          setSelected((prev) => ({
+                                            ...prev,
+                                            [lane.name]: value
+                                              ? eligible.map((row) => row.user)
+                                              : [],
+                                          }))
+                                        }}
+                                      />
+                                    </th>
+                                    <th className='px-3 py-2 font-medium'>
+                                      收件人
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {eligible.map((recipient) => {
+                                    const checked = chosen.includes(
+                                      recipient.user
+                                    )
+                                    return (
+                                      <tr
+                                        key={recipient.user}
+                                        className='border-b last:border-0'
+                                      >
+                                        <td className='px-3 py-2'>
+                                          <Checkbox
+                                            checked={checked}
+                                            disabled={!!blocked}
+                                            onCheckedChange={(value) => {
+                                              setSelected((prev) => {
+                                                const current =
+                                                  prev[lane.name] || []
+                                                return {
+                                                  ...prev,
+                                                  [lane.name]: value
+                                                    ? [
+                                                        ...current,
+                                                        recipient.user,
+                                                      ]
+                                                    : current.filter(
+                                                        (name) =>
+                                                          name !==
+                                                          recipient.user
+                                                      ),
+                                                }
+                                              })
+                                            }}
+                                          />
+                                        </td>
+                                        <td className='px-3 py-2'>
+                                          {userLabel(
+                                            data?.users,
+                                            recipient.user
+                                          )}
+                                        </td>
+                                      </tr>
+                                    )
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : (
+                            <p className='mb-3 text-sm text-muted-foreground'>
                               没有可勾选的已保存收件人。
                             </p>
                           )}
+                          <Button
+                            variant='outline'
+                            disabled={!!blocked || chosen.length === 0}
+                            onClick={() => void openBatch(lane)}
+                          >
+                            批量补发
+                          </Button>
+                          {dirtyLane && (
+                            <p className='mt-2 text-sm text-muted-foreground'>
+                              {UNSAVED_BACKFILL_HINT}
+                            </p>
+                          )}
                         </div>
-                        <Button
-                          variant='outline'
-                          disabled={!!blocked || chosen.length === 0}
-                          onClick={() => void openBatch(lane)}
-                        >
-                          批量补发
-                        </Button>
-                        {dirtyLane && (
-                          <p className='mt-2 text-sm text-muted-foreground'>
-                            {UNSAVED_BACKFILL_HINT}
-                          </p>
-                        )}
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </Panel>
               )
-            })}
-          </div>
-        </>
+            })()
+          )}
+        </div>
       )}
 
       <Dialog open={leaveOpen} onOpenChange={setLeaveOpen}>
