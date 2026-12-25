@@ -25,12 +25,28 @@ export interface GatewayStatus { tenants: Tenant[]; gateway: { maxActive: number
 export interface Recipient { user: string; workspaceName: string }
 export interface Lane { name: string; scopePrefixes: string[]; recipients: Recipient[]; source?: string }
 export interface ModelProvider { id: string; name: string; api: 'openai-completions' | 'openai-responses'; baseURL: string; models: string[]; hasKey: boolean }
+export interface HeroEffectsSettings {
+  enabled: boolean;
+  showWordmark: boolean;
+  showGlow: boolean;
+  showGarland: boolean;
+  showSnow: boolean;
+  locked: boolean;
+  logoMode: 'always3d' | 'hoverpop';
+  randomLogoMode: boolean;
+  logoSkin: 'christmas3d' | 'pop3d';
+  randomLogoSkin: boolean;
+  ambience: 'subtle' | 'festive' | 'winter';
+  renderEngine: 'auto' | 'force3d' | 'fallback';
+}
 export interface Settings {
   template: { path: string; source: string; configPath: string; summary?: { exists: boolean; copied: string[]; skipped: string[]; dropsRecords: boolean } };
   luopan: { enabled: boolean; lanes: Lane[] }; users: Member[]; modelProviders: ModelProvider[];
   runtime: Record<string, unknown>;
   /** Absent from a Gateway older than the thinking-effort setting. */
   reasoning?: { effort: ReasoningEffort; source: 'default' | 'console'; choices: ReasoningEffort[] };
+  /** Absent from a Gateway older than the live hero-effects setting. */
+  heroEffects?: HeroEffectsSettings & { source: 'default' | 'console' };
 }
 export type ReasoningEffort = 'off' | 'low' | 'high' | 'max';
 export interface AuditEntry { ts: string; actor: string; action: string; target: string; summary: string }

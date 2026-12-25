@@ -33,9 +33,9 @@ import { loadFeatureCatalog, toFeatureMap } from './admin-features.ts'
 import { renderAdminPage, renderNotFoundPage } from './admin-page.ts'
 import type { GatewayConfig, LuopanRecipientConfig } from './config.ts'
 import {
-  DEFAULT_REASONING_EFFORT, effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, isReasoningEffort,
-  loadConsoleSettings, REASONING_EFFORTS, removeLuopanRecipientEverywhere, setLuopanRecipients, setReasoningEffort,
-  setTenantTemplate,
+  DEFAULT_HERO_EFFECTS, DEFAULT_REASONING_EFFORT, effectiveHeroEffects, effectiveLuopan, effectiveReasoningEffort,
+  effectiveTenantTemplate, isReasoningEffort, loadConsoleSettings, parseHeroEffects, REASONING_EFFORTS,
+  removeLuopanRecipientEverywhere, setHeroEffects, setLuopanRecipients, setReasoningEffort, setTenantTemplate,
 } from './console-settings.ts'
 import { BODY_TOO_LARGE, cacheBody, PayloadTooLargeError, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { getLuopanBackfill, previewLuopanBackfill, startLuopanBackfill } from './luopan-backfill.ts'
@@ -498,6 +498,10 @@ function settingsPayload(config: GatewayConfig): Record<string, unknown> {
       source: effectiveReasoningEffort(config) === undefined ? 'default' : 'console',
       choices: REASONING_EFFORTS,
     },
+    heroEffects: {
+      ...effectiveHeroEffects(config),
+      source: settings.heroEffects === undefined ? 'default' : 'console',
+    },
     users: [...users.values()].map(user => ({ name: user.name, displayName: user.displayName ?? '' })),
   }
 }
@@ -524,6 +528,31 @@ function putReasoning(context: AdminContext, body: Record<string, unknown>): str
     summary: `non-administrator thinking effort ${before} → ${after}; takes effect when their backend restarts`,
   })
   return staleTenants(context)
+}
+
+/**
+ * Apply `PUT /api/settings/hero-effects` with a validated settings object or `{ reset: true }`.
+ * Writes `hero-effects.cordis.patch.yml` so running `dsh-hmr` tenant backends hot-reload live.
+ */
+function putHeroEffects(context: AdminContext, body: Record<string, unknown>) {
+  const { config, user: actor } = context
+  assertAdmin(config, actor)
+  const isReset = body.reset === true
+  const parsed = isReset ? undefined : parseHeroEffects(body)
+  if (!isReset && parsed === undefined) {
+    throw new Error('首页特效配置无效：请检查开关与选项取值')
+  }
+  const saved = setHeroEffects(config, parsed)
+  const source: 'default' | 'console' = isReset ? 'default' : 'console'
+  appendAudit(config, {
+    actor,
+    action: 'settings.hero-effects',
+    target: 'hero-effects',
+    summary: isReset
+      ? `reset hero effects to defaults (enabled=${String(DEFAULT_HERO_EFFECTS.enabled)})`
+      : `hero effects enabled=${String(saved.enabled)} wordmark=${String(saved.showWordmark)} glow=${String(saved.showGlow)} garland=${String(saved.showGarland)} snow=${String(saved.showSnow)} locked=${String(saved.locked)} mode=${saved.logoMode} randomMode=${String(saved.randomLogoMode)} skin=${saved.logoSkin} randomSkin=${String(saved.randomLogoSkin)} ambience=${saved.ambience} engine=${saved.renderEngine}`,
+  })
+  return { ...saved, source }
 }
 
 /** Apply `PUT /api/settings/template` with `{ path }`: a directory, '' to disable, or null to fall back to the config file. */
@@ -1051,6 +1080,16 @@ async function dispatchAdminRequest(
       if (body === undefined) throw new Error('需要 JSON 请求体')
       await recoverLuopan(context, body)
       sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (path === `${ADMIN_PATH}/api/settings/hero-effects` && method === 'PUT') {
+      const body = await readJson(req)
+      if (body === undefined) {
+        sendJson(res, 400, { error: 'gateway admin: a JSON body is required' })
+        return
+      }
+      sendJson(res, 200, { ok: true, hotReload: true, heroEffects: putHeroEffects(context, body) })
       return
     }
 

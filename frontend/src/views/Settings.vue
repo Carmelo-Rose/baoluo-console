@@ -5,7 +5,7 @@ import PageHead from '../components/PageHead.vue';
 import GatewayGuard from '../components/GatewayGuard.vue';
 import { useConsole } from '../store';
 import { send } from '../api';
-import type { ModelProvider, ReasoningEffort } from '../types';
+import type { HeroEffectsSettings, ModelProvider, ReasoningEffort } from '../types';
 const store=useConsole();
 const path=ref('');
 const baseline=ref('');
@@ -53,6 +53,25 @@ async function saveEffort(value:ReasoningEffort|null){
     Message.success(result.restart.length ? '思考档位已保存，' + result.restart.length + ' 个在线成员重启后端后生效' : '思考档位已保存，成员下次启动后端时生效');
   }catch(e){Message.error((e as Error).message);}finally{effortBusy.value=false;}
 }
+const heroBusy=ref(false);
+const heroForm=ref<HeroEffectsSettings>({
+  enabled:false,showWordmark:true,showGlow:true,showGarland:false,showSnow:true,locked:true,
+  logoMode:'always3d',randomLogoMode:false,logoSkin:'christmas3d',randomLogoSkin:false,ambience:'subtle',renderEngine:'auto',
+});
+watch(()=>store.settings?.heroEffects,value=>{
+  if(value){
+    const { source: _s, ...fields }=value;
+    heroForm.value={...fields};
+  }
+},{immediate:true});
+async function saveHero(reset=false){
+  heroBusy.value=true;
+  try{
+    await send('PUT','/api/baoluo/settings/hero-effects',reset?{reset:true}:heroForm.value);
+    await store.refreshBaoluo();
+    Message.success(reset?'已恢复默认首页特效设置（已启用热重载的成员即时生效）':'首页特效已保存，已启用热重载的成员即时生效');
+  }catch(e){Message.error((e as Error).message);}finally{heroBusy.value=false;}
+}
 </script>
 <template>
   <PageHead title="系统设置" description="管理模型供应商、新成员目录模板和成员思考档位，并查看网关运行参数。" />
@@ -80,6 +99,27 @@ async function saveEffort(value:ReasoningEffort|null){
       <a-radio-group v-model="effort" type="button" aria-label="思考档位"><a-radio v-for="choice in store.settings.reasoning.choices" :key="choice" :value="choice">{{ effortLabels[choice] }}</a-radio></a-radio-group>
       <div class="section-card"><a-space wrap><a-button type="primary" :loading="effortBusy" :disabled="effort===store.settings.reasoning.effort" @click="saveEffort(effort)">保存档位</a-button><a-button v-if="store.settings.reasoning.source==='console'" :disabled="effortBusy" @click="saveEffort(null)">恢复默认（high）</a-button></a-space></div>
       <p class="secondary small">在线成员需重启后端才生效（成员页显示「待重启」）；离线或空闲回收的成员下次登录自动生效。生效后，新对话和已有对话都从下一条消息起使用新档位。</p>
+    </a-card>
+    <a-card v-if="store.settings.heroEffects" title="首页特效（热生效）" :bordered="false" class="section-card">
+      <template #extra><a-tag>{{ store.settings.heroEffects.source==='console' ? '管理台设置' : '默认' }}</a-tag></template>
+      <p>实时写入 hero-effects.cordis.patch.yml，由租户端 dsh-hmr 热推送生效，无需重启或刷新页面。已运行的旧成员进程需重启一次以挂载该配置文件。关闭总开关后完全不加载 3D 插件代码与素材。</p>
+      <a-form :model="heroForm" layout="horizontal" auto-label-width>
+        <a-form-item label="启用插件（总开关）"><a-switch v-model="heroForm.enabled" /></a-form-item>
+        <template v-if="heroForm.enabled">
+          <a-form-item label="3D 字母 Logo"><a-switch v-model="heroForm.showWordmark" /></a-form-item>
+          <a-form-item label="背景光晕"><a-switch v-model="heroForm.showGlow" /></a-form-item>
+          <a-form-item label="顶部彩灯挂饰"><a-switch v-model="heroForm.showGarland" /></a-form-item>
+          <a-form-item label="输入框飘雪与角霜"><a-switch v-model="heroForm.showSnow" /></a-form-item>
+          <a-form-item label="锁定成员设置"><a-switch v-model="heroForm.locked" /></a-form-item>
+          <a-form-item label="刷新随机交互模式"><a-switch v-model="heroForm.randomLogoMode" /></a-form-item>
+          <a-form-item label="刷新随机 3D 皮肤"><a-switch v-model="heroForm.randomLogoSkin" /></a-form-item>
+          <a-form-item label="词标形态"><a-radio-group v-model="heroForm.logoMode" type="button" :disabled="heroForm.randomLogoMode"><a-radio value="always3d">常态 3D</a-radio><a-radio value="hoverpop">悬停弹出</a-radio></a-radio-group></a-form-item>
+          <a-form-item label="3D 皮肤"><a-radio-group v-model="heroForm.logoSkin" type="button" :disabled="heroForm.randomLogoSkin"><a-radio value="christmas3d">圣诞 3D</a-radio><a-radio value="pop3d">波普 3D</a-radio></a-radio-group></a-form-item>
+          <a-form-item label="光晕强度"><a-radio-group v-model="heroForm.ambience" type="button"><a-radio value="subtle">精致</a-radio><a-radio value="festive">浓厚</a-radio><a-radio value="winter">冬日</a-radio></a-radio-group></a-form-item>
+          <a-form-item label="渲染引擎"><a-radio-group v-model="heroForm.renderEngine" type="button"><a-radio value="auto">自动检测</a-radio><a-radio value="force3d">强制 3D</a-radio><a-radio value="fallback">静态精灵</a-radio></a-radio-group></a-form-item>
+        </template>
+      </a-form>
+      <a-space wrap><a-button type="primary" :loading="heroBusy" @click="saveHero(false)">保存并立即生效</a-button><a-button v-if="store.settings.heroEffects.source==='console'" :disabled="heroBusy" @click="saveHero(true)">恢复默认</a-button></a-space>
     </a-card>
     <a-card title="运行参数" :bordered="false" class="section-card"><template #extra><a-tag>只读</a-tag></template><a-descriptions :data="runtime" :column="1" :label-style="{width:'180px'}" :value-style="{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}" /></a-card>
     <a-card title="配置生效方式" :bordered="false" class="section-card"><a-typography-paragraph>角色、功能与配额在后端启动时组装。在线成员需要重启后端才生效；网关运行参数需修改配置文件并重启网关。</a-typography-paragraph></a-card>

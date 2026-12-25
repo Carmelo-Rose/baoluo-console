@@ -849,6 +849,32 @@ describe('console-owned settings', () => {
     expect(readFileSync(config.auditFile, 'utf8')).toMatch(/settings\.reasoning.*low → high/u)
   })
 
+  it('records randomMode and randomSkin in hero-effects audit entries', async () => {
+    const config = deployment(ADMIN_AND_MEMBER)
+    const response = await call(config, 'ann', request('PUT', '/__gw/admin/api/settings/hero-effects', {
+      origin: `http://${HOST}`,
+      body: {
+        enabled: true,
+        showWordmark: true,
+        showGlow: true,
+        showGarland: false,
+        showSnow: true,
+        locked: false,
+        logoMode: 'always3d',
+        randomLogoMode: true,
+        logoSkin: 'christmas3d',
+        randomLogoSkin: true,
+        ambience: 'festive',
+        renderEngine: 'auto',
+      },
+    }))
+    expect(response.status).toBe(200)
+    const audit = readFileSync(config.auditFile, 'utf8')
+    expect(audit).toMatch(/settings\.hero-effects/u)
+    expect(audit).toMatch(/randomMode=true/u)
+    expect(audit).toMatch(/randomSkin=true/u)
+  })
+
   it('refuses a thinking-effort change from a non-administrator', async () => {
     const config = deployment(ADMIN_AND_MEMBER)
     const res = await call(config, 'bob', request('PUT', '/__gw/admin/api/settings/reasoning', { origin: `http://${HOST}`, body: { effort: 'off' } }))

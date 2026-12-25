@@ -56,6 +56,8 @@ export type AuditAction =
   | 'luopan.recovery'
   /** The non-administrator thinking effort was changed in the console. */
   | 'settings.reasoning'
+  /** Homepage hero effects were changed in the console. */
+  | 'settings.hero-effects'
   | 'settings.model-provider'
   /** A tenant backend was stopped so a change would take effect. */
   | 'tenant.restart'
