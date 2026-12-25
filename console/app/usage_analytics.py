@@ -93,6 +93,7 @@ EMPTY_FUNNEL = {
     "conversion": {"submitToCompleted": None, "completedToResultUsed": None, "submitToResultUsed": None},
     "entryActions": [],
     "resultActions": [],
+    "jobLinked": {"submitted": 0, "completed": 0, "resultUsed": 0},
 }
 
 
@@ -144,7 +145,22 @@ def safe_token(value: object, pattern: re.Pattern[str] = SAFE_TOKEN) -> str | No
 
 
 def _dir_writable(path: Path) -> bool:
-    return os.access(path, os.W_OK)
+    """实际尝试在目录里创建并删除探测文件。Windows 上 os.access(W_OK) 不能反映目录 ACL。"""
+    if not path.is_dir():
+        return False
+    probe = path / f".ua-write-{os.getpid()}-{time.time_ns()}"
+    try:
+        fd = os.open(str(probe), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except OSError:
+        return False
+    try:
+        os.close(fd)
+    finally:
+        try:
+            os.unlink(str(probe))
+        except OSError:
+            pass
+    return True
 
 
 def _sqlite_uri(path: Path, query: str) -> str:

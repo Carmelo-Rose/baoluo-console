@@ -1,5 +1,5 @@
 """租户使用统计：读缓存的扫描结果，手动触发重新扫描。"""
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 
 from .. import auth
 from ..db import record_operation
@@ -16,13 +16,18 @@ def usage(_: str = Depends(auth.require_session)) -> dict:
 
 @router.get("/analytics")
 def usage_analytics(
-    days: int | None = Query(default=None, ge=1),
+    days: str | None = None,
     start: str | None = None,
     end: str | None = None,
     _: str = Depends(auth.require_session),
 ) -> dict:
     try:
-        return analytics_service.query(days=days, start=start, end=end)
+        parsed_days = None
+        if days is not None:
+            if not days.isdigit():
+                raise ValueError("days 须为正整数")
+            parsed_days = int(days)
+        return analytics_service.query(days=parsed_days, start=start, end=end)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 

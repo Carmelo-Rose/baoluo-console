@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -96,6 +97,31 @@ def _tenant(root: Path, name: str) -> Path:
     return home
 
 
+def _deny_directory_write(path: Path):
+    """让目录真正不可写。Windows 上 chmod 不会形成写拒绝 ACL，改用 icacls。"""
+    if os.name == "nt":
+        user = os.environ.get("USERNAME") or os.getlogin()
+        subprocess.run(
+            ["icacls", str(path), "/deny", f"{user}:(OI)(CI)(WD,AD,WA)"],
+            check=True, capture_output=True, text=True,
+        )
+
+        def restore() -> None:
+            subprocess.run(
+                ["icacls", str(path), "/remove:d", user],
+                check=False, capture_output=True, text=True,
+            )
+
+        return restore
+    bits = stat.S_IMODE(path.stat().st_mode)
+    os.chmod(path, 0o555)
+
+    def restore() -> None:
+        os.chmod(path, bits)
+
+    return restore
+
+
 def _make_app() -> FastAPI:
     app = FastAPI()
     app.include_router(usage_routes.router)
@@ -142,15 +168,15 @@ class SnapshotTests(unittest.TestCase):
         }], wal=False)
         dest_dir = Path(tempfile.mkdtemp(prefix="analytics-imm-dest-"))
         dest = dest_dir / "snap-imm.sqlite"
-        mode_bits = stat.S_IMODE(self.dir.stat().st_mode)
-        os.chmod(self.dir, 0o555)
+        restore = _deny_directory_write(self.dir)
         try:
+            self.assertFalse(ua._dir_writable(self.dir))
             mode = ua.snapshot_analytics_db(db, dest)
             self.assertIn(mode, {"backup", "immutable"})
             events = ua.read_snapshot_events(dest)
             self.assertEqual(events[0]["event_id"], "imm-1")
         finally:
-            os.chmod(self.dir, mode_bits)
+            restore()
             for leftover in dest_dir.glob("*"):
                 leftover.unlink()
             dest_dir.rmdir()
@@ -163,18 +189,20 @@ class SnapshotTests(unittest.TestCase):
             "event_name": "send_button_click",
             "props": {},
         }], wal=False)
-        dest = self.dir / "snap-fallback.sqlite"
-        mode_bits = stat.S_IMODE(self.dir.stat().st_mode)
-        os.chmod(self.dir, 0o555)
+        restore = _deny_directory_write(self.dir)
+        dest_dir = Path(tempfile.mkdtemp(prefix="analytics-fallback-dest-"))
+        dest = dest_dir / "snap.sqlite"
         try:
+            self.assertFalse(ua._dir_writable(self.dir))
             with patch.object(ua, "_backup_readonly", side_effect=sqlite3.OperationalError("readonly")):
-                dest_dir = Path(tempfile.mkdtemp(prefix="analytics-fallback-dest-"))
-                dest = dest_dir / "snap.sqlite"
                 mode = ua.snapshot_analytics_db(db, dest)
             self.assertEqual(mode, "immutable")
             self.assertEqual(ua.read_snapshot_events(dest)[0]["event_id"], "imm-2")
         finally:
-            os.chmod(self.dir, mode_bits)
+            restore()
+            for leftover in dest_dir.glob("*"):
+                leftover.unlink()
+            dest_dir.rmdir()
 
     def test_does_not_fallback_immutable_when_wal_exists_and_backup_fails(self) -> None:
         db = self.dir / "analytics.sqlite"
@@ -515,12 +543,16 @@ class RouteTests(unittest.TestCase):
         self.assertIn("costs", body)
         self.assertIn("members", body)
         self.assertFalse(body["sources"]["hasAnalyticsData"])
+        self.assertEqual(body["funnel"]["imageGen"]["jobLinked"], {"submitted": 0, "completed": 0, "resultUsed": 0})
         bad = self.authed.get("/api/usage/analytics?start=2026-12-10")
         self.assertEqual(bad.status_code, 400)
         bad_order = self.authed.get("/api/usage/analytics?start=2026-12-20&end=2026-12-10")
         self.assertEqual(bad_order.status_code, 400)
         bad_fmt = self.authed.get("/api/usage/analytics?start=12-01-2026&end=2026-12-10")
         self.assertEqual(bad_fmt.status_code, 400)
+        for raw in ("0", "-1", "abc"):
+            bad_days = self.authed.get(f"/api/usage/analytics?days={raw}")
+            self.assertEqual(bad_days.status_code, 400, raw)
 
     def test_analytics_reads_wal_tenant_db_through_route(self) -> None:
         home = _tenant(self.tenants, "mia")
