@@ -28,7 +28,9 @@ describe('split layout selection helpers', () => {
     expect(resolveNamedItem(lanes, 'missing', (item) => item.name)?.name).toBe(
       '运营报告'
     )
-    expect(resolveNamedItem([], '运营报告', (item) => item.name)).toBeUndefined()
+    expect(
+      resolveNamedItem([], '运营报告', (item) => item.name)
+    ).toBeUndefined()
   })
 
   it('keeps a valid shelf key and otherwise returns the all-groups sentinel', () => {
@@ -48,11 +50,13 @@ describe('split layout selection helpers', () => {
   it('parses usage sections and product views from URL params', () => {
     expect(readUsageSection(null)).toBe('overview')
     expect(readUsageSection('members')).toBe('members')
+    expect(readUsageSection('funnel')).toBe('funnel')
     expect(readUsageSection('overview')).toBe('overview')
     expect(readUsageSection('rank')).toBe('overview')
     expect(readUsageSection('share')).toBe('overview')
     expect(readUsageSection('unknown')).toBe('overview')
     expect(usageSectionParam('overview')).toBe('')
+    expect(usageSectionParam('funnel')).toBe('funnel')
     expect(usageSectionParam('members')).toBe('members')
     expect(usageMembersTabLabel(8)).toBe('成员总表（8）')
     expect(usageMembersTabLabel(0)).toBe('成员总表（0）')
@@ -88,7 +92,13 @@ describe('split layout selection helpers', () => {
         (row) => row.shelf
       )
     ).toEqual([
-      { key: 'a', rows: [{ shelf: 'a', id: 1 }, { shelf: 'a', id: 2 }] },
+      {
+        key: 'a',
+        rows: [
+          { shelf: 'a', id: 1 },
+          { shelf: 'a', id: 2 },
+        ],
+      },
       { key: 'b', rows: [{ shelf: 'b', id: 3 }] },
     ])
   })
@@ -97,10 +107,18 @@ describe('split layout selection helpers', () => {
     expect(creatorEditorSurface(true)).toBe('inline')
     expect(creatorEditorSurface(false)).toBe('dialog')
     expect(
-      resolveInlineEditorTarget(['demo-template'], ['pending-template'], 'pending-template')
+      resolveInlineEditorTarget(
+        ['demo-template'],
+        ['pending-template'],
+        'pending-template'
+      )
     ).toBe('orphan')
     expect(
-      resolveInlineEditorTarget(['demo-template'], ['demo-template'], 'demo-template')
+      resolveInlineEditorTarget(
+        ['demo-template'],
+        ['demo-template'],
+        'demo-template'
+      )
     ).toBe('catalog')
     expect(resolveInlineEditorTarget(['demo-template'], [], null)).toBeNull()
   })
@@ -142,7 +160,9 @@ describe('split layout selection helpers', () => {
     expect(USAGE_RANK_TABLE_SCROLL).toContain('min-w-0')
     expect(USAGE_RANK_TABLE_SCROLL).toContain('max-w-full')
     expect(USAGE_RANK_TABLE_SCROLL).toContain('flex-1')
-    expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('lg:max-h-[calc(100vh-21.25rem)]')
+    expect(USAGE_MEMBERS_TABLE_SCROLL).toContain(
+      'lg:max-h-[calc(100vh-21.25rem)]'
+    )
     expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('overflow-x-auto')
     expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('min-w-0')
     expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('max-w-full')

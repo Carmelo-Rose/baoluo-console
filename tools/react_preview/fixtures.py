@@ -146,6 +146,120 @@ def usage_report(path=None):
                 categories=dict(tool='工具',skill='技能',model='模型',image2Model='Image2模型',image2ModelImages='Image2模型出图',image2ModelImagesMissing='Image2模型出图数缺失'),
                 tenants=tenants,warningCount=1,warnings=['本机隔离模拟数据。'])
 
+def usage_analytics(query=None):
+    query = query or {}
+    end = date.fromisoformat(query['end']) if query.get('end') else TODAY
+    if query.get('start'):
+        start = date.fromisoformat(query['start'])
+    else:
+        span = int(query.get('days') or 30)
+        start = end - timedelta(days=max(1, span) - 1)
+    days = (end - start).days + 1
+    labels = dict(new='新活跃', continuing='持续活跃', returning='回流', silent='沉默')
+    statuses = ['continuing', 'new', 'returning', 'continuing', 'silent', 'silent', 'returning', 'new']
+    members = []
+    for index, (login, _display, _role) in enumerate(PEOPLE):
+        status = statuses[index % len(statuses)]
+        submitted = 4 + index
+        completed = 3
+        used = 2
+        members.append(dict(
+            user=login, hasAnalyticsData=True, retentionStatus=status,
+            retentionStatusLabel=labels[status], firstActiveDay=start.isoformat(),
+            lastActiveDay=end.isoformat(), activeDays=0 if status == 'silent' else max(1, days // 3),
+            adoption=[
+                dict(feature='image_gen', label='Image2 生图', registered=True, funnel=True,
+                     users=1, events=6 + index, actions=[
+                         dict(action='submit', label='提交生成', users=1, events=3 + index),
+                         dict(action='completed', label='生成完成', users=1, events=2),
+                         dict(action='result_action', label='结果被使用', users=1, events=1),
+                     ]),
+                dict(feature='luopan_board', label='luopan_board', registered=False, funnel=False,
+                     users=1, events=2, actions=[dict(action='open', label='open', users=1, events=2)]),
+            ] if status != 'silent' else [],
+            funnel=dict(
+                steps=[
+                    dict(id='submit', event='image_gen.submit', label='提交', jobs=submitted, events=submitted, users=1),
+                    dict(id='completed', event='image_gen.completed', label='完成', jobs=completed, events=completed, users=1),
+                    dict(id='resultUsed', event='image_gen.result_action', label='结果被使用', jobs=used, events=used, users=1),
+                ],
+                conversion=dict(
+                    submitToCompleted=round(completed / submitted, 4),
+                    completedToResultUsed=round(used / completed, 4),
+                    submitToResultUsed=round(used / submitted, 4),
+                ),
+                entryActions=[dict(action='template_card', count=3, users=1), dict(action='history', count=1, users=1)],
+                resultActions=[dict(action='download', count=2, users=1)],
+                jobLinked=dict(submitted=submitted, completed=completed, resultUsed=used),
+            ),
+        ))
+    counts = {key: sum(1 for item in members if item['retentionStatus'] == key) for key in labels}
+    week = start - timedelta(days=start.weekday())
+    by_day = []
+    cursor = start
+    image_total = round(0.18 * days, 2)
+    grsai_total = round(1.2 * days, 2)
+    while cursor <= end:
+        by_day.append(dict(date=cursor.isoformat(), imageEstimateYuan=0.18, grsaiReferenceYuan=1.2))
+        cursor += timedelta(days=1)
+    model_shares = [('gpt-image-2.5', 0.4), ('nano-banana-2', 0.35), ('nano-banana-3', 0.25)]
+    return dict(
+        range=dict(start=start.isoformat(), end=end.isoformat(), days=days, timeZone='Asia/Shanghai'),
+        sources=dict(hasAnalyticsData=True, lastSyncedAt=NOW * 1000, coveredTenants=len(PEOPLE),
+                     tenantsWithAnalytics=len(PEOPLE), tenantsMissingAnalytics=0, configured=True, error='',
+                     analytics=dict(id='analytics', label='产品埋点', caption='预览合成埋点'),
+                     usageEstimate=dict(id='usageEstimate', label='生图费用估算', caption='按出图单价估算'),
+                     grsai=dict(id='grsai', label='grsai 平台参考金额', caption='来自现有平台消费日汇总')),
+        retention=dict(
+            window=dict(start=start.isoformat(), end=end.isoformat(),
+                        previousStart=(start - timedelta(days=days)).isoformat(),
+                        previousEnd=(start - timedelta(days=1)).isoformat()),
+            summary=dict(**counts, labels=labels),
+            cohorts=[dict(cohortWeek=week.isoformat(), size=6, periods=[
+                dict(weekIndex=0, weekStart=week.isoformat(), retained=6, rate=1.0),
+                dict(weekIndex=1, weekStart=(week + timedelta(days=7)).isoformat(), retained=4, rate=0.6667),
+            ])],
+            members=[dict(user=item['user'], status=item['retentionStatus'], statusLabel=item['retentionStatusLabel'],
+                          firstActiveDay=item['firstActiveDay'], lastActiveDay=item['lastActiveDay'],
+                          activeDays=item['activeDays']) for item in members],
+        ),
+        adoption=dict(
+            registry=[dict(feature='image_gen', label='Image2 生图',
+                           actions=['entry_action', 'submit', 'completed', 'result_action'], funnel=True)],
+            features=[
+                dict(feature='image_gen', label='Image2 生图', registered=True, funnel=True, users=6, events=48, actions=[]),
+                dict(feature='luopan_board', label='luopan_board', registered=False, funnel=False, users=3, events=9, actions=[]),
+            ],
+        ),
+        funnel=dict(imageGen=dict(
+            steps=[
+                dict(id='submit', event='image_gen.submit', label='提交', jobs=18, events=20, users=6),
+                dict(id='completed', event='image_gen.completed', label='完成', jobs=12, events=12, users=5),
+                dict(id='resultUsed', event='image_gen.result_action', label='结果被使用', jobs=7, events=9, users=4),
+            ],
+            conversion=dict(submitToCompleted=0.6667, completedToResultUsed=0.5833, submitToResultUsed=0.3889),
+            entryActions=[dict(action='template_card', count=11, users=5), dict(action='manage_templates', count=4, users=2),
+                          dict(action='history', count=6, users=3)],
+            resultActions=[dict(action='download', count=7, users=4), dict(action='reedit', count=2, users=2)],
+            jobLinked=dict(submitted=18, completed=12, resultUsed=7),
+        )),
+        costs=dict(
+            note='生图费用估算与 grsai 平台参考金额口径不同，两个字段独立返回，绝不相加。',
+            imageEstimate=dict(label='生图费用估算', caption='按出图单价估算，与平台消费参考金额口径不同',
+                               available=True, totalYuan=image_total, unpricedModels=0),
+            grsaiReference=dict(label='grsai 平台参考金额', caption='来自现有平台消费日汇总，按积分折算人民币',
+                                available=True, totalYuan=grsai_total, creditsPerYuan=20000),
+            byDay=by_day,
+            byModel=[
+                dict(model=model, imageEstimateYuan=round(image_total * share, 2),
+                     grsaiReferenceYuan=round(grsai_total * share, 2))
+                for model, share in model_shares
+            ],
+            totals=dict(imageEstimateYuan=image_total, grsaiReferenceYuan=grsai_total),
+        ),
+        members=members,
+    )
+
 def grsai_rows():
     rng=random.Random(53); rows=[]
     models=['gpt-image-2.5','nano-banana-2','nano-banana-3','gemini-3.8-flash']
