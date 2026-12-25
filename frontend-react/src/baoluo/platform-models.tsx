@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, ApiError } from '@/baoluo/core'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { api, ApiError, setParams, useParams } from '@/baoluo/core'
 import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -22,7 +22,23 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
 import { DataPagination } from '@/components/data-pagination'
 import { PageHeader } from '@/components/page-header'
 import { StatusTag } from '@/components/status-tag'
@@ -51,11 +67,15 @@ import {
   selectionModelsFromCatalog,
   selectionPayload,
   selectionValidationMessage,
+  tenantConfigLabel,
+  tenantMatchesPermissionFilter,
   type ModelConfig,
   type ModelRoute,
   type ModelSelectionDraft,
   type ModelSelectionResponse,
   type ModelSlot,
+  type TenantModelSelection,
+  type TenantPermissionFilter,
 } from './platform-logic'
 
 const emptyDrafts = (): Record<ModelSlot, string> => ({
@@ -99,10 +119,27 @@ async function testRequest<T>(
   return { data: data as T, revision: response.headers.get('etag') || revision }
 }
 
+function cloneTenantEntry(
+  entry: TenantModelSelection
+): TenantModelSelection {
+  return {
+    models:
+      entry.models === null
+        ? null
+        : entry.models.map((route) => ({ ...route })),
+    defaultModel: entry.defaultModel ? { ...entry.defaultModel } : null,
+  }
+}
+
 export function ModelPage() {
+  const params = useParams()
   const [environment, setEnvironment] = useState<'production' | 'test'>(
     'production'
   )
+  const section =
+    environment === 'production' && params.get('section') === 'permissions'
+      ? 'permissions'
+      : 'assignment'
   const [config, setConfig] = useState<ModelConfig | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -124,8 +161,11 @@ export function ModelPage() {
   const [selectionSaving, setSelectionSaving] = useState(false)
   const [selectionError, setSelectionError] = useState('')
   const [tenantQuery, setTenantQuery] = useState('')
-  const [authorizedOnly, setAuthorizedOnly] = useState(false)
-  const [selectedTenant, setSelectedTenant] = useState('')
+  const [tenantFilter, setTenantFilter] =
+    useState<TenantPermissionFilter>('all')
+  const [drawerTenant, setDrawerTenant] = useState('')
+  const drawerSnapshot = useRef<TenantModelSelection | null>(null)
+  const drawerCompleted = useRef(false)
 
   const providers = providerList(config)
   const unsaved = hasUnsavedModelChanges(config, drafts, apiKeys)
@@ -190,14 +230,6 @@ export function ModelPage() {
           setSelectionDraft(cloned)
           setSelectionOriginal(JSON.stringify(selectionPayload(cloned)))
         }
-        setSelectedTenant((current) => {
-          const tenants =
-            preserveDraft && selectionDraft
-              ? selectionDraft.tenants
-              : next.tenants
-          if (current && tenants[current]) return current
-          return Object.keys(tenants)[0] ?? ''
-        })
       } catch (cause) {
         setSelectionError(errorText(cause))
         if (!preserveDraft) {
@@ -433,7 +465,13 @@ export function ModelPage() {
   const filteredUsers = useMemo(() => {
     const query = tenantQuery.trim().toLocaleLowerCase()
     return (selectionData?.users ?? []).filter((user) => {
-      if (authorizedOnly && !selectionDraft?.tenants[user.name]) return false
+      if (
+        !tenantMatchesPermissionFilter(
+          selectionDraft?.tenants[user.name],
+          tenantFilter
+        )
+      )
+        return false
       return (
         !query ||
         user.name.toLocaleLowerCase().includes(query) ||
@@ -441,14 +479,32 @@ export function ModelPage() {
       )
     })
   }, [
-    authorizedOnly,
+    tenantFilter,
     selectionData?.users,
     selectionDraft?.tenants,
     tenantQuery,
   ])
   const tenantPager = useClientPagination(filteredUsers, {
-    resetKey: `${tenantQuery.trim()}|${authorizedOnly ? 'authorized' : 'all'}`,
+    resetKey: `${tenantQuery.trim()}|${tenantFilter}`,
   })
+
+  function openTenantDrawer(name: string) {
+    const entry = selectionDraft?.tenants[name]
+    if (!entry) return
+    drawerSnapshot.current = cloneTenantEntry(entry)
+    drawerCompleted.current = false
+    setDrawerTenant(name)
+  }
+  function closeTenantDrawer(restore: boolean) {
+    if (restore && drawerTenant && drawerSnapshot.current) {
+      const snapshot = drawerSnapshot.current
+      updateDraft((draft) => {
+        draft.tenants[drawerTenant] = cloneTenantEntry(snapshot)
+      })
+    }
+    drawerSnapshot.current = null
+    setDrawerTenant('')
+  }
 
   function effectiveTenantModels(name: string): ModelRoute[] {
     const entry = selectionDraft?.tenants[name]
@@ -501,12 +557,9 @@ export function ModelPage() {
                   />
                   <span>有未保存的修改</span>
                 </>
-              ) : (
-                <span className='text-muted-foreground'>正式环境</span>
-              )}
+              ) : null}
             </div>
             <Button
-              variant='outline'
               disabled={publishDisabled}
               onClick={() => setPublishOpen(true)}
             >
@@ -526,7 +579,26 @@ export function ModelPage() {
       {loading && !config && (
         <p className='text-sm text-muted-foreground'>正在读取模型配置…</p>
       )}
-      {config && (
+      {environment === 'production' && (
+        <Tabs
+          value={section}
+          onValueChange={(value) =>
+            setParams({ section: value === 'permissions' ? 'permissions' : '' })
+          }
+        >
+          <TabsList>
+            <TabsTrigger value='assignment'>
+              供应商与模型分配
+              {unsaved ? ' · 未保存' : ''}
+            </TabsTrigger>
+            <TabsTrigger value='permissions'>
+              对话模型权限
+              {selectionDirty ? ' · 未保存' : ''}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      )}
+      {config && (environment === 'test' || section === 'assignment') && (
         <>
           <Card>
             <CardHeader>
@@ -733,129 +805,147 @@ export function ModelPage() {
         </>
       )}
 
-      {environment === 'production' && (
-        <Card>
-          <CardHeader>
-            <CardTitle>对话模型权限</CardTitle>
-          </CardHeader>
-          <CardContent className='space-y-4'>
-            {selectionError && (
-              <p role='alert' className='text-sm text-destructive'>
-                {selectionError}{' '}
-                <Button
-                  variant='link'
-                  size='sm'
-                  onClick={() => void loadSelection(true)}
-                >
-                  刷新
-                </Button>
-              </p>
-            )}
-            {selectionLoading && !selectionDraft && (
-              <p className='text-sm text-muted-foreground'>正在读取权限配置…</p>
-            )}
-            {selectionData && selectionDraft && (
-              <>
-                <div className='space-y-2'>
-                  <div className='text-sm font-medium'>全局可用列表</div>
-                  <div className='space-y-2 rounded-lg bg-surface-sunken p-3'>
-                    {configuredSelection.map((route) => {
-                      const checked = containsRoute(
-                        selectionDraft.global,
-                        route
-                      )
-                      return (
-                        <label
-                          key={encodeRoute(route)}
-                          className='flex items-center gap-2 text-sm'
-                        >
-                          <Checkbox
-                            checked={checked}
-                            disabled={selectionEditingDisabled}
-                            onCheckedChange={(value) =>
-                              updateDraft((draft) => {
-                                if (value === true) {
-                                  if (!containsRoute(draft.global, route))
-                                    draft.global = [...draft.global, route]
-                                } else {
-                                  draft.global = draft.global.filter(
-                                    (item) => !sameRoute(item, route)
-                                  )
+      {environment === 'production' && section === 'permissions' && (
+        <div className='space-y-4'>
+          {selectionError && (
+            <p role='alert' className='text-sm text-destructive'>
+              {selectionError}{' '}
+              <Button
+                variant='link'
+                size='sm'
+                onClick={() => void loadSelection(true)}
+              >
+                刷新
+              </Button>
+            </p>
+          )}
+          {selectionLoading && !selectionDraft && (
+            <p className='text-sm text-muted-foreground'>正在读取权限配置…</p>
+          )}
+          {selectionData && selectionDraft && (
+            <>
+              <Card>
+                <CardHeader>
+                  <CardTitle className='text-base font-semibold'>
+                    全局默认对话模型
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className='space-y-4'>
+                  <div className='grid gap-4 lg:grid-cols-2'>
+                    <div className='space-y-2'>
+                      <div className='text-sm font-medium'>可用模型</div>
+                      <div className='space-y-2 rounded-lg bg-surface-sunken p-3'>
+                        {configuredSelection.map((route) => {
+                          const checked = containsRoute(
+                            selectionDraft.global,
+                            route
+                          )
+                          return (
+                            <label
+                              key={encodeRoute(route)}
+                              className='flex items-center gap-2 text-sm'
+                            >
+                              <Checkbox
+                                checked={checked}
+                                disabled={selectionEditingDisabled}
+                                onCheckedChange={(value) =>
+                                  updateDraft((draft) => {
+                                    if (value === true) {
+                                      if (!containsRoute(draft.global, route))
+                                        draft.global = [...draft.global, route]
+                                    } else {
+                                      draft.global = draft.global.filter(
+                                        (item) => !sameRoute(item, route)
+                                      )
+                                    }
+                                    for (const entry of Object.values(
+                                      draft.tenants
+                                    )) {
+                                      if (
+                                        entry.models === null &&
+                                        entry.defaultModel &&
+                                        !containsRoute(
+                                          draft.global,
+                                          entry.defaultModel
+                                        )
+                                      )
+                                        entry.defaultModel = null
+                                    }
+                                  })
                                 }
-                                for (const entry of Object.values(
-                                  draft.tenants
-                                )) {
-                                  if (
-                                    entry.models === null &&
-                                    entry.defaultModel &&
-                                    !containsRoute(
-                                      draft.global,
-                                      entry.defaultModel
-                                    )
-                                  )
-                                    entry.defaultModel = null
-                                }
-                              })
-                            }
-                          />
-                          {routeText(route, providers)}
-                        </label>
-                      )
-                    })}
-                    {!configuredSelection.length && (
-                      <p className='text-sm text-muted-foreground'>
-                        暂无已配置密钥的对话模型
-                      </p>
-                    )}
-                  </div>
-                  <div className='divide-y divide-border'>
-                    {selectionDraft.global.map((route, index) => (
-                      <div
-                        key={encodeRoute(route)}
-                        className='flex items-center gap-2 py-2 text-sm'
-                      >
-                        <span className='w-6 text-muted-foreground'>
-                          {index + 1}
-                        </span>
-                        <span className='min-w-0 flex-1'>
-                          {routeText(route, providers)}
-                          {!routeIsConfigured(route, configuredSelection)
-                            ? ' · 尚未配置'
-                            : ''}
-                        </span>
-                        <Button
-                          size='sm'
-                          variant='ghost'
-                          disabled={selectionEditingDisabled || index === 0}
-                          onClick={() =>
-                            updateDraft((draft) => {
-                              draft.global = reorderRoute(
-                                draft.global,
-                                index,
-                                -1
-                              )
-                            })
-                          }
-                        >
-                          上移
-                        </Button>
-                        <Button
-                          size='sm'
-                          variant='ghost'
-                          disabled={
-                            selectionEditingDisabled ||
-                            index === selectionDraft.global.length - 1
-                          }
-                          onClick={() =>
-                            updateDraft((draft) => {
-                              draft.global = reorderRoute(draft.global, index, 1)
-                            })
-                          }
-                        >
-                          下移
-                        </Button>
+                              />
+                              {routeText(route, providers)}
+                            </label>
+                          )
+                        })}
+                        {!configuredSelection.length && (
+                          <p className='text-sm text-muted-foreground'>
+                            暂无已配置密钥的对话模型
+                          </p>
+                        )}
                       </div>
-                    ))}
+                    </div>
+                    <div className='space-y-2'>
+                      <div className='text-sm font-medium'>回退顺序</div>
+                      <div className='divide-y divide-border rounded-lg bg-surface-sunken px-3'>
+                        {selectionDraft.global.map((route, index) => (
+                          <div
+                            key={encodeRoute(route)}
+                            className='flex items-center gap-2 py-2 text-sm'
+                          >
+                            <span className='w-6 tabular-nums text-muted-foreground'>
+                              {index + 1}
+                            </span>
+                            <span className='min-w-0 flex-1'>
+                              {routeText(route, providers)}
+                              {!routeIsConfigured(route, configuredSelection)
+                                ? ' · 尚未配置'
+                                : ''}
+                            </span>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              disabled={selectionEditingDisabled || index === 0}
+                              onClick={() =>
+                                updateDraft((draft) => {
+                                  draft.global = reorderRoute(
+                                    draft.global,
+                                    index,
+                                    -1
+                                  )
+                                })
+                              }
+                            >
+                              上移
+                            </Button>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              disabled={
+                                selectionEditingDisabled ||
+                                index === selectionDraft.global.length - 1
+                              }
+                              onClick={() =>
+                                updateDraft((draft) => {
+                                  draft.global = reorderRoute(
+                                    draft.global,
+                                    index,
+                                    1
+                                  )
+                                })
+                              }
+                            >
+                              下移
+                            </Button>
+                          </div>
+                        ))}
+                        {!selectionDraft.global.length && (
+                          <p className='py-3 text-sm text-muted-foreground'>
+                            尚未选择全局可用模型
+                          </p>
+                        )}
+                      </div>
+                    </div>
                   </div>
                   <p className='text-sm'>
                     最终默认模型：
@@ -872,322 +962,117 @@ export function ModelPage() {
                         )
                       : '无可用模型'}
                   </p>
-                </div>
+                </CardContent>
+              </Card>
 
-                <div className='space-y-3'>
-                  <div className='text-sm font-medium'>租户权限</div>
-                  <div className='flex flex-wrap items-center gap-3'>
-                    <Input
-                      className='max-w-xs'
-                      aria-label='搜索租户'
-                      placeholder='搜索租户名称'
-                      value={tenantQuery}
-                      onChange={(event) => setTenantQuery(event.target.value)}
-                    />
-                    <label className='flex items-center gap-2 text-sm'>
-                      <Switch
-                        checked={authorizedOnly}
-                        onCheckedChange={setAuthorizedOnly}
-                        aria-label='只看已授权租户'
-                      />
-                      只看已授权
-                    </label>
-                  </div>
-                  {!filteredUsers.length && (
-                    <p className='text-sm text-muted-foreground'>
-                      没有匹配的租户。
-                    </p>
-                  )}
-                  <div className='divide-y divide-border'>
+              <Card className='gap-0 overflow-hidden py-0'>
+                <div className='flex flex-wrap items-center gap-2 border-b border-border px-4 py-3'>
+                  <Input
+                    className='max-w-xs'
+                    aria-label='搜索成员'
+                    placeholder='搜索姓名或登录名'
+                    value={tenantQuery}
+                    onChange={(event) => setTenantQuery(event.target.value)}
+                  />
+                  <Select
+                    value={tenantFilter}
+                    onValueChange={(value) =>
+                      setTenantFilter(value as TenantPermissionFilter)
+                    }
+                  >
+                    <SelectTrigger className='w-40' aria-label='筛选成员权限'>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value='all'>全部</SelectItem>
+                      <SelectItem value='authorized'>已开通自选</SelectItem>
+                      <SelectItem value='custom'>单独配置过</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <span className='ms-auto text-xs text-muted-foreground'>
+                    共 {filteredUsers.length} 人
+                  </span>
+                </div>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>成员</TableHead>
+                      <TableHead>自选</TableHead>
+                      <TableHead>配置方式</TableHead>
+                      <TableHead>默认模型</TableHead>
+                      <TableHead className='text-end'>操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {tenantPager.pageRows.map((user) => {
                       const entry = selectionDraft.tenants[user.name]
-                      const models = effectiveTenantModels(user.name)
                       return (
-                        <div key={user.name} className='space-y-3 py-3'>
-                          <div className='flex flex-wrap items-center justify-between gap-2'>
-                            <div>
-                              <div className='font-medium'>
-                                {user.displayName || user.name}
-                              </div>
-                              <div className='text-xs text-muted-foreground'>
-                                {user.name}
-                              </div>
+                        <TableRow key={user.name}>
+                          <TableCell>
+                            <div className='font-medium'>
+                              {user.displayName || user.name}
                             </div>
-                            <label className='flex items-center gap-2 text-sm'>
-                              <Switch
-                                checked={!!entry}
-                                disabled={selectionEditingDisabled}
-                                aria-label={user.name + ' 对话模型权限'}
-                                onCheckedChange={(enabled) =>
-                                  updateDraft((draft) => {
-                                    if (enabled) {
-                                      draft.tenants[user.name] = {
-                                        models: null,
-                                        defaultModel: null,
-                                      }
-                                      setSelectedTenant(user.name)
-                                    } else {
-                                      delete draft.tenants[user.name]
-                                      if (selectedTenant === user.name)
-                                        setSelectedTenant('')
+                            <div className='text-xs text-muted-foreground'>
+                              {user.name}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <Switch
+                              checked={!!entry}
+                              disabled={selectionEditingDisabled}
+                              aria-label={user.name + ' 对话模型权限'}
+                              onCheckedChange={(enabled) =>
+                                updateDraft((draft) => {
+                                  if (enabled) {
+                                    draft.tenants[user.name] = {
+                                      models: null,
+                                      defaultModel: null,
                                     }
-                                  })
-                                }
-                              />
-                              {entry ? '自选已开通' : '未开通自选'}
-                            </label>
-                          </div>
-                          {entry && (
-                            <>
-                              <Button
-                                size='sm'
-                                variant='outline'
-                                onClick={() =>
-                                  setSelectedTenant(
-                                    selectedTenant === user.name
-                                      ? ''
-                                      : user.name
-                                  )
-                                }
-                              >
-                                {selectedTenant === user.name
-                                  ? '收起配置'
-                                  : '配置'}
-                              </Button>
-                              {selectedTenant === user.name && (
-                                <div className='space-y-3'>
-                                  <div className='inline-flex rounded-md bg-muted p-0.5'>
-                                    <button
-                                      type='button'
-                                      className={
-                                        'rounded-md px-3 py-1 text-sm ' +
-                                        (entry.models === null
-                                          ? 'bg-card shadow-sm'
-                                          : 'bg-transparent')
-                                      }
-                                      disabled={selectionEditingDisabled}
-                                      onClick={() =>
-                                        updateDraft((draft) => {
-                                          const current =
-                                            draft.tenants[user.name]
-                                          if (!current) return
-                                          current.models = null
-                                          if (
-                                            current.defaultModel &&
-                                            !containsRoute(
-                                              draft.global,
-                                              current.defaultModel
-                                            )
-                                          )
-                                            current.defaultModel = null
-                                        })
-                                      }
-                                    >
-                                      继承全局
-                                    </button>
-                                    <button
-                                      type='button'
-                                      className={
-                                        'rounded-md px-3 py-1 text-sm ' +
-                                        (entry.models !== null
-                                          ? 'bg-card shadow-sm'
-                                          : 'bg-transparent')
-                                      }
-                                      disabled={selectionEditingDisabled}
-                                      onClick={() =>
-                                        updateDraft((draft) => {
-                                          const current =
-                                            draft.tenants[user.name]
-                                          if (!current) return
-                                          current.models = (
-                                            current.models ?? draft.global
-                                          ).map((route) => ({ ...route }))
-                                        })
-                                      }
-                                    >
-                                      单独配置
-                                    </button>
-                                  </div>
-                                  {entry.models !== null && (
-                                    <div className='space-y-2 rounded-lg bg-surface-sunken p-3'>
-                                      {configuredSelection.map((route) => (
-                                        <label
-                                          key={encodeRoute(route)}
-                                          className='flex items-center gap-2 text-sm'
-                                        >
-                                          <Checkbox
-                                            checked={containsRoute(
-                                              entry.models ?? [],
-                                              route
-                                            )}
-                                            disabled={selectionEditingDisabled}
-                                            onCheckedChange={(value) =>
-                                              updateDraft((draft) => {
-                                                const current =
-                                                  draft.tenants[user.name]
-                                                if (
-                                                  !current ||
-                                                  current.models === null
-                                                )
-                                                  return
-                                                if (value === true) {
-                                                  if (
-                                                    !containsRoute(
-                                                      current.models,
-                                                      route
-                                                    )
-                                                  )
-                                                    current.models = [
-                                                      ...current.models,
-                                                      route,
-                                                    ]
-                                                } else {
-                                                  current.models =
-                                                    current.models.filter(
-                                                      (item) =>
-                                                        !sameRoute(item, route)
-                                                    )
-                                                }
-                                                if (
-                                                  current.defaultModel &&
-                                                  !containsRoute(
-                                                    current.models,
-                                                    current.defaultModel
-                                                  )
-                                                )
-                                                  current.defaultModel = null
-                                              })
-                                            }
-                                          />
-                                          {routeText(route, providers)}
-                                        </label>
-                                      ))}
-                                      {(entry.models ?? []).map(
-                                        (route, index) => (
-                                          <div
-                                            key={encodeRoute(route)}
-                                            className='flex items-center gap-2 text-sm'
-                                          >
-                                            <span className='flex-1'>
-                                              {index + 1}.{' '}
-                                              {routeText(route, providers)}
-                                            </span>
-                                            <Button
-                                              size='sm'
-                                              variant='ghost'
-                                              disabled={
-                                                selectionEditingDisabled ||
-                                                index === 0
-                                              }
-                                              onClick={() =>
-                                                updateDraft((draft) => {
-                                                  const current =
-                                                    draft.tenants[user.name]
-                                                  if (
-                                                    !current ||
-                                                    current.models === null
-                                                  )
-                                                    return
-                                                  current.models = reorderRoute(
-                                                    current.models,
-                                                    index,
-                                                    -1
-                                                  )
-                                                })
-                                              }
-                                            >
-                                              上移
-                                            </Button>
-                                            <Button
-                                              size='sm'
-                                              variant='ghost'
-                                              disabled={
-                                                selectionEditingDisabled ||
-                                                index ===
-                                                  (entry.models?.length ?? 0) -
-                                                    1
-                                              }
-                                              onClick={() =>
-                                                updateDraft((draft) => {
-                                                  const current =
-                                                    draft.tenants[user.name]
-                                                  if (
-                                                    !current ||
-                                                    current.models === null
-                                                  )
-                                                    return
-                                                  current.models = reorderRoute(
-                                                    current.models,
-                                                    index,
-                                                    1
-                                                  )
-                                                })
-                                              }
-                                            >
-                                              下移
-                                            </Button>
-                                          </div>
-                                        )
-                                      )}
-                                    </div>
-                                  )}
-                                  <div className='space-y-2'>
-                                    <div className='text-sm'>默认模型</div>
-                                    <Select
-                                      value={
-                                        entry.defaultModel
-                                          ? encodeRoute(entry.defaultModel)
-                                          : INHERIT_ROUTE
-                                      }
-                                      disabled={selectionEditingDisabled}
-                                      onValueChange={(value) =>
-                                        updateDraft((draft) => {
-                                          const current =
-                                            draft.tenants[user.name]
-                                          if (!current) return
-                                          current.defaultModel =
-                                            value === INHERIT_ROUTE
-                                              ? null
-                                              : (effectiveTenantModels(
-                                                  user.name
-                                                ).find(
-                                                  (item) =>
-                                                    encodeRoute(item) === value
-                                                ) ?? null)
-                                        })
-                                      }
-                                    >
-                                      <SelectTrigger
-                                        aria-label={
-                                          (user.displayName || user.name) +
-                                          ' 默认对话模型'
-                                        }
-                                      >
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent>
-                                        <SelectItem value={INHERIT_ROUTE}>
-                                          自动选择
-                                        </SelectItem>
-                                        {models.map((route) => (
-                                          <SelectItem
-                                            key={encodeRoute(route)}
-                                            value={encodeRoute(route)}
-                                          >
-                                            {routeText(route, providers)}
-                                          </SelectItem>
-                                        ))}
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                </div>
-                              )}
-                            </>
-                          )}
-                        </div>
+                                  } else {
+                                    delete draft.tenants[user.name]
+                                    if (drawerTenant === user.name) {
+                                      drawerSnapshot.current = null
+                                      setDrawerTenant('')
+                                    }
+                                  }
+                                })
+                              }
+                            />
+                          </TableCell>
+                          <TableCell>{tenantConfigLabel(entry)}</TableCell>
+                          <TableCell>
+                            {!entry
+                              ? '—'
+                              : entry.defaultModel
+                                ? routeText(entry.defaultModel, providers)
+                                : '自动选择'}
+                          </TableCell>
+                          <TableCell className='text-end'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              disabled={!entry || selectionEditingDisabled}
+                              onClick={() => openTenantDrawer(user.name)}
+                            >
+                              配置
+                            </Button>
+                          </TableCell>
+                        </TableRow>
                       )
                     })}
-                  </div>
+                    {!filteredUsers.length && (
+                      <TableRow>
+                        <TableCell
+                          colSpan={5}
+                          className='h-24 text-center text-muted-foreground'
+                        >
+                          没有匹配的成员。
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+                <div className='px-4 py-3'>
                   <DataPagination
                     total={tenantPager.total}
                     page={tenantPager.page}
@@ -1196,25 +1081,308 @@ export function ModelPage() {
                     onPageSizeChange={tenantPager.setPageSize}
                   />
                 </div>
-                <div className='flex flex-wrap items-center justify-between gap-2 border-t pt-4'>
-                  {validation ? (
-                    <p className='text-sm text-warning'>{validation}</p>
-                  ) : (
-                    <p className='text-sm text-muted-foreground'>
-                      保存后立即生效
-                    </p>
-                  )}
-                  <Button
-                    disabled={selectionSaveDisabled}
-                    onClick={() => void saveSelection()}
-                  >
-                    {selectionSaving ? '保存中…' : '保存并立即生效'}
-                  </Button>
-                </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
+              </Card>
+              <div className='flex flex-wrap items-center justify-between gap-2 rounded-lg border border-card-border bg-card px-4 py-3'>
+                {validation ? (
+                  <p className='text-sm text-warning'>{validation}</p>
+                ) : selectionDirty ? (
+                  <p className='flex items-center gap-2 text-sm'>
+                    <span
+                      aria-hidden
+                      className='size-1.5 shrink-0 rounded-full bg-warning'
+                    />
+                    有未保存的修改
+                  </p>
+                ) : (
+                  <p className='text-sm text-muted-foreground'>
+                    保存后立即生效
+                  </p>
+                )}
+                <Button
+                  disabled={selectionSaveDisabled}
+                  onClick={() => void saveSelection()}
+                >
+                  {selectionSaving ? '保存中…' : '保存并立即生效'}
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {drawerTenant && selectionDraft?.tenants[drawerTenant] && (
+        <Sheet
+          open
+          onOpenChange={(open) => {
+            if (!open) closeTenantDrawer(!drawerCompleted.current)
+          }}
+        >
+          <SheetContent
+            side='right'
+            className='w-full gap-0 overflow-y-auto sm:max-w-[480px]'
+          >
+            {(() => {
+              const user =
+                selectionData?.users.find((item) => item.name === drawerTenant)
+              const entry = selectionDraft.tenants[drawerTenant]
+              const models = effectiveTenantModels(drawerTenant)
+              if (!entry) return null
+              return (
+                <>
+                  <SheetHeader className='border-b'>
+                    <SheetTitle>
+                      {user?.displayName || drawerTenant}
+                    </SheetTitle>
+                    <SheetDescription>{drawerTenant}</SheetDescription>
+                  </SheetHeader>
+                  <div className='space-y-4 p-4'>
+                    <div className='inline-flex rounded-md bg-muted p-0.5'>
+                      <button
+                        type='button'
+                        className={
+                          'rounded-md px-3 py-1 text-sm ' +
+                          (entry.models === null
+                            ? 'bg-card shadow-sm'
+                            : 'bg-transparent')
+                        }
+                        disabled={selectionEditingDisabled}
+                        onClick={() =>
+                          updateDraft((draft) => {
+                            const current = draft.tenants[drawerTenant]
+                            if (!current) return
+                            current.models = null
+                            if (
+                              current.defaultModel &&
+                              !containsRoute(
+                                draft.global,
+                                current.defaultModel
+                              )
+                            )
+                              current.defaultModel = null
+                          })
+                        }
+                      >
+                        继承全局
+                      </button>
+                      <button
+                        type='button'
+                        className={
+                          'rounded-md px-3 py-1 text-sm ' +
+                          (entry.models !== null
+                            ? 'bg-card shadow-sm'
+                            : 'bg-transparent')
+                        }
+                        disabled={selectionEditingDisabled}
+                        onClick={() =>
+                          updateDraft((draft) => {
+                            const current = draft.tenants[drawerTenant]
+                            if (!current) return
+                            current.models = (
+                              current.models ?? draft.global
+                            ).map((route) => ({ ...route }))
+                          })
+                        }
+                      >
+                        单独配置
+                      </button>
+                    </div>
+                    {entry.models !== null ? (
+                      <div className='space-y-2 rounded-lg bg-surface-sunken p-3'>
+                        {configuredSelection.map((route) => (
+                          <label
+                            key={encodeRoute(route)}
+                            className='flex items-center gap-2 text-sm'
+                          >
+                            <Checkbox
+                              checked={containsRoute(entry.models ?? [], route)}
+                              disabled={selectionEditingDisabled}
+                              onCheckedChange={(value) =>
+                                updateDraft((draft) => {
+                                  const current = draft.tenants[drawerTenant]
+                                  if (!current || current.models === null)
+                                    return
+                                  if (value === true) {
+                                    if (
+                                      !containsRoute(current.models, route)
+                                    )
+                                      current.models = [
+                                        ...current.models,
+                                        route,
+                                      ]
+                                  } else {
+                                    current.models = current.models.filter(
+                                      (item) => !sameRoute(item, route)
+                                    )
+                                  }
+                                  if (
+                                    current.defaultModel &&
+                                    !containsRoute(
+                                      current.models,
+                                      current.defaultModel
+                                    )
+                                  )
+                                    current.defaultModel = null
+                                })
+                              }
+                            />
+                            {routeText(route, providers)}
+                          </label>
+                        ))}
+                        {(entry.models ?? []).map((route, index) => (
+                          <div
+                            key={encodeRoute(route)}
+                            className='flex items-center gap-2 text-sm'
+                          >
+                            <span className='flex-1'>
+                              {index + 1}. {routeText(route, providers)}
+                            </span>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              disabled={
+                                selectionEditingDisabled || index === 0
+                              }
+                              onClick={() =>
+                                updateDraft((draft) => {
+                                  const current = draft.tenants[drawerTenant]
+                                  if (!current || current.models === null)
+                                    return
+                                  current.models = reorderRoute(
+                                    current.models,
+                                    index,
+                                    -1
+                                  )
+                                })
+                              }
+                            >
+                              上移
+                            </Button>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              disabled={
+                                selectionEditingDisabled ||
+                                index === (entry.models?.length ?? 0) - 1
+                              }
+                              onClick={() =>
+                                updateDraft((draft) => {
+                                  const current = draft.tenants[drawerTenant]
+                                  if (!current || current.models === null)
+                                    return
+                                  current.models = reorderRoute(
+                                    current.models,
+                                    index,
+                                    1
+                                  )
+                                })
+                              }
+                            >
+                              下移
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className='space-y-1 rounded-lg bg-surface-sunken p-3 text-sm'>
+                        {selectionDraft.global.map((route) => (
+                          <div key={encodeRoute(route)}>
+                            {routeText(route, providers)}
+                          </div>
+                        ))}
+                        {!selectionDraft.global.length && (
+                          <p className='text-muted-foreground'>
+                            全局列表为空
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    <div className='space-y-2'>
+                      <div className='text-sm'>默认模型</div>
+                      <Select
+                        value={
+                          entry.defaultModel
+                            ? encodeRoute(entry.defaultModel)
+                            : INHERIT_ROUTE
+                        }
+                        disabled={selectionEditingDisabled}
+                        onValueChange={(value) =>
+                          updateDraft((draft) => {
+                            const current = draft.tenants[drawerTenant]
+                            if (!current) return
+                            current.defaultModel =
+                              value === INHERIT_ROUTE
+                                ? null
+                                : (effectiveTenantModels(drawerTenant).find(
+                                    (item) => encodeRoute(item) === value
+                                  ) ?? null)
+                          })
+                        }
+                      >
+                        <SelectTrigger
+                          aria-label={
+                            (user?.displayName || drawerTenant) +
+                            ' 默认对话模型'
+                          }
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={INHERIT_ROUTE}>
+                            自动选择
+                          </SelectItem>
+                          {models.map((route) => (
+                            <SelectItem
+                              key={encodeRoute(route)}
+                              value={encodeRoute(route)}
+                            >
+                              {routeText(route, providers)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                  <SheetFooter className='border-t sm:flex-row sm:justify-between'>
+                    <Button
+                      variant='ghost'
+                      disabled={selectionEditingDisabled}
+                      onClick={() =>
+                        updateDraft((draft) => {
+                          const current = draft.tenants[drawerTenant]
+                          if (!current) return
+                          current.models = null
+                          if (
+                            current.defaultModel &&
+                            !containsRoute(draft.global, current.defaultModel)
+                          )
+                            current.defaultModel = null
+                        })
+                      }
+                    >
+                      恢复继承全局
+                    </Button>
+                    <div className='flex gap-2'>
+                      <Button
+                        variant='outline'
+                        onClick={() => closeTenantDrawer(true)}
+                      >
+                        取消
+                      </Button>
+                      <Button
+                        onClick={() => {
+                          drawerCompleted.current = true
+                          closeTenantDrawer(false)
+                        }}
+                      >
+                        完成
+                      </Button>
+                    </div>
+                  </SheetFooter>
+                </>
+              )
+            })()}
+          </SheetContent>
+        </Sheet>
       )}
 
       <Dialog

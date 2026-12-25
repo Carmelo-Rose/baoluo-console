@@ -22,7 +22,6 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
-  CardDescription,
 } from '@/components/ui/card'
 import {
   Dialog,
@@ -98,9 +97,13 @@ function Notice({ children }: { children?: ReactNode }) {
   return children ? (
     <div
       role='alert'
-      className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm'
+      className='flex items-start gap-2 rounded-lg border border-card-border bg-surface-sunken p-3 text-sm'
     >
-      {children}
+      <span
+        aria-hidden
+        className='mt-1.5 size-1.5 shrink-0 rounded-full bg-warning'
+      />
+      <div className='min-w-0 flex-1'>{children}</div>
     </div>
   ) : null
 }
@@ -177,7 +180,7 @@ function DataTable({
   resetKey = '',
 }: {
   headers: string[]
-  rows: { key: string; cells: ReactNode[] }[]
+  rows: { key: string; cells: ReactNode[]; group?: string }[]
   empty?: string
   resetKey?: string
 }) {
@@ -193,15 +196,30 @@ function DataTable({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {pager.pageRows.map((r) => (
-            <TableRow key={r.key}>
-              {r.cells.map((c, i) => (
-                <TableCell key={i} className='whitespace-normal'>
-                  {c}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
+          {pager.pageRows.flatMap((r, index) => {
+            const previous = pager.pageRows[index - 1]
+            const showGroup =
+              !!r.group && (index === 0 || previous?.group !== r.group)
+            return [
+              showGroup ? (
+                <TableRow key={r.key + '-group'} className='hover:bg-transparent'>
+                  <TableCell
+                    colSpan={headers.length}
+                    className='bg-surface-sunken py-1.5 text-xs font-medium'
+                  >
+                    {r.group}
+                  </TableCell>
+                </TableRow>
+              ) : null,
+              <TableRow key={r.key}>
+                {r.cells.map((c, i) => (
+                  <TableCell key={i} className='whitespace-normal'>
+                    {c}
+                  </TableCell>
+                ))}
+              </TableRow>,
+            ]
+          })}
           {!rows.length && (
             <TableRow>
               <TableCell
@@ -214,13 +232,15 @@ function DataTable({
           )}
         </TableBody>
       </Table>
-      <DataPagination
-        total={pager.total}
-        page={pager.page}
-        pageSize={pager.pageSize}
-        onPageChange={pager.setPage}
-        onPageSizeChange={pager.setPageSize}
-      />
+      <div className='px-4 pb-3'>
+        <DataPagination
+          total={pager.total}
+          page={pager.page}
+          pageSize={pager.pageSize}
+          onPageChange={pager.setPage}
+          onPageSizeChange={pager.setPageSize}
+        />
+      </div>
     </div>
   )
 }
@@ -464,16 +484,15 @@ function Projects({ store, confirm, logs }: { store: ConsoleData } & Actions) {
     <>
       <PageHeading title='项目服务' refresh={() => void store.refresh()} />
       <Notice>{store.errors.projects || store.errors.hosts}</Notice>
-      <div className='flex flex-wrap gap-2'>
-        {store.hosts.map((h) => (
-          <StateBadge key={h.id} tone={h.online ? 'good' : 'muted'}>
-            {h.name} · {h.online ? '在线' : '离线'}
-          </StateBadge>
-        ))}
-      </div>
-      <Card>
-        <CardContent className='space-y-5 pt-6'>
-          <div className='flex flex-wrap items-center gap-2'>
+      <Card className='gap-0 overflow-hidden py-0'>
+        <div className='flex flex-wrap gap-2 bg-surface-sunken px-4 py-3'>
+          {store.hosts.map((h) => (
+            <StateBadge key={h.id} tone={h.online ? 'good' : 'muted'}>
+              {h.name} · {h.online ? '在线' : '离线'}
+            </StateBadge>
+          ))}
+        </div>
+        <div className='flex flex-wrap items-center gap-2 border-b border-border px-4 py-3'>
             <SearchBox
               value={query}
               onChange={setQuery}
@@ -515,6 +534,7 @@ function Projects({ store, confirm, logs }: { store: ConsoleData } & Actions) {
                   p.status !== 'starting'
                 return {
                   key: p.id,
+                  group: purpose(p)[0],
                   cells: [
                     <div key='name'>
                       <div className='font-medium'>{projectName(p)}</div>
@@ -565,7 +585,7 @@ function Projects({ store, confirm, logs }: { store: ConsoleData } & Actions) {
                         ))}
                       <Button
                         size='sm'
-                        variant='ghost'
+                        variant='outline'
                         disabled={!p.host_online}
                         onClick={() =>
                           logs({
@@ -580,7 +600,7 @@ function Projects({ store, confirm, logs }: { store: ConsoleData } & Actions) {
                       </Button>
                       <Button
                         size='sm'
-                        variant='ghost'
+                        variant='outline'
                         onClick={() => setDetail(p.id)}
                       >
                         详情
@@ -590,7 +610,6 @@ function Projects({ store, confirm, logs }: { store: ConsoleData } & Actions) {
                 }
               })}
           />
-        </CardContent>
       </Card>
       <Dialog
         open={!!detail}
@@ -728,25 +747,20 @@ function Tenants({
             ].map(({ label, value, icon: Icon }) => (
               <Card key={label} className='gap-2 py-4'>
                 <CardHeader className='flex flex-row items-center justify-between'>
-                  <CardDescription>{label}</CardDescription>
+                  <div className='text-sm text-muted-foreground'>{label}</div>
                   <Icon className='size-4 text-muted-foreground' />
                 </CardHeader>
-                <CardContent className='text-xl font-semibold'>
+                <CardContent className='text-2xl font-semibold tabular-nums'>
                   {value}
                 </CardContent>
               </Card>
             ))}
           </div>
-          <Card>
-            <CardHeader>
+          <Card className='gap-0 overflow-hidden py-0'>
+            <CardHeader className='px-4 py-4'>
               <CardTitle>在线租户</CardTitle>
-              <CardDescription>
-                监听 {gateway.gateway.listen} · 租户目录{' '}
-                {gateway.gateway.tenantRoot}
-              </CardDescription>
             </CardHeader>
-            <CardContent className='space-y-4'>
-              <div className='flex flex-wrap items-center gap-2'>
+            <div className='flex flex-wrap items-center gap-2 border-b border-border px-4 py-3'>
                 <SearchBox
                   value={query}
                   onChange={setQuery}
@@ -798,7 +812,7 @@ function Tenants({
                     <div key='actions' className='flex gap-1'>
                       <Button
                         size='sm'
-                        variant='ghost'
+                        variant='outline'
                         onClick={() =>
                           logs({
                             kind: 'tenant',
@@ -823,7 +837,6 @@ function Tenants({
                 }))}
                 empty='暂无匹配的在线租户'
               />
-            </CardContent>
           </Card>
         </>
       )}
@@ -885,9 +898,8 @@ function Tasks({ store }: { store: ConsoleData }) {
     <>
       <PageHeading title='计划任务' refresh={() => void store.refresh()} />
       <Notice>{store.errors.tasks}</Notice>
-      <Card>
-        <CardContent className='space-y-4 pt-6'>
-          <div className='flex flex-wrap items-center gap-2'>
+      <Card className='gap-0 overflow-hidden py-0'>
+          <div className='flex flex-wrap items-center gap-2 border-b border-border px-4 py-3'>
             <SearchBox
               value={query}
               onChange={setQuery}
@@ -948,7 +960,6 @@ function Tasks({ store }: { store: ConsoleData }) {
               ],
             }))}
           />
-        </CardContent>
       </Card>
     </>
   )
@@ -1026,9 +1037,8 @@ function Audit({ store }: { store: ConsoleData }) {
           '部分记录暂时不可用：' +
             (store.errors.audit || store.errors.operations)}
       </Notice>
-      <Card>
-        <CardContent className='space-y-4 pt-6'>
-          <div className='flex flex-wrap items-center gap-2'>
+      <Card className='gap-0 overflow-hidden py-0'>
+          <div className='flex flex-wrap items-center gap-2 border-b border-border px-4 py-3'>
             <SearchBox
               value={query}
               onChange={setQuery}
@@ -1050,7 +1060,9 @@ function Audit({ store }: { store: ConsoleData }) {
             rows={rows.map((r) => ({
               key: r.key,
               cells: [
-                time(r.stamp),
+                <span key='time' className='tabular-nums text-muted-foreground'>
+                  {time(r.stamp)}
+                </span>,
                 r.actor || '—',
                 r.action,
                 r.target || '—',
@@ -1073,7 +1085,6 @@ function Audit({ store }: { store: ConsoleData }) {
               ],
             }))}
           />
-        </CardContent>
       </Card>
     </>
   )
@@ -1212,11 +1223,10 @@ function ProxyHealth({
       {loading && !data && (
         <p className='text-sm text-muted-foreground'>正在加载…</p>
       )}
+      <div className='space-y-4'>
       <Card>
-        <CardHeader>
+        <CardHeader className='flex flex-row items-center justify-between gap-3'>
           <CardTitle>库登记（当前）</CardTitle>
-        </CardHeader>
-        <CardContent className='space-y-4'>
           {runtime && (
             <Button
               size='sm'
@@ -1227,6 +1237,8 @@ function ProxyHealth({
               {runtime.checks ? '停止采样' : '启动采样'}
             </Button>
           )}
+        </CardHeader>
+        <CardContent className='space-y-4'>
           <DataTable
             headers={[
               '节点',
@@ -1269,10 +1281,8 @@ function ProxyHealth({
         </CardContent>
       </Card>
       <Card>
-        <CardHeader>
+        <CardHeader className='flex flex-row items-center justify-between gap-3'>
           <CardTitle>真实出口（当前，仅圣何塞）</CardTitle>
-        </CardHeader>
-        <CardContent className='space-y-4'>
           {runtime && (
             <Button
               size='sm'
@@ -1283,6 +1293,8 @@ function ProxyHealth({
               {runtime.egress ? '停止检测' : '启动检测'}
             </Button>
           )}
+        </CardHeader>
+        <CardContent className='space-y-4'>
           <Notice>{runtime?.egress_error}</Notice>
           <DataTable
             headers={['探针', '出口 IP', '位置', '机房', 'Claude', '最近上报']}
@@ -1315,13 +1327,13 @@ function ProxyHealth({
         </CardContent>
       </Card>
       <Card>
-        <CardHeader>
+        <CardHeader className='flex flex-row items-center justify-between gap-3'>
           <CardTitle>变更历史</CardTitle>
-          <CardDescription>
+          <span className='text-xs text-muted-foreground'>
             库登记 {data?.changes?.check_samples ?? 0} 次 · 真实出口{' '}
             {data?.changes?.probe_samples ?? 0} 次
             {data?.changes?.since ? ' · 自 ' + beijing(data.changes.since) : ''}
-          </CardDescription>
+          </span>
         </CardHeader>
         <CardContent>
           <DataTable
@@ -1348,6 +1360,7 @@ function ProxyHealth({
           />
         </CardContent>
       </Card>
+      </div>
     </>
   )
 }

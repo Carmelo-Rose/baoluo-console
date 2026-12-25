@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { api, setParams, useConsole, useParams } from '@/baoluo/core'
 import {
   AlertCircle,
@@ -6,10 +6,10 @@ import {
   Check,
   ExternalLink,
   Plus,
-  Shield,
   Trash2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { DataPagination } from '@/components/data-pagination'
 import { StatusTag } from '@/components/status-tag'
 import {
   Card,
@@ -18,6 +18,24 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useClientPagination } from '@/hooks/use-client-pagination'
 import {
   Dialog,
   DialogContent,
@@ -26,7 +44,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { PageHeader } from '@/components/page-header'
 import type {
   CapabilityReviewRole,
@@ -35,7 +52,7 @@ import type {
   RolesData,
 } from '../../../frontend/src/types'
 import { displayRoleName } from './role-labels'
-import { MemberDrawer } from './members-drawer'
+import { MemberDrawer, MemberStatusTag } from './members-drawer'
 import { clearMemberDrawerQuery, memberDrawerQuery } from './member-drawer-nav'
 import {
   confirmRolesLeave,
@@ -45,6 +62,8 @@ import {
 import {
   affectedMembers,
   copyData,
+  memberStatusOf,
+  membersForRole,
   quotaChanges,
   quotaFromRole,
 } from './roles-logic'
@@ -199,6 +218,10 @@ export function RolesPage() {
     revision: string
     roles: CapabilityReviewRole[]
   } | null>(null)
+  const [detailTab, setDetailTab] = useState('permissions')
+  const [memberQuery, setMemberQuery] = useState('')
+  const [memberStatus, setMemberStatus] = useState('all')
+  const [memberRelation, setMemberRelation] = useState('all')
   const reviews = reviewResult?.revision === revision ? reviewResult.roles : []
 
   function setDraft(next: Draft | null) {
@@ -361,6 +384,10 @@ export function RolesPage() {
       discard()
     }
     selectRole(name)
+    setDetailTab('permissions')
+    setMemberQuery('')
+    setMemberStatus('all')
+    setMemberRelation('all')
   }
   async function saveDraft() {
     if (!draft || !dirty || staleDraft || !draft.revision || !writable) return
@@ -550,7 +577,7 @@ export function RolesPage() {
   }) => (
     <button
       key={member.name}
-      className='flex w-full items-center justify-between gap-2 rounded-md border p-2 text-left hover:bg-muted'
+      className='flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 text-left hover:bg-accent'
       onClick={() => setParams(memberDrawerQuery(member.name, 'permissions'))}
     >
       <span>
@@ -565,17 +592,34 @@ export function RolesPage() {
       </span>
     </button>
   )
+  const roleMembers = useMemo(
+    () => (roles && role ? membersForRole(roles, role.name) : []),
+    [roles, role]
+  )
+  const directCount = roleMembers.filter((member) => !member.inherited).length
+  const inheritedCount = roleMembers.filter((member) => member.inherited).length
+  const filteredMembers = useMemo(() => {
+    const term = memberQuery.trim().toLocaleLowerCase()
+    return roleMembers.filter((member) => {
+      const status = memberStatusOf(member)
+      return (
+        (!term ||
+          [member.name, member.displayName || ''].some((text) =>
+            text.toLocaleLowerCase().includes(term)
+          )) &&
+        (memberStatus === 'all' || status === memberStatus) &&
+        (memberRelation === 'all' ||
+          (memberRelation === 'direct' ? !member.inherited : member.inherited))
+      )
+    })
+  }, [roleMembers, memberQuery, memberStatus, memberRelation])
+  const memberPager = useClientPagination(filteredMembers, {
+    resetKey: `${role?.name || ''}|${memberQuery.trim()}|${memberStatus}|${memberRelation}`,
+  })
 
   return (
     <div className='space-y-6'>
-      <PageHeader
-        title='角色与权限'
-        actions={
-          <Button disabled={!writable || dirty} onClick={openCreate}>
-            <Plus /> 新建角色
-          </Button>
-        }
-      />
+      <PageHeader title='角色与权限' />
       {(message || errors.roles) && (
         <div
           role='status'
@@ -600,21 +644,28 @@ export function RolesPage() {
             </p>
           )}
           <div className='grid items-start gap-5 lg:grid-cols-[240px_minmax(0,1fr)]'>
-            <Card>
-              <CardHeader>
-                <CardTitle>角色列表</CardTitle>
-                <CardDescription>{roles.roles.length} 个角色</CardDescription>
+            <Card className='gap-3 py-4 lg:sticky lg:top-4'>
+              <CardHeader className='flex flex-row items-center justify-between space-y-0 px-4'>
+                <CardTitle className='text-sm font-semibold'>角色</CardTitle>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={!writable || dirty}
+                  onClick={openCreate}
+                >
+                  <Plus /> 新建
+                </Button>
               </CardHeader>
-              <CardContent className='space-y-2'>
+              <CardContent className='space-y-0.5 px-2'>
                 {roles.roles.map((item) => (
                   <button
                     key={item.name}
                     ref={requestedRole === item.name ? highlightRef : undefined}
                     aria-pressed={role?.name === item.name}
                     className={
-                      'w-full rounded-md border p-3 text-left ' +
+                      'flex w-full flex-col gap-0.5 rounded-md px-3 py-2 text-left ' +
                       (role?.name === item.name
-                        ? 'border-primary bg-selected'
+                        ? 'bg-selected font-medium text-foreground'
                         : 'hover:bg-accent') +
                       (requestedRole === item.name
                         ? ' ring-2 ring-primary/40'
@@ -622,22 +673,23 @@ export function RolesPage() {
                     }
                     onClick={() => choose(item.name)}
                   >
-                    <div className='font-medium'>
-                      {displayRoleName(item.name)}
+                    <div className='flex items-center gap-2'>
+                      <span className='min-w-0 truncate'>
+                        {displayRoleName(item.name)}
+                      </span>
+                      <span className='ms-auto text-xs text-muted-foreground tabular-nums'>
+                        {item.holders}
+                      </span>
                     </div>
-                    <div className='text-xs text-muted-foreground'>
-                      {displayRoleName(item.name) !== item.name
-                        ? item.name + ' · '
-                        : ''}
-                      {item.holders} 位成员 ·{' '}
-                      {item.isProtected ? '内置' : '继承 ' + (item.base || '—')}
-                    </div>
-                    <div className='mt-1 flex flex-wrap gap-1'>
+                    <div className='flex items-center gap-2 text-xs text-muted-foreground'>
+                      <span>
+                        {item.isProtected
+                          ? '内置'
+                          : '继承 ' + (item.base || '—')}
+                        {item.isAdmin ? ' · 业务管理员' : ''}
+                      </span>
                       {item.name === roles.defaultRole && (
                         <StatusTag>默认</StatusTag>
-                      )}
-                      {item.isAdmin && (
-                        <StatusTag>业务管理员</StatusTag>
                       )}
                     </div>
                   </button>
@@ -645,66 +697,208 @@ export function RolesPage() {
               </CardContent>
             </Card>
             {role && (
-              <div className='space-y-5'>
-                <Card>
-                  <CardHeader>
-                    <div className='flex items-center justify-between'>
-                      <CardTitle className='flex items-center gap-2'>
-                        <Shield className='size-4' />
-                        {displayRoleName(role.name)}
-                      </CardTitle>
-                      {!role.isProtected && (
-                        <Button
-                          variant='destructiveOutline'
-                          size='sm'
-                          disabled={!writable || dirty}
-                          onClick={() =>
-                            setAction({
-                              kind: 'delete',
-                              role: role.name,
-                              revision,
-                            })
-                          }
-                        >
-                          <Trash2 /> 删除
-                        </Button>
-                      )}
+              <Card className='gap-0 overflow-hidden py-0'>
+                <div className='flex items-start justify-between gap-4 border-b border-border px-6 py-4'>
+                  <div className='min-w-0'>
+                    <div className='text-lg font-semibold'>
+                      {displayRoleName(role.name)}
                     </div>
-                    <CardDescription>
+                    <p className='mt-1 text-xs text-muted-foreground'>
                       {role.isProtected
                         ? '内置角色'
                         : '继承自 ' + (role.base || '—')}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className='space-y-2'>
-                    <div className='text-sm font-medium'>
-                      直接使用此角色的成员
-                    </div>
-                    {roles.users.filter((user) => user.role === role.name)
-                      .length ? (
-                      roles.users
-                        .filter((user) => user.role === role.name)
-                        .map(memberRow)
-                    ) : (
-                      <p className='text-sm text-muted-foreground'>
-                        暂无直接成员
-                      </p>
+                      {' · 直接成员 '}
+                      {directCount}
+                      {' · 继承成员 '}
+                      {inheritedCount}
+                    </p>
+                  </div>
+                  <div className='flex shrink-0 flex-wrap items-center gap-2'>
+                    {!role.isProtected && (
+                      <Button
+                        variant='destructiveOutline'
+                        size='sm'
+                        disabled={!writable || dirty}
+                        onClick={() =>
+                          setAction({
+                            kind: 'delete',
+                            role: role.name,
+                            revision,
+                          })
+                        }
+                      >
+                        <Trash2 /> 删除
+                      </Button>
                     )}
-                  </CardContent>
-                </Card>
-                <RolesPermissionPanels
-                  roles={roles}
-                  role={role}
-                  quota={quota}
-                  featureDraft={featureDraft}
-                  writable={writable}
-                  busy={busy}
-                  draftKind={showingDraft ? draft?.kind : undefined}
-                  onFeatureChange={updateFeature}
-                  onFeaturesChange={setFeatures}
-                  onQuotaChange={updateQuota}
-                />
-              </div>
+                    <Button
+                      variant='outline'
+                      size='sm'
+                      disabled={busy || !dirty}
+                      onClick={discard}
+                    >
+                      重置
+                    </Button>
+                    <Button
+                      size='sm'
+                      disabled={busy || !dirty || staleDraft || !writable}
+                      onClick={() =>
+                        draft && setDraft({ ...draft, preview: true })
+                      }
+                    >
+                      保存
+                    </Button>
+                  </div>
+                </div>
+                {draft && dirty && (
+                  <div className='flex items-center gap-2 border-b border-border bg-surface-sunken px-6 py-2 text-sm'>
+                    <span
+                      aria-hidden
+                      className='size-1.5 shrink-0 rounded-full bg-warning'
+                    />
+                    {changes.length} 处修改未保存
+                  </div>
+                )}
+                <Tabs
+                  value={detailTab}
+                  onValueChange={setDetailTab}
+                  className='gap-0'
+                >
+                  <div className='border-b border-border px-6'>
+                    <TabsList className='h-10 w-full justify-start rounded-none bg-transparent p-0'>
+                      <TabsTrigger
+                        value='permissions'
+                        className='rounded-none border-0 border-b-2 border-transparent bg-transparent px-3 shadow-none data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none'
+                      >
+                        权限配置
+                      </TabsTrigger>
+                      <TabsTrigger
+                        value='members'
+                        className='rounded-none border-0 border-b-2 border-transparent bg-transparent px-3 shadow-none data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none'
+                      >
+                        成员名单（{roleMembers.length}）
+                      </TabsTrigger>
+                    </TabsList>
+                  </div>
+                  <TabsContent value='permissions' className='px-6 py-4'>
+                    <RolesPermissionPanels
+                      roles={roles}
+                      role={role}
+                      quota={quota}
+                      featureDraft={featureDraft}
+                      writable={writable}
+                      busy={busy}
+                      draftKind={showingDraft ? draft?.kind : undefined}
+                      onFeatureChange={updateFeature}
+                      onFeaturesChange={setFeatures}
+                      onQuotaChange={updateQuota}
+                    />
+                  </TabsContent>
+                  <TabsContent value='members' className='gap-0'>
+                    <div className='flex flex-wrap items-center gap-2 border-b border-border px-4 py-3'>
+                      <Input
+                        className='max-w-xs'
+                        aria-label='搜索成员'
+                        placeholder='搜索姓名或登录名'
+                        value={memberQuery}
+                        onChange={(event) => setMemberQuery(event.target.value)}
+                      />
+                      <Select
+                        value={memberStatus}
+                        onValueChange={setMemberStatus}
+                      >
+                        <SelectTrigger className='w-32' aria-label='按状态筛选'>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value='all'>全部状态</SelectItem>
+                          <SelectItem value='online'>在线</SelectItem>
+                          <SelectItem value='stale'>待重启</SelectItem>
+                          <SelectItem value='offline'>离线</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Select
+                        value={memberRelation}
+                        onValueChange={setMemberRelation}
+                      >
+                        <SelectTrigger className='w-32' aria-label='按关系筛选'>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value='all'>全部关系</SelectItem>
+                          <SelectItem value='direct'>直接成员</SelectItem>
+                          <SelectItem value='inherited'>继承成员</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>成员</TableHead>
+                          <TableHead>关系</TableHead>
+                          <TableHead>角色</TableHead>
+                          <TableHead>状态</TableHead>
+                          <TableHead>生效说明</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {memberPager.pageRows.map((member) => (
+                          <TableRow
+                            key={member.name}
+                            className='cursor-pointer'
+                            onClick={() =>
+                              setParams(
+                                memberDrawerQuery(member.name, 'permissions')
+                              )
+                            }
+                          >
+                            <TableCell>
+                              <div className='font-medium'>
+                                {member.displayName || member.name}
+                              </div>
+                              <div className='text-xs text-muted-foreground'>
+                                {member.name}
+                              </div>
+                            </TableCell>
+                            <TableCell className='text-sm text-muted-foreground'>
+                              {member.inherited ? '继承' : '直接'}
+                            </TableCell>
+                            <TableCell>
+                              {displayRoleName(member.role)}
+                            </TableCell>
+                            <TableCell>
+                              <MemberStatusTag member={member} />
+                            </TableCell>
+                            <TableCell className='text-xs text-muted-foreground'>
+                              {member.running
+                                ? '需重启后生效'
+                                : '下次启动生效'}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                        {!filteredMembers.length && (
+                          <TableRow>
+                            <TableCell
+                              colSpan={5}
+                              className='h-24 text-center text-muted-foreground'
+                            >
+                              没有符合条件的成员
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                    <div className='px-4 py-3'>
+                      <DataPagination
+                        total={memberPager.total}
+                        page={memberPager.page}
+                        pageSize={memberPager.pageSize}
+                        onPageChange={memberPager.setPage}
+                        onPageSizeChange={memberPager.setPageSize}
+                      />
+                    </div>
+                  </TabsContent>
+                </Tabs>
+              </Card>
             )}
           </div>
           {reviews.length > 0 && (
@@ -761,24 +955,6 @@ export function RolesPage() {
                 ))}
               </CardContent>
             </Card>
-          )}
-          {draft && dirty && (
-            <div className='sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background/95 p-3 shadow-md backdrop-blur'>
-              <span className='text-sm'>
-                {displayRoleName(draft.role)} · {changes.length} 处修改未保存
-              </span>
-              <div className='flex gap-2'>
-                <Button variant='outline' disabled={busy} onClick={discard}>
-                  重置
-                </Button>
-                <Button
-                  disabled={busy}
-                  onClick={() => setDraft({ ...draft, preview: true })}
-                >
-                  保存
-                </Button>
-              </div>
-            </div>
           )}
         </>
       )}

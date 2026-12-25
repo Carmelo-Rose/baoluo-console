@@ -15,6 +15,7 @@ import { StatusTag } from '@/components/status-tag'
 import type { Lane, Recipient, Settings } from '../../../frontend/src/types'
 import { ApiError, send, useRoute } from './core'
 import { useRead } from './content-data'
+import { Panel } from '@/components/panel'
 import { ContentHead, Empty, GridTable, Metrics, Notice } from './content-ui'
 import {
   BACKFILL_LOST_HINT,
@@ -542,7 +543,7 @@ export function LuopanContent() {
               const preview = previews[lane.name]
               const job = jobs[lane.name]
               return (
-                <section key={lane.name} className='rounded-lg border p-4'>
+                <Panel key={lane.name} className='p-4'>
                   <div className='mb-3 flex flex-wrap items-center gap-2'>
                     <h2 className='font-semibold'>{lane.name}</h2>
                     <StatusTag
@@ -727,7 +728,7 @@ export function LuopanContent() {
                         </Button>
                       </div>
                       {preview && (
-                        <div className='mb-3 rounded-md border bg-muted/30 p-3 text-sm'>
+                        <div className='mb-3 rounded-md bg-surface-sunken p-3 text-sm'>
                           <p>
                             {userLabel(data?.users, preview.user)} ·{' '}
                             {preview.startDate} 至 {preview.endDate}：找到{' '}
@@ -869,7 +870,7 @@ export function LuopanContent() {
                       </div>
                     </div>
                   )}
-                </section>
+                </Panel>
               )
             })}
           </div>

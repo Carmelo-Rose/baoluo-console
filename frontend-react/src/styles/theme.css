@@ -27,6 +27,7 @@
   --border: #d6d1c7;
   --input: #c4beb2;
   --control-border: #bdb7ab;
+  --table-head-border: #cfc9bd;
   --ring: #3d6b59;
   --chart-1: #3d6b59;
   --chart-2: #5e9a4a;
@@ -72,6 +73,7 @@
   --border: rgb(255 255 255 / 12%);
   --input: rgb(255 255 255 / 20%);
   --control-border: rgb(255 255 255 / 22%);
+  --table-head-border: rgb(255 255 255 / 16%);
   --ring: #6aa089;
   --chart-1: #6aa089;
   --chart-2: #7cc46a;
@@ -124,6 +126,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-control-border: var(--control-border);
+  --color-table-head-border: var(--table-head-border);
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);

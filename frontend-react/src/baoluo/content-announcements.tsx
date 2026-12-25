@@ -109,7 +109,7 @@ function HistoryPanel({ date }: { date: string }) {
     <div className='overflow-x-auto rounded-lg border'>
       <table className='w-full text-left text-sm'>
         <thead>
-          <tr className='border-b text-muted-foreground'>
+          <tr className='border-b border-table-head-border bg-surface-sunken text-muted-foreground'>
             {['修订', '时间', '操作人', '功能', '操作', '说明'].map(
               (header) => (
                 <th
@@ -663,7 +663,7 @@ export function AnnouncementContent() {
             <div className='overflow-x-auto'>
               <table className='w-full text-left text-sm'>
                 <thead>
-                  <tr className='border-b text-muted-foreground'>
+                  <tr className='border-b border-table-head-border bg-surface-sunken text-muted-foreground'>
                     {[
                       '制作批次 / 录制提交',
                       '进度',
@@ -762,7 +762,7 @@ export function AnnouncementContent() {
                   (item) => item.id === row.item.id
                 )
                 return (
-                  <article key={row.digest} className='rounded-xl border p-3'>
+                  <article key={row.digest} className='rounded-xl bg-surface-sunken p-3'>
                     {row.item.poster && (
                       <img
                         src={mediaUrl(row.item.poster)}
@@ -832,7 +832,7 @@ export function AnnouncementContent() {
             <div className='overflow-x-auto'>
               <table className='w-full text-left text-sm'>
                 <thead>
-                  <tr className='border-b text-muted-foreground'>
+                  <tr className='border-b border-table-head-border bg-surface-sunken text-muted-foreground'>
                     {[
                       '版本日期',
                       '候选版本',
@@ -1434,7 +1434,7 @@ export function AnnouncementContent() {
           </p>
           <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
             {assetPager.pageRows.map((asset) => (
-              <article key={asset.hash} className='rounded-xl border p-3'>
+              <article key={asset.hash} className='rounded-xl bg-surface-sunken p-3'>
                 {isVideoAsset(asset) && asset.ext !== 'gif' ? (
                   <video
                     className='mb-2 h-36 w-full rounded-md bg-muted object-contain'

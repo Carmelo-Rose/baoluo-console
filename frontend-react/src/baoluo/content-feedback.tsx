@@ -22,6 +22,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusTag } from '@/components/status-tag'
+import { Panel } from '@/components/panel'
 import { DataPagination } from '@/components/data-pagination'
 import type {
   FeedbackItem,
@@ -499,8 +500,8 @@ export function FeedbackContent() {
         </div>
       )}
       {stats && (
-        <section className='mb-5 rounded-lg border p-4'>
-          <h2 className='mb-3 font-semibold'>统计视图</h2>
+        <Panel className='mb-5 p-4'>
+          <h2 className='mb-3 text-base font-semibold'>统计视图</h2>
           <Tabs defaultValue='category'>
             <TabsList>
               <TabsTrigger value='category'>按分类</TabsTrigger>
@@ -581,7 +582,7 @@ export function FeedbackContent() {
               )}
             </TabsContent>
           </Tabs>
-        </section>
+        </Panel>
       )}
       {data?.tenants
         .filter((tenant) => tenant.error || tenant.invalidLines > 0)
@@ -591,8 +592,8 @@ export function FeedbackContent() {
             {tenant.error || `${tenant.invalidLines} 行无法解析，已跳过`}
           </Notice>
         ))}
-      <div className='rounded-lg border p-4'>
-        <div className='mb-4 flex flex-wrap gap-2'>
+      <Panel className='overflow-hidden'>
+        <div className='flex flex-wrap gap-2 border-b border-border px-4 py-3'>
           <Input
             className='min-w-48 flex-1'
             placeholder='搜索备注、提问或回答'
@@ -712,7 +713,7 @@ export function FeedbackContent() {
           />
         </div>
         {data && (
-          <>
+          <div className='px-4 pb-4 pt-3'>
             <GridTable
               compact
               headers={[
@@ -763,9 +764,9 @@ export function FeedbackContent() {
                 }}
               />
             </div>
-          </>
+          </div>
         )}
-      </div>
+      </Panel>
 
       <Sheet
         open={!!selected}

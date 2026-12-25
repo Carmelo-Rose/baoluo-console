@@ -400,6 +400,26 @@ export function selectionValidationMessage(
   return ''
 }
 
+export type TenantPermissionFilter = 'all' | 'authorized' | 'custom'
+
+export function tenantMatchesPermissionFilter(
+  entry: TenantModelSelection | undefined,
+  filter: TenantPermissionFilter
+): boolean {
+  if (filter === 'all') return true
+  if (!entry) return false
+  if (filter === 'authorized') return true
+  return entry.models !== null || entry.defaultModel !== null
+}
+
+export function tenantConfigLabel(
+  entry: TenantModelSelection | undefined
+): string {
+  if (!entry) return '—'
+  if (entry.models === null) return '跟随全局'
+  return `单独配置 ${entry.models.length} 个`
+}
+
 export function maskSavedSecret(configured: boolean): string {
   return configured ? '••••••••' : '未配置'
 }

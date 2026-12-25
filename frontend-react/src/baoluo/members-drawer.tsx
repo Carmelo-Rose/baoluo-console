@@ -375,7 +375,7 @@ export function MemberDrawer({
                   <TabsContent value='runtime' className='space-y-4'>
                     <MemberStatusTag member={member} />
                     {member.stale && member.running && (
-                      <div className='rounded-lg border border-border bg-muted p-3 text-sm'>
+                      <div className='rounded-lg bg-surface-sunken p-3 text-sm'>
                         配置待生效。重启后端后应用最新角色与权限。
                       </div>
                     )}

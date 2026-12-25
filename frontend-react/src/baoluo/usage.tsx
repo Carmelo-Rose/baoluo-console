@@ -449,10 +449,10 @@ export function UsagePage() {
             />
           </div>
           <Card>
-            <CardHeader>
-              <CardTitle>全站每日趋势</CardTitle>
-              <CardDescription>上海日期</CardDescription>
-            </CardHeader>
+              <CardHeader className='flex flex-row items-center justify-between'>
+                <CardTitle>全站每日趋势</CardTitle>
+                <span className='text-xs text-muted-foreground'>上海日期</span>
+              </CardHeader>
             <CardContent className='h-64'>
               <ResponsiveContainer width='100%' height='100%'>
                 <LineChart data={trend}>
@@ -571,8 +571,8 @@ export function UsagePage() {
             <CardHeader>
               <CardTitle>成员核心总表</CardTitle>
             </CardHeader>
-            <CardContent className='space-y-4'>
-              <div className='flex flex-wrap items-center gap-2'>
+            <CardContent className='space-y-0 px-0'>
+              <div className='flex flex-wrap items-center gap-2 border-b border-border px-4 py-3'>
                 <Button
                   size='sm'
                   variant={safeFocus === 'all' ? 'default' : 'outline'}
@@ -616,7 +616,7 @@ export function UsagePage() {
                   />
                 </div>
               </div>
-              <div className='overflow-x-auto'>
+              <div className='overflow-x-auto px-0'>
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -703,6 +703,7 @@ export function UsagePage() {
                   没有匹配的成员
                 </p>
               )}
+              <div className='px-4 py-3'>
               <DataPagination
                 total={visible.length}
                 page={usagePage}
@@ -715,6 +716,7 @@ export function UsagePage() {
                   setParams({ usagePage: '' })
                 }}
               />
+              </div>
             </CardContent>
           </Card>
           <p className='text-xs text-muted-foreground'>

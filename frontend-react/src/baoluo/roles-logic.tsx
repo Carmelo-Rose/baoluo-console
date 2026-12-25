@@ -51,6 +51,30 @@ export interface AffectedMember {
   inherited: boolean
 }
 
+export type RoleMember = {
+  name: string
+  displayName?: string
+  role: string
+  running: boolean
+  stale: boolean
+  inherited: boolean
+}
+
+/** Direct holders plus members whose role inherits from this role. */
+export function membersForRole(data: RolesData, role: string): RoleMember[] {
+  return data.users.flatMap((user) => {
+    const memberRole = data.roles.find((item) => item.name === user.role)
+    if (!memberRole) return []
+    const path = pathTo(memberRole, role, data.roles)
+    if (!path) return []
+    return [{ ...user, inherited: path.length > 0 }]
+  })
+}
+
+export function memberStatusOf(member: { running: boolean; stale: boolean }) {
+  return !member.running ? 'offline' : member.stale ? 'stale' : 'online'
+}
+
 /** An inherited role may override the changed values in its own generated overlay. */
 export function affectedMembers(
   data: RolesData,

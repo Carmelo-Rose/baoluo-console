@@ -27,6 +27,7 @@ import type {
   TemplateNameRow,
 } from '../../../frontend/src/types'
 import { dateTime, useRead } from './content-data'
+import { Panel } from '@/components/panel'
 import { ContentHead, Empty, GridTable, Metrics, Notice } from './content-ui'
 import {
   catalogStatusLabel,
@@ -186,8 +187,8 @@ export function TemplatesContent() {
               ],
             ]}
           />
-          <div className='rounded-lg border p-4'>
-            <div className='mb-4 flex flex-wrap gap-2'>
+          <Panel className='overflow-hidden'>
+            <div className='flex flex-wrap gap-2 border-b border-border px-4 py-3'>
               <Input
                 className='min-w-44 flex-1'
                 placeholder='搜索模板名称、ID、品牌或品类'
@@ -257,6 +258,7 @@ export function TemplatesContent() {
                 </div>
               </div>
             )}
+            <div className='px-4 pb-4 pt-3'>
             <GridTable
               headers={[
                 '模板',
@@ -343,9 +345,10 @@ export function TemplatesContent() {
                 {unrecorded ? ` · ${unrecorded} 个租户暂无采集记录` : ''}
               </p>
             </div>
-          </div>
-          <section className='mt-5 rounded-lg border p-4'>
-            <h2 className='mb-2 font-semibold'>图片灵感模板</h2>
+            </div>
+          </Panel>
+          <Panel className='mt-5 p-4'>
+            <h2 className='mb-2 text-base font-semibold'>图片灵感模板</h2>
             {usage.data.imageInspirations
               .filter((t) => (!tenant || t.user === tenant) && t.error)
               .map((t) => (
@@ -372,7 +375,7 @@ export function TemplatesContent() {
                 onPageSizeChange={inspirationPager.setPageSize}
               />
             </div>
-          </section>
+          </Panel>
         </>
       )}
       <Dialog
@@ -623,7 +626,7 @@ export function TemplateNamesContent() {
         <Empty>{focus ? '没有找到该模板' : '没有符合条件的模板'}</Empty>
       )}
       {orphan && (
-        <section className='mb-4 rounded-lg border p-4'>
+        <Panel className='mb-4 p-4'>
           <Notice>
             该模板不在当前名称目录中 · {orphan.name || orphan.workflowId} ·
             不能改显示名，仍可编辑创建者。
@@ -645,12 +648,12 @@ export function TemplateNamesContent() {
               {orphan.creator ? '修改创建者' : '填写创建者'}
             </Button>
           </div>
-        </section>
+        </Panel>
       )}
       {pagedShelves.map((s) => (
-        <section key={s.key} className='mb-4 rounded-lg border p-4'>
+        <Panel key={s.key} className='mb-4 p-4'>
           <div className='mb-3 flex flex-wrap items-center gap-2'>
-            <h2 className='font-semibold'>{s.name || s.original}</h2>
+            <h2 className='text-base font-semibold'>{s.name || s.original}</h2>
             <StatusTag>模板组</StatusTag>
             {s.name && <StatusTag tone='success'>已改名</StatusTag>}
             {s.name && (
@@ -730,7 +733,7 @@ export function TemplateNamesContent() {
               </div>,
             ])}
           />
-        </section>
+        </Panel>
       ))}
       {nameRows.length ? (
         <DataPagination
