@@ -1,20 +1,21 @@
-export type UsageSection = 'overview' | 'rank' | 'share' | 'members'
+export type UsageSection = 'overview' | 'members'
 export type ProductView = 'catalog' | 'inspiration'
 
 export const USAGE_SECTIONS: { id: UsageSection; label: string }[] = [
-  { id: 'overview', label: '总览' },
-  { id: 'rank', label: '排行' },
-  { id: 'share', label: '分布' },
-  { id: 'members', label: '成员' },
+  { id: 'overview', label: '数据总览' },
+  { id: 'members', label: '成员总表' },
 ]
 
 export function readUsageSection(raw: string | null): UsageSection {
-  if (raw === 'rank' || raw === 'share' || raw === 'members') return raw
-  return 'overview'
+  return raw === 'members' ? 'members' : 'overview'
 }
 
 export function usageSectionParam(section: UsageSection): string {
-  return section === 'overview' ? '' : section
+  return section === 'members' ? 'members' : ''
+}
+
+export function usageMembersTabLabel(count: number): string {
+  return `成员总表（${Math.max(0, count)}）`
 }
 
 export function readProductView(raw: string | null): ProductView {
@@ -101,10 +102,10 @@ export function productCatalogShowsWorkflowId(): boolean {
 }
 
 export const USAGE_RANK_TABLE_SCROLL =
-  'min-w-0 max-w-full overflow-x-auto lg:max-h-[calc(100vh-20rem)] lg:overflow-auto lg:[&_[data-slot=table-container]]:overflow-visible'
+  'min-h-0 min-w-0 max-w-full flex-1 overflow-auto lg:[&_[data-slot=table-container]]:overflow-visible'
 
 export const USAGE_MEMBERS_TABLE_SCROLL =
-  'min-w-0 max-w-full overflow-x-auto px-0 lg:max-h-[calc(100vh-22rem)] lg:overflow-auto lg:[&_[data-slot=table-container]]:overflow-visible'
+  'min-w-0 max-w-full overflow-x-auto px-0 max-h-[calc(100vh-23.5rem)] overflow-auto lg:max-h-[calc(100vh-21.25rem)] lg:[&_[data-slot=table-container]]:overflow-visible'
 
 export function luopanStayHash(hash: string): string {
   const raw = hash.startsWith('#') ? hash : '#' + hash
