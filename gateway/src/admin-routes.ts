@@ -550,7 +550,7 @@ function putHeroEffects(context: AdminContext, body: Record<string, unknown>) {
     target: 'hero-effects',
     summary: isReset
       ? `reset hero effects to defaults (enabled=${String(DEFAULT_HERO_EFFECTS.enabled)})`
-      : `hero effects enabled=${String(saved.enabled)} wordmark=${String(saved.showWordmark)} glow=${String(saved.showGlow)} garland=${String(saved.showGarland)} snow=${String(saved.showSnow)} locked=${String(saved.locked)} mode=${saved.logoMode} skin=${saved.logoSkin} ambience=${saved.ambience} engine=${saved.renderEngine}`,
+      : `hero effects enabled=${String(saved.enabled)} wordmark=${String(saved.showWordmark)} glow=${String(saved.showGlow)} garland=${String(saved.showGarland)} snow=${String(saved.showSnow)} locked=${String(saved.locked)} mode=${saved.logoMode} randomMode=${String(saved.randomLogoMode)} skin=${saved.logoSkin} randomSkin=${String(saved.randomLogoSkin)} ambience=${saved.ambience} engine=${saved.renderEngine}`,
   })
   return { ...saved, source }
 }
