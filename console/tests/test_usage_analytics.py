@@ -403,6 +403,82 @@ class ArchiveAndQueryTests(unittest.TestCase):
         self.assertEqual(member["user"], "erin")
         self.assertEqual(member["funnel"]["jobLinked"]["resultUsed"], 1)
 
+    def test_result_used_excludes_toggle_select_and_batch_clear_selection(self) -> None:
+        home = _tenant(self.tenants, "nina")
+        other = _tenant(self.tenants, "owen")
+        t = _ms(2026, 12, 24)
+        _create_analytics_db(home / "storages" / "analytics.sqlite", [
+            {"event_id": "n-su", "occurred_at": t, "event_name": "image_gen.submit",
+             "job_id": "job-n", "props": {"entry": "canvas"}},
+            {"event_id": "n-co", "occurred_at": t + 1, "event_name": "image_gen.completed",
+             "job_id": "job-n", "status": "succeeded", "props": {"job_id": "job-n"}},
+            {"event_id": "n-dl", "occurred_at": t + 2, "event_name": "image_gen.result_action",
+             "job_id": "job-n", "props": {"action": "download", "job_id": "job-n"}},
+            {"event_id": "n-re", "occurred_at": t + 3, "event_name": "image_gen.result_action",
+             "job_id": "job-n", "props": {"action": "reedit", "job_id": "job-n"}},
+            {"event_id": "n-tg", "occurred_at": t + 4, "event_name": "image_gen.result_action",
+             "job_id": "job-n", "props": {"action": "toggle_select", "job_id": "job-n"}},
+            {"event_id": "n-cl", "occurred_at": t + 5, "event_name": "image_gen.result_action",
+             "job_id": "job-n", "props": {"action": "batch_clear_selection", "job_id": "job-n"}},
+        ])
+        _create_analytics_db(other / "storages" / "analytics.sqlite", [
+            {"event_id": "o-tg", "occurred_at": t + 6, "event_name": "image_gen.result_action",
+             "job_id": "job-o", "props": {"action": "toggle_select", "job_id": "job-o"}},
+            {"event_id": "o-cl", "occurred_at": t + 7, "event_name": "image_gen.result_action",
+             "props": {"action": "batch_clear_selection"}},
+        ])
+        report = ua.service.query(start="2026-12-24", end="2026-12-24")
+        funnel = report["funnel"]["imageGen"]
+        steps = {step["id"]: step for step in funnel["steps"]}
+        self.assertEqual(steps["resultUsed"]["events"], 2)
+        self.assertEqual(steps["resultUsed"]["users"], 1)
+        self.assertEqual(steps["resultUsed"]["jobs"], 1)
+        self.assertEqual(funnel["jobLinked"]["resultUsed"], 1)
+        self.assertEqual(funnel["conversion"]["completedToResultUsed"], 1.0)
+        result = {row["action"]: row["count"] for row in funnel["resultActions"]}
+        self.assertEqual(result["download"], 1)
+        self.assertEqual(result["reedit"], 1)
+        self.assertNotIn("toggle_select", result)
+        self.assertNotIn("batch_clear_selection", result)
+        features = {row["feature"]: row for row in report["adoption"]["features"]}
+        image_gen = features["image_gen"]
+        self.assertEqual(image_gen["users"], 1)
+        self.assertEqual(image_gen["events"], 4)
+        actions = {row["action"]: row for row in image_gen["actions"]}
+        self.assertEqual(actions["result_action"]["label"], "结果被使用")
+        self.assertEqual(actions["result_action"]["events"], 2)
+        self.assertEqual(actions["toggle_select"]["label"], "勾选")
+        self.assertEqual(actions["toggle_select"]["events"], 2)
+        self.assertEqual(actions["batch_clear_selection"]["label"], "清除选择")
+        self.assertEqual(actions["batch_clear_selection"]["events"], 2)
+        members = {row["user"]: row for row in report["members"]}
+        self.assertEqual(members["nina"]["funnel"]["steps"][2]["events"], 2)
+        self.assertEqual(members["owen"]["funnel"]["steps"][2]["events"], 0)
+        self.assertEqual(members["owen"]["funnel"]["steps"][2]["users"], 0)
+
+    def test_prompt_reverse_dot_split_enters_adoption_without_funnel(self) -> None:
+        home = _tenant(self.tenants, "paul")
+        _create_analytics_db(home / "storages" / "analytics.sqlite", [
+            {"event_id": "pr-1", "occurred_at": _ms(2026, 12, 24),
+             "event_name": "prompt_reverse.start", "props": {}},
+            {"event_id": "pr-2", "occurred_at": _ms(2026, 12, 24) + 1,
+             "event_name": "prompt_reverse.complete", "props": {}},
+            {"event_id": "ig-1", "occurred_at": _ms(2026, 12, 24) + 2,
+             "event_name": "image_gen.submit", "job_id": "job-p", "props": {"entry": "canvas"}},
+        ])
+        report = ua.service.query(start="2026-12-24", end="2026-12-24")
+        features = {row["feature"]: row for row in report["adoption"]["features"]}
+        self.assertIn("prompt_reverse", features)
+        self.assertEqual(features["prompt_reverse"]["label"], "prompt_reverse")
+        self.assertFalse(features["prompt_reverse"]["registered"])
+        self.assertFalse(features["prompt_reverse"]["funnel"])
+        self.assertEqual(features["prompt_reverse"]["users"], 1)
+        self.assertEqual(features["prompt_reverse"]["events"], 2)
+        actions = {row["action"] for row in features["prompt_reverse"]["actions"]}
+        self.assertEqual(actions, {"start", "complete"})
+        self.assertNotIn("prompt_reverse", report["funnel"])
+        self.assertEqual(list(report["funnel"]), ["imageGen"])
+
     def test_unknown_feature_events_enter_adoption_without_funnel(self) -> None:
         home = _tenant(self.tenants, "frank")
         _create_analytics_db(home / "storages" / "analytics.sqlite", [
@@ -571,6 +647,53 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(body["funnel"]["imageGen"]["steps"][0]["jobs"], 1)
         finally:
             writer.close()
+
+    def test_analytics_route_excludes_non_usage_result_actions(self) -> None:
+        home = _tenant(self.tenants, "quinn")
+        t = _ms(2026, 12, 24)
+        _create_analytics_db(home / "storages" / "analytics.sqlite", [
+            {"event_id": "q-su", "occurred_at": t, "event_name": "image_gen.submit",
+             "job_id": "job-q", "props": {"entry": "canvas"}},
+            {"event_id": "q-co", "occurred_at": t + 1, "event_name": "image_gen.completed",
+             "job_id": "job-q", "status": "succeeded", "props": {"job_id": "job-q"}},
+            {"event_id": "q-dl", "occurred_at": t + 2, "event_name": "image_gen.result_action",
+             "job_id": "job-q", "props": {"action": "download", "job_id": "job-q"}},
+            {"event_id": "q-tg", "occurred_at": t + 3, "event_name": "image_gen.result_action",
+             "job_id": "job-q", "props": {"action": "toggle_select", "job_id": "job-q"}},
+            {"event_id": "q-cl", "occurred_at": t + 4, "event_name": "image_gen.result_action",
+             "job_id": "job-q", "props": {"action": "batch_clear_selection", "job_id": "job-q"}},
+            {"event_id": "q-pr", "occurred_at": t + 5, "event_name": "prompt_reverse.start",
+             "props": {}},
+        ])
+        body = self.authed.get("/api/usage/analytics?start=2026-12-24&end=2026-12-24").json()
+        self.assertTrue(body["sources"]["hasAnalyticsData"])
+        steps = {step["id"]: step for step in body["funnel"]["imageGen"]["steps"]}
+        self.assertEqual(steps["resultUsed"]["label"], "结果被使用")
+        self.assertEqual(steps["resultUsed"]["events"], 1)
+        self.assertEqual(steps["resultUsed"]["users"], 1)
+        result_actions = {row["action"] for row in body["funnel"]["imageGen"]["resultActions"]}
+        self.assertEqual(result_actions, {"download"})
+        features = {row["feature"]: row for row in body["adoption"]["features"]}
+        image_actions = {row["action"]: row for row in features["image_gen"]["actions"]}
+        self.assertEqual(image_actions["result_action"]["events"], 1)
+        self.assertEqual(image_actions["result_action"]["label"], "结果被使用")
+        self.assertEqual(image_actions["toggle_select"]["events"], 1)
+        self.assertNotEqual(image_actions["toggle_select"]["label"], "结果被使用")
+        self.assertEqual(features["prompt_reverse"]["label"], "prompt_reverse")
+        self.assertFalse(features["prompt_reverse"]["funnel"])
+
+    def test_analytics_route_empty_without_tracking_data(self) -> None:
+        home = _tenant(self.tenants, "rita")
+        (home / "sessions").mkdir()
+        body = self.authed.get("/api/usage/analytics?days=7").json()
+        self.assertFalse(body["sources"]["hasAnalyticsData"])
+        self.assertEqual(body["funnel"]["imageGen"]["steps"][2]["id"], "resultUsed")
+        self.assertEqual(body["funnel"]["imageGen"]["steps"][2]["events"], 0)
+        self.assertEqual(body["funnel"]["imageGen"]["resultActions"], [])
+        self.assertEqual(body["retention"]["summary"]["new"], 0)
+        self.assertEqual(body["adoption"]["features"][0]["feature"], "image_gen")
+        self.assertEqual(body["members"][0]["user"], "rita")
+        self.assertFalse(body["members"][0]["hasAnalyticsData"])
 
 
 if __name__ == "__main__":
