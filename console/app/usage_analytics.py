@@ -73,6 +73,13 @@ FEATURE_REGISTRY: dict[str, dict[str, Any]] = {
     },
 }
 
+# 勾选/取消勾选、清除选择不是结果被使用，不能计入漏斗第三步和采纳口径。
+NON_USAGE_RESULT_ACTIONS = frozenset({"toggle_select", "batch_clear_selection"})
+NON_USAGE_RESULT_LABELS = {
+    "toggle_select": "勾选",
+    "batch_clear_selection": "清除选择",
+}
+
 SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_.:@+-]{1,128}$")
 SAFE_EVENT = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -658,6 +665,22 @@ def _feature_of(event_name: str) -> tuple[str, str]:
     return event_name, ""
 
 
+def _result_action_name(row: sqlite3.Row) -> str:
+    raw = row["result_action"] if "result_action" in row.keys() else None
+    return str(raw or "unknown")
+
+
+def is_non_usage_result_action(action: object) -> bool:
+    return str(action or "") in NON_USAGE_RESULT_ACTIONS
+
+
+def _is_non_usage_result_event(row: sqlite3.Row) -> bool:
+    if str(row["event_name"]) != "image_gen.result_action":
+        return False
+    raw = row["result_action"] if "result_action" in row.keys() else None
+    return is_non_usage_result_action(raw)
+
+
 def _funnel_from_events(events: list[sqlite3.Row]) -> dict[str, Any]:
     submit_jobs: set[tuple[str, str]] = set()
     submit_unlinked = 0
@@ -689,11 +712,15 @@ def _funnel_from_events(events: list[sqlite3.Row]) -> dict[str, Any]:
             if job_id:
                 completed_jobs.add((user, str(job_id)))
         elif name == "image_gen.result_action":
+            action = _result_action_name(row)
+            raw_action = row["result_action"] if "result_action" in row.keys() else None
+            if is_non_usage_result_action(raw_action):
+                # 勾选/清除选择不计入「结果被使用」和结果操作使用口径。
+                continue
             result_events += 1
             result_users.add(user)
             if job_id:
                 result_jobs.add((user, str(job_id)))
-            action = row["result_action"] or "unknown"
             bucket = result_counts.setdefault(str(action), {"action": str(action), "count": 0, "users": set()})
             bucket["count"] += 1
             bucket["users"].add(user)
@@ -771,12 +798,21 @@ def _adoption_from_events(events: list[sqlite3.Row]) -> dict[str, Any]:
                 "actions": {},
             }
             features[feature] = item
-        item["users"].add(str(row["tenant_user"]))
-        item["events"] += 1
-        action_key = action or "_"
+        non_usage = _is_non_usage_result_event(row)
+        if not non_usage:
+            item["users"].add(str(row["tenant_user"]))
+            item["events"] += 1
+            action_key = action or "_"
+            action_name = action
+            action_label = FEATURE_REGISTRY.get(feature, {}).get("actions", {}).get(action, action or feature)
+        else:
+            # 原始动作分布仍展示勾选/清除选择，但不计入功能采纳和「结果被使用」。
+            action_name = _result_action_name(row)
+            action_key = action_name
+            action_label = NON_USAGE_RESULT_LABELS.get(action_name, action_name)
         bucket = item["actions"].setdefault(action_key, {
-            "action": action,
-            "label": FEATURE_REGISTRY.get(feature, {}).get("actions", {}).get(action, action or feature),
+            "action": action_name,
+            "label": action_label,
             "users": set(),
             "events": 0,
         })

@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ANALYTICS_EMPTY_HINT,
   actionDisplayName,
   actionShareItems,
+  adoptionActionLabel,
   adoptionRows,
   analyticsRangeQuery,
   costCompareColumns,
   costNote,
+  emptyImageGenFunnel,
   featureDisplayName,
   formatCohortCell,
   formatConversion,
@@ -13,7 +16,9 @@ import {
   formatYuanValue,
   funnelSampleSize,
   hasAnalyticsData,
+  isNonUsageResultAction,
   memberAnalytics,
+  resultUsageActions,
   retentionSampleSize,
   retentionStatusLabel,
   showFunnelConversion,
@@ -247,5 +252,101 @@ describe('usage analytics presentation helpers', () => {
     )
     expect(memberAnalytics(report, '陈可')).toBeNull()
     expect(retentionStatusLabel('returning')).toBe('回流')
+  })
+
+  it('does not treat toggle_select or batch_clear_selection as result usage', () => {
+    expect(isNonUsageResultAction('toggle_select')).toBe(true)
+    expect(isNonUsageResultAction('batch_clear_selection')).toBe(true)
+    expect(isNonUsageResultAction('download')).toBe(false)
+    expect(actionDisplayName('toggle_select', 'result')).toBe('勾选')
+    expect(actionDisplayName('batch_clear_selection', 'result')).toBe('清除选择')
+    expect(actionDisplayName('toggle_select', 'result')).not.toBe('结果被使用')
+    const mixed = [
+      { action: 'download', count: 2, users: 1 },
+      { action: 'toggle_select', count: 5, users: 2 },
+      { action: 'batch_clear_selection', count: 3, users: 1 },
+      { action: 'reedit', count: 1, users: 1 },
+    ]
+    expect(resultUsageActions(mixed).map((item) => item.action)).toEqual([
+      'download',
+      'reedit',
+    ])
+    expect(actionShareItems(mixed, 'result').map((item) => item.id)).toEqual([
+      'download',
+      'reedit',
+    ])
+    expect(actionShareItems(mixed, 'result')[0].pct).toBeCloseTo(66.666, 2)
+    expect(
+      adoptionActionLabel({ action: 'toggle_select', label: '结果被使用' })
+    ).toBe('勾选')
+    expect(
+      adoptionActionLabel({
+        action: 'batch_clear_selection',
+        label: '结果被使用',
+      })
+    ).toBe('清除选择')
+    expect(
+      adoptionActionLabel({ action: 'result_action', label: '结果被使用' })
+    ).toBe('结果被使用')
+  })
+
+  it('shows unregistered prompt_reverse by the raw feature name', () => {
+    expect(
+      featureDisplayName({
+        feature: 'prompt_reverse',
+        label: 'prompt_reverse',
+        registered: false,
+      })
+    ).toBe('prompt_reverse')
+    const rows: AdoptionFeature[] = [
+      {
+        feature: 'prompt_reverse',
+        label: 'prompt_reverse',
+        registered: false,
+        funnel: false,
+        users: 2,
+        events: 4,
+        actions: [
+          { action: 'start', label: 'start', users: 2, events: 2 },
+          { action: 'complete', label: 'complete', users: 1, events: 2 },
+        ],
+      },
+      {
+        feature: 'image_gen',
+        label: 'Image2 生图',
+        registered: true,
+        funnel: true,
+        users: 1,
+        events: 3,
+        actions: [],
+      },
+    ]
+    expect(adoptionRows(rows).map((item) => item.feature)).toEqual([
+      'image_gen',
+      'prompt_reverse',
+    ])
+    expect(rows[0].funnel).toBe(false)
+  })
+
+  it('keeps an empty analytics state when tracking data is missing', () => {
+    expect(ANALYTICS_EMPTY_HINT).toBe('埋点数据尚未产生')
+    expect(hasAnalyticsData(null)).toBe(false)
+    expect(
+      hasAnalyticsData({
+        ...report,
+        sources: { hasAnalyticsData: false },
+      })
+    ).toBe(false)
+    const empty = emptyImageGenFunnel()
+    expect(empty.steps.map((step) => step.id)).toEqual([
+      'submit',
+      'completed',
+      'resultUsed',
+    ])
+    expect(empty.steps[2].label).toBe('结果被使用')
+    expect(empty.steps[2].events).toBe(0)
+    expect(empty.resultActions).toEqual([])
+    expect(funnelSampleSize(empty)).toBe(0)
+    expect(showFunnelConversion(empty)).toBe(false)
   })
 })

@@ -9,6 +9,12 @@ export const SAMPLE_PERCENT_MIN = 5
 export const ENTRY_ACTION_NOTE =
   '入口操作仅覆盖模板卡/管理模板/历史，不作为漏斗第一步分母'
 export const FUNNEL_JOB_NOTE = '按可关联 job_id 的任务计算'
+export const RESULT_ACTION_NOTE =
+  '下载、重新编辑等结果使用动作。勾选与清除选择不计入「结果被使用」。'
+export const NON_USAGE_RESULT_ACTIONS = [
+  'toggle_select',
+  'batch_clear_selection',
+] as const
 export const COST_COMPARE_FALLBACK_NOTE =
   '生图费用估算与 grsai 平台参考金额口径不同，两个字段独立展示，绝不相加。'
 export const GRSAI_PAGE_PATH = '/baoluo/grsai'
@@ -43,6 +49,8 @@ const RESULT_ACTION_LABELS: Record<string, string> = {
   regenerate: '重新生成',
   save_template: '保存模板',
   'save-template': '保存模板',
+  toggle_select: '勾选',
+  batch_clear_selection: '清除选择',
 }
 
 export interface AnalyticsRange {
@@ -322,11 +330,21 @@ export function actionDisplayName(action: string, kind: 'entry' | 'result') {
   return table[action] || action || '未知'
 }
 
+export function isNonUsageResultAction(action: string | null | undefined) {
+  return (
+    action === 'toggle_select' || action === 'batch_clear_selection'
+  )
+}
+
+export function resultUsageActions(rows: FunnelActionRow[] | undefined) {
+  return (rows ?? []).filter((item) => !isNonUsageResultAction(item.action))
+}
+
 export function actionShareItems(
   rows: FunnelActionRow[] | undefined,
   kind: 'entry' | 'result'
 ) {
-  const list = rows ?? []
+  const list = kind === 'result' ? resultUsageActions(rows) : (rows ?? [])
   const sum = list.reduce((total, item) => total + item.count, 0)
   return list.map((item) => ({
     id: item.action,
@@ -335,6 +353,16 @@ export function actionShareItems(
     users: item.users,
     pct: sum > 0 ? (item.count / sum) * 100 : 0,
   }))
+}
+
+export function adoptionActionLabel(action: {
+  action: string | null
+  label: string
+}) {
+  if (isNonUsageResultAction(action.action)) {
+    return actionDisplayName(action.action || '', 'result')
+  }
+  return action.label || action.action || '未知'
 }
 
 export function funnelSampleSize(funnel: ImageGenFunnel | undefined) {

@@ -20,6 +20,7 @@ import {
   ENTRY_ACTION_NOTE,
   FUNNEL_JOB_NOTE,
   GRSAI_PAGE_PATH,
+  RESULT_ACTION_NOTE,
   RETENTION_STATUSES,
   actionShareItems,
   adoptionRows,
@@ -425,7 +426,7 @@ export function FunnelDistributionCards({
       <Card className='min-w-0 gap-2 py-3'>
         <CardHeader className='px-4'>
           <CardTitle>结果操作分布</CardTitle>
-          <CardDescription>下载、重新编辑等结果使用动作</CardDescription>
+          <CardDescription>{RESULT_ACTION_NOTE}</CardDescription>
         </CardHeader>
         <CardContent className='px-4'>
           <ShareBars
@@ -450,6 +451,7 @@ export function AdoptionDetailTable({
         <CardTitle>功能采纳明细</CardTitle>
         <CardDescription>
           覆盖已登记与未登记的 feature.action。新功能按契约埋点后会自动出现。
+          勾选与清除选择不计入「结果被使用」。
         </CardDescription>
       </CardHeader>
       <CardContent className='min-w-0 overflow-x-auto px-4'>
