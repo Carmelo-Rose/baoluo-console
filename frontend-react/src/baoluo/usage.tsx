@@ -51,7 +51,6 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageHeader } from '@/components/page-header'
 import { StatusTag } from '@/components/status-tag'
 import { DataPagination } from '@/components/data-pagination'
-import { useClientPagination } from '@/hooks/use-client-pagination'
 import { clampPage } from '@/lib/pagination'
 import {
   categoryShare,
@@ -86,12 +85,14 @@ import {
 import {
   USAGE_MEMBERS_TABLE_SCROLL,
   USAGE_RANK_TABLE_SCROLL,
-  USAGE_SECTIONS,
   readUsageSection,
+  usageMembersTabLabel,
   usageSectionParam,
+  type UsageSection,
 } from './content-split-logic'
-import { paneItemClass, paneSticky } from './split-layout'
-import { Panel } from '@/components/panel'
+
+const usageTabTriggerClass =
+  'rounded-none border-0 border-b-2 border-transparent bg-transparent px-3 shadow-none data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none'
 
 const rankTabs: { id: RankKind; label: string }[] = [
   { id: 'tool', label: '工具' },
@@ -129,7 +130,7 @@ function PeriodPicker({
         setParams({ [param]: next, ...(param === 'usageRange' ? { usagePage: '' } : {}) })
       }
     >
-      <SelectTrigger aria-label='统计周期'>
+      <SelectTrigger aria-label='统计周期' className='w-[6.5rem]'>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -155,14 +156,14 @@ function Metric({
   delta?: string
 }) {
   return (
-    <Card className='gap-2 py-4'>
-      <CardHeader>
-        <CardDescription>{title}</CardDescription>
-        <CardTitle className='text-2xl tabular-nums'>{value}</CardTitle>
+    <Card className='min-w-0 gap-1 py-2.5'>
+      <CardHeader className='px-4'>
+        <CardDescription className='truncate'>{title}</CardDescription>
+        <CardTitle className='truncate text-xl tabular-nums'>{value}</CardTitle>
       </CardHeader>
-      <CardContent className='space-y-1 text-xs text-muted-foreground'>
-        {note ? <div>{note}</div> : null}
-        {delta ? <div>{delta}</div> : null}
+      <CardContent className='space-y-0.5 px-4 text-xs text-muted-foreground'>
+        {note ? <div className='truncate'>{note}</div> : null}
+        {delta ? <div className='truncate'>{delta}</div> : null}
       </CardContent>
     </Card>
   )
@@ -173,18 +174,20 @@ function ShareList({
   items,
   empty,
   framed = true,
+  limit = 8,
 }: {
   title: string
   items: { id: string; label: string; count: number; pct: number }[]
   empty: string
   framed?: boolean
+  limit?: number
 }) {
   const body = items.length ? (
-    items.slice(0, 8).map((item) => (
+    items.slice(0, limit).map((item) => (
       <div key={item.id} className='space-y-1'>
-        <div className='flex justify-between gap-3 text-sm'>
-          <span className='truncate'>{item.label}</span>
-          <span className='tabular-nums text-muted-foreground'>
+        <div className='flex justify-between gap-2 text-sm'>
+          <span className='min-w-0 truncate' title={item.label}>{item.label}</span>
+          <span className='shrink-0 tabular-nums text-muted-foreground'>
             {formatCount(item.count)} · {Math.round(item.pct)}%
           </span>
         </div>
@@ -346,9 +349,6 @@ export function UsagePage() {
   )
   const trend = report ? dailyTrend(report, days) : []
   const ranks = rankByKind(rows, rankKind, Number.MAX_SAFE_INTEGER)
-  const rankPager = useClientPagination(ranks, {
-    resetKey: `${rankKind}|${span}`,
-  })
   const usagePage = clampPage(
     Number(params.get('usagePage')) || 1,
     visible.length,
@@ -379,29 +379,49 @@ export function UsagePage() {
     )
   }
   return (
-    <div className='space-y-6'>
-      <PageHeader
-        title='使用分析'
-        actions={
-          <>
-            <PeriodPicker value={span} param='usageRange' />
-            <Button
-              variant='outline'
-              disabled={
-                !usage?.status.configured || usage.status.running || starting
-              }
-              onClick={() => void rescan()}
-            >
-              <RefreshCw />
-              {usage?.status.running || starting ? '刷新中' : '手动刷新'}
-            </Button>
-            <Button variant='outline' disabled={!report} onClick={exportCsv}>
-              <Download />
-              导出 CSV
-            </Button>
-          </>
-        }
-      />
+    <div className='min-w-0 max-w-full space-y-2 overflow-x-hidden'>
+      <PageHeader title='使用分析' />
+      <div className='flex min-w-0 max-w-full flex-wrap items-end justify-between gap-2 border-b border-border'>
+        {report ? (
+          <Tabs
+            value={section}
+            onValueChange={(value) =>
+              setParams({
+                usageSection: usageSectionParam(value as UsageSection),
+              })
+            }
+            className='min-w-0 gap-0'
+          >
+            <TabsList className='h-10 w-full max-w-full justify-start overflow-x-auto rounded-none bg-transparent p-0'>
+              <TabsTrigger value='overview' className={usageTabTriggerClass}>
+                数据总览
+              </TabsTrigger>
+              <TabsTrigger value='members' className={usageTabTriggerClass}>
+                {usageMembersTabLabel(rows.length)}
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        ) : (
+          <div />
+        )}
+        <div className='mb-1.5 flex min-w-0 max-w-full flex-wrap items-center gap-2'>
+          <PeriodPicker value={span} param='usageRange' />
+          <Button
+            variant='outline'
+            disabled={
+              !usage?.status.configured || usage.status.running || starting
+            }
+            onClick={() => void rescan()}
+          >
+            <RefreshCw />
+            {usage?.status.running || starting ? '刷新中' : '手动刷新'}
+          </Button>
+          <Button variant='outline' disabled={!report} onClick={exportCsv}>
+            <Download />
+            导出 CSV
+          </Button>
+        </div>
+      </div>
       {errors.usage && (
         <p role='alert' className='text-sm text-destructive'>
           {errors.usage}
@@ -422,38 +442,10 @@ export function UsagePage() {
           </CardContent>
         </Card>
       ) : (
-        <div className='grid min-w-0 max-w-full items-start gap-4 lg:grid-cols-[180px_minmax(0,1fr)]'>
-          <Panel className={'min-w-0 max-w-full p-2 ' + paneSticky}>
-            <div className='mb-1 hidden px-3 py-2 text-sm font-semibold lg:block'>
-              分区
-            </div>
-            <div
-              className='flex gap-1 overflow-x-auto lg:block lg:space-y-0.5'
-              role='navigation'
-              aria-label='使用分析分区'
-            >
-              {USAGE_SECTIONS.map((item) => (
-                <button
-                  key={item.id}
-                  type='button'
-                  aria-pressed={section === item.id}
-                  className={
-                    paneItemClass(section === item.id) +
-                    ' min-w-20 shrink-0 lg:min-w-0 lg:shrink'
-                  }
-                  onClick={() =>
-                    setParams({ usageSection: usageSectionParam(item.id) })
-                  }
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </Panel>
-          <div className='min-w-0 max-w-full space-y-4'>
+        <div className='min-w-0 max-w-full space-y-2'>
           {section === 'overview' && (
           <>
-          <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-5'>
+          <div className='grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5'>
             <Metric
               title='活跃成员'
               value={formatCount(totals.active)}
@@ -488,12 +480,13 @@ export function UsagePage() {
               ).text}
             />
           </div>
-          <Card>
-              <CardHeader className='flex flex-row items-center justify-between'>
+          <div className='grid min-w-0 items-stretch gap-2 lg:grid-cols-12'>
+          <Card className='flex min-h-0 min-w-0 flex-col gap-2 py-3 lg:col-span-7'>
+              <CardHeader className='flex flex-row items-center justify-between px-4'>
                 <CardTitle>全站每日趋势</CardTitle>
                 <span className='text-xs text-muted-foreground'>上海日期</span>
               </CardHeader>
-            <CardContent className='h-64'>
+            <CardContent className='h-40 px-4 lg:h-44'>
               <ResponsiveContainer width='100%' height='100%'>
                 <LineChart data={trend}>
                   <CartesianGrid stroke='var(--border)' strokeDasharray='3 3' />
@@ -510,16 +503,13 @@ export function UsagePage() {
               </ResponsiveContainer>
             </CardContent>
           </Card>
-          </>
-          )}
-          {section === 'rank' && (
-          <Card>
-            <CardHeader>
-              <CardTitle>功能 / 技能 / 界面点击排行</CardTitle>
+          <Card className='flex min-h-0 min-w-0 flex-col gap-2 py-3 lg:col-span-5 lg:h-full'>
+            <CardHeader className='px-4'>
+              <CardTitle>成员排行</CardTitle>
             </CardHeader>
-            <CardContent className='space-y-4'>
+            <CardContent className='flex min-h-0 flex-1 flex-col gap-2 px-4'>
               <Tabs value={rankKind} onValueChange={(value) => setRankKind(value as RankKind)}>
-                <TabsList className='flex h-auto flex-wrap'>
+                <TabsList className='flex h-auto max-w-full flex-wrap'>
                   {rankTabs.map((tab) => (
                     <TabsTrigger key={tab.id} value={tab.id}>
                       {tab.label}
@@ -527,7 +517,7 @@ export function UsagePage() {
                   ))}
                 </TabsList>
               </Tabs>
-              <div className={USAGE_RANK_TABLE_SCROLL}>
+              <div className={USAGE_RANK_TABLE_SCROLL + ' max-h-44 lg:max-h-none'}>
               <Table>
                 <TableHeader className='sticky top-0 z-10'>
                   <TableRow>
@@ -538,7 +528,7 @@ export function UsagePage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {rankPager.pageRows.map((item) => (
+                  {ranks.map((item) => (
                     <TableRow key={item.id}>
                       <TableCell>{item.label}</TableCell>
                       <TableCell className='tabular-nums'>{formatCount(item.count)}</TableCell>
@@ -554,74 +544,84 @@ export function UsagePage() {
               {!ranks.length && (
                 <p className='text-sm text-muted-foreground'>所选周期没有该类调用记录</p>
               )}
-              <DataPagination
-                total={rankPager.total}
-                page={rankPager.page}
-                pageSize={rankPager.pageSize}
-                onPageChange={rankPager.setPage}
-                onPageSizeChange={rankPager.setPageSize}
-              />
             </CardContent>
           </Card>
-          )}
-          {section === 'share' && (
-          <div className='grid gap-3 lg:grid-cols-3'>
-            <Card>
-              <CardHeader>
+          </div>
+          <div className='grid min-w-0 gap-2 md:grid-cols-2 lg:grid-cols-3'>
+            <Card className='min-w-0 gap-2 py-3'>
+              <CardHeader className='px-4'>
                 <CardTitle>生图专题</CardTitle>
                 <CardDescription>
                   任务 {formatCount(totals.image2Jobs)} · 出图 {formatCount(totals.image2Images)} ·
                   失败率 {formatRate(totals.image2Failed, totals.image2Jobs)}
                 </CardDescription>
               </CardHeader>
-              <CardContent className='grid gap-4'>
+              <CardContent className='grid gap-2 px-4'>
                 <ShareList
                   framed={false}
                   title='画面比例'
                   items={imageRatios}
                   empty='暂无画面比例'
+                  limit={3}
                 />
                 <ShareList
                   framed={false}
                   title='模型分布'
                   items={imageModels}
                   empty='暂无生图模型'
+                  limit={3}
                 />
               </CardContent>
             </Card>
-            <Card>
-              <CardHeader>
+            <Card className='min-w-0 gap-2 py-3'>
+              <CardHeader className='px-4'>
                 <CardTitle>商品套图</CardTitle>
                 <CardDescription>
                   成功 {formatCount(totals.productOk)} · 失败 {formatCount(totals.productFailed)} ·
                   其他 {formatCount(totals.productOther)}
                 </CardDescription>
               </CardHeader>
-              <CardContent className='grid gap-4'>
+              <CardContent className='grid gap-2 px-4'>
                 <ShareList
                   framed={false}
                   title='按模板'
                   items={productTemplates}
                   empty='暂无套图模板'
+                  limit={3}
                 />
                 <ShareList
                   framed={false}
                   title='按范围'
                   items={productRanges}
                   empty='暂无套图范围'
+                  limit={3}
                 />
               </CardContent>
             </Card>
-            <ShareList title='视频剪辑（按模式）' items={cutModes} empty='所选周期没有视频剪辑记录' />
+            <Card className='min-w-0 gap-2 py-3 md:col-span-2 lg:col-span-1'>
+              <CardHeader className='px-4'>
+                <CardTitle>视频剪辑</CardTitle>
+              </CardHeader>
+              <CardContent className='px-4'>
+                <ShareList
+                  framed={false}
+                  title='按模式'
+                  items={cutModes}
+                  empty='所选周期没有视频剪辑记录'
+                  limit={3}
+                />
+              </CardContent>
+            </Card>
           </div>
+          </>
           )}
           {section === 'members' && (
-          <Card>
-            <CardHeader>
+          <Card className='min-w-0 max-w-full gap-3 py-4'>
+            <CardHeader className='px-4'>
               <CardTitle>成员核心总表</CardTitle>
             </CardHeader>
-            <CardContent className='space-y-0 px-0'>
-              <div className='flex flex-wrap items-center gap-2 border-b border-border px-4 py-3'>
+            <CardContent className='min-w-0 max-w-full space-y-0 px-0'>
+              <div className='flex min-w-0 max-w-full flex-wrap items-center gap-2 border-b border-border px-4 py-3'>
                 <Button
                   size='sm'
                   variant={safeFocus === 'all' ? 'default' : 'outline'}
@@ -653,10 +653,10 @@ export function UsagePage() {
                 >
                   高报错成员
                 </Button>
-                <div className='relative ml-auto'>
+                <div className='relative ml-auto min-w-0 max-w-full'>
                   <Search className='absolute top-2.5 left-3 size-4 text-muted-foreground' />
                   <Input
-                    className='pl-9'
+                    className='w-full max-w-full pl-9 sm:w-64'
                     placeholder='搜索成员、账号或角色'
                     value={search}
                     onChange={(event) =>
@@ -773,7 +773,6 @@ export function UsagePage() {
             报告生成于 {formatMs(report.generatedAt)}
             {!prior ? ' 当前周期无法计算环比。' : ''}
           </p>
-          </div>
         </div>
       )}
       <Sheet open={!!detail} onOpenChange={(open) => !open && setDetailUser(null)}>

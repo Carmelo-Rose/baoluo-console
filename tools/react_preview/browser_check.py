@@ -32,9 +32,10 @@ def check():
         page.set_viewport_size({"width": 1440, "height": 940})
         button("查看成功出图").click()
         expect(main.get_by_role("heading", name="使用分析")).to_be_visible()
-        button("排行").click()
+        expect(main.get_by_role("tab", name="数据总览")).to_be_visible()
+        expect(main.get_by_role("navigation", name="使用分析分区")).to_have_count(0)
         page.get_by_role("tab", name="生图模型").click()
-        button("成员").click()
+        page.get_by_role("tab", name="成员总表").click()
         search = page.get_by_placeholder("搜索成员、账号或角色")
         search.fill("陈可")
         button("明细").click()
@@ -56,7 +57,20 @@ def check():
         expect(sheet).not_to_be_visible()
         expect(search).to_have_value("陈可")
         assert "usageRange=7" in page.url
+        assert "usageSection=members" in page.url
         assert "/baoluo/usage" in page.url
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        page.set_viewport_size({"width": 900, "height": 800})
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        page.set_viewport_size({"width": 1440, "height": 940})
         page.get_by_role("link", name="角色与权限").click()
         expect(page.get_by_role("tab", name="权限配置")).to_have_attribute(
             "aria-selected", "true"

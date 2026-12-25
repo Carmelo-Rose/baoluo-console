@@ -15,6 +15,7 @@ import {
   productCatalogShowsWorkflowId,
   resolveInlineEditorTarget,
   templateEditorDirty,
+  usageMembersTabLabel,
   usageSectionParam,
 } from './content-split-logic'
 
@@ -47,9 +48,14 @@ describe('split layout selection helpers', () => {
   it('parses usage sections and product views from URL params', () => {
     expect(readUsageSection(null)).toBe('overview')
     expect(readUsageSection('members')).toBe('members')
+    expect(readUsageSection('overview')).toBe('overview')
+    expect(readUsageSection('rank')).toBe('overview')
+    expect(readUsageSection('share')).toBe('overview')
     expect(readUsageSection('unknown')).toBe('overview')
     expect(usageSectionParam('overview')).toBe('')
-    expect(usageSectionParam('rank')).toBe('rank')
+    expect(usageSectionParam('members')).toBe('members')
+    expect(usageMembersTabLabel(8)).toBe('成员总表（8）')
+    expect(usageMembersTabLabel(0)).toBe('成员总表（0）')
     expect(readProductView('inspiration')).toBe('inspiration')
     expect(readProductView(null)).toBe('catalog')
     expect(productViewParam('catalog')).toBe('')
@@ -132,12 +138,11 @@ describe('split layout selection helpers', () => {
 
   it('keeps product workflow ids visible and usage tables independently scrollable', () => {
     expect(productCatalogShowsWorkflowId()).toBe(true)
-    expect(USAGE_RANK_TABLE_SCROLL).toContain('lg:max-h-[calc(100vh-20rem)]')
-    expect(USAGE_RANK_TABLE_SCROLL).toContain('lg:overflow-auto')
-    expect(USAGE_RANK_TABLE_SCROLL).toContain('overflow-x-auto')
+    expect(USAGE_RANK_TABLE_SCROLL).toContain('overflow-auto')
     expect(USAGE_RANK_TABLE_SCROLL).toContain('min-w-0')
     expect(USAGE_RANK_TABLE_SCROLL).toContain('max-w-full')
-    expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('lg:max-h-[calc(100vh-22rem)]')
+    expect(USAGE_RANK_TABLE_SCROLL).toContain('flex-1')
+    expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('lg:max-h-[calc(100vh-21.25rem)]')
     expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('overflow-x-auto')
     expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('min-w-0')
     expect(USAGE_MEMBERS_TABLE_SCROLL).toContain('max-w-full')
