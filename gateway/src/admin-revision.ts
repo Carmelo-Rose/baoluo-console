@@ -9,6 +9,7 @@ import { modelProvidersFile } from './model-providers.ts'
 import { modelPolicyFile, modelSecretFile } from './admin-models.ts'
 import { tenantDeploymentsFile } from './admin-model-deployments.ts'
 import { conversationSelectionFile } from './admin-model-selection.ts'
+import { modelCreditRatesFile } from './conversation-usage.ts'
 
 const responses = new WeakMap<ServerResponse, GatewayConfig>()
 
@@ -16,7 +17,7 @@ export function adminRevision(config: GatewayConfig): string {
   const settingsDir = dirname(config.consoleSettingsFile)
   const files = [config.usersFile, config.consoleStateFile, config.consoleSettingsFile, modelProvidersFile(config), config.loginLinksFile,
     productTemplateMetadataFile(config), modelPolicyFile(config), modelSecretFile(config), modelSecretFile(config, 'qianwen-plan'),
-    tenantDeploymentsFile(config), conversationSelectionFile(config), join(settingsDir, 'model-routing.json'),
+    tenantDeploymentsFile(config), conversationSelectionFile(config), modelCreditRatesFile(config), join(settingsDir, 'model-routing.json'),
     join(settingsDir, '.qianwen-api-key'), join(settingsDir, '.qianwen-plan-api-key')]
   if (config.consoleOverlayDir !== '' && existsSync(config.consoleOverlayDir)) {
     files.push(...readdirSync(config.consoleOverlayDir).sort().map(file => join(config.consoleOverlayDir, file)))
