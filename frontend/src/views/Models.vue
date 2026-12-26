@@ -36,7 +36,8 @@ function effortShort(level: string | undefined): string {
   return EFFORT_OPTIONS.find(item => item.value === level)?.short ?? level;
 }
 interface SelectionRoute { provider: SelectionProvider; model: string }
-interface ReasoningPolicy { mode: 'locked' | 'configurable'; defaultEffort?: string; allowedEfforts?: string[] }
+interface ModelReasoningPolicy { defaultEffort?: string; allowedEfforts?: string[] }
+interface ReasoningPolicy extends ModelReasoningPolicy { mode: 'locked' | 'configurable'; perModel?: Record<string, ModelReasoningPolicy> }
 interface QuotaDefaults { visible: boolean; weeklyCredits: number | null; fallbackModel: SelectionRoute | null }
 interface TenantQuota { visible?: boolean; weeklyCredits?: number | null; fallbackModel?: SelectionRoute | null }
 interface TenantModelSelection {
@@ -61,6 +62,7 @@ interface ModelSelectionDraft {
   reasoningMode: ReasoningMode;
   reasoningDefault: string;
   reasoningAllowed: string[];
+  reasoningPerModel?: Record<string, ModelReasoningPolicy>;
   quotaVisible: boolean;
   quotaWeeklyCredits: string;
   quotaFallback: string;
@@ -177,7 +179,14 @@ function cloneReasoningPolicy(policy: ReasoningPolicy | null | undefined): Reaso
     mode: policy.mode,
     ...(policy.defaultEffort ? { defaultEffort: policy.defaultEffort } : {}),
     ...(policy.allowedEfforts?.length ? { allowedEfforts: [...policy.allowedEfforts] } : {}),
+    ...(policy.perModel === undefined ? {} : { perModel: clonePerModel(policy.perModel) }),
   };
+}
+function clonePerModel(policies: Record<string, ModelReasoningPolicy>): Record<string, ModelReasoningPolicy> {
+  return Object.fromEntries(Object.entries(policies).map(([model, policy]) => [model, {
+    ...(policy.defaultEffort === undefined ? {} : { defaultEffort: policy.defaultEffort }),
+    ...(policy.allowedEfforts === undefined ? {} : { allowedEfforts: [...policy.allowedEfforts] }),
+  }]));
 }
 function cloneQuota(quota: TenantQuota | null | undefined): TenantQuota | null | undefined {
   if (quota === undefined) return undefined;
@@ -209,6 +218,7 @@ function cloneSelectionDraft(value: ModelSelectionResponse): ModelSelectionDraft
     reasoningMode: value.reasoning ? value.reasoning.mode : 'inherit',
     reasoningDefault: value.reasoning?.defaultEffort ?? '',
     reasoningAllowed: value.reasoning?.allowedEfforts ? [...value.reasoning.allowedEfforts] : [],
+    ...(value.reasoning?.perModel === undefined ? {} : { reasoningPerModel: clonePerModel(value.reasoning.perModel) }),
     quotaVisible: q?.visible ?? false,
     quotaWeeklyCredits: q?.weeklyCredits != null ? String(q.weeklyCredits) : '',
     quotaFallback: q?.fallbackModel ? routeKey(q.fallbackModel) : (value.fallbackModel ? routeKey(value.fallbackModel) : INHERIT),
@@ -264,6 +274,7 @@ function selectionPayload(value: ModelSelectionDraft): {
       mode: value.reasoningMode === 'locked' ? 'locked' : 'configurable',
       ...(value.reasoningDefault ? { defaultEffort: value.reasoningDefault } : {}),
       ...(value.reasoningMode === 'configurable' && value.reasoningAllowed.length ? { allowedEfforts: [...value.reasoningAllowed] } : {}),
+      ...(value.reasoningPerModel === undefined ? {} : { perModel: clonePerModel(value.reasoningPerModel) }),
     };
   }
   if (hasGlobalQuota) {
@@ -286,6 +297,7 @@ function setTenantReasoningMode(name: string, mode: unknown) {
     mode: mode === 'locked' ? 'locked' : 'configurable',
     ...(entry.reasoning?.defaultEffort ? { defaultEffort: entry.reasoning.defaultEffort } : {}),
     ...(mode === 'configurable' && entry.reasoning?.allowedEfforts?.length ? { allowedEfforts: [...entry.reasoning.allowedEfforts] } : {}),
+    ...(entry.reasoning?.perModel === undefined ? {} : { perModel: clonePerModel(entry.reasoning.perModel) }),
   };
 }
 function setTenantReasoningDefault(name: string, effort: unknown) {

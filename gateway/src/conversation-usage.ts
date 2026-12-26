@@ -75,7 +75,6 @@ export type WeeklyUsageClientView =
     readonly remainingPercent: number
     readonly resetAt: string
     readonly degraded: boolean
-    readonly byModel: readonly { readonly model: string; readonly sharePercent: number }[]
   }
 
 const MANAGED_PROVIDERS = new Set(['baoluo-qianwen', 'baoluo-qianwen-plan'])
@@ -190,6 +189,12 @@ export function setModelCreditRates(config: GatewayConfig, actor: string, value:
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100
+}
+
+function usagePercent(used: number, limit: number): number {
+  const percent = round1((used / limit) * 100)
+  // A rounded display must not imply enforcement before the actual limit.
+  return used < limit ? Math.min(99.9, percent) : percent
 }
 
 function round1(value: number): number {
@@ -333,23 +338,24 @@ export function scanConversationUsage(config: GatewayConfig, nowMs = Date.now())
         cacheWriteTokens: Number(row.cache_write_tokens) || 0,
         outputTokens: Number(row.output_tokens) || 0,
         reasoningTokens: Number(row.reasoning_tokens) || 0,
-        estimatedCredits: round2(credits),
+        estimatedCredits: credits,
         sharePercent: 0,
       }
     })
     for (const entry of modelEntries) {
       entry.sharePercent = totalCredits > 0 ? round1((entry.estimatedCredits / totalCredits) * 100) : 0
+      entry.estimatedCredits = round2(entry.estimatedCredits)
     }
     modelEntries.sort((left, right) => right.estimatedCredits - left.estimatedCredits || right.outputTokens - left.outputTokens)
     poolEstimatedCredits += totalCredits
     const weeklyCredits = quota.weeklyCredits
-    const usedPercent = weeklyCredits !== null && weeklyCredits > 0 ? round1((totalCredits / weeklyCredits) * 100) : null
+    const usedPercent = weeklyCredits !== null && weeklyCredits > 0 ? usagePercent(totalCredits, weeklyCredits) : null
     const remainingPercent = usedPercent !== null ? round1(Math.max(0, 100 - usedPercent)) : null
     const exceeded = weeklyCredits !== null && totalCredits >= weeklyCredits
     tenants[user] = {
       weekStart: window.weekStart,
       resetAt: window.resetAt,
-      usedCredits: round2(totalCredits),
+      usedCredits: totalCredits,
       weeklyCredits,
       usedPercent,
       remainingPercent,
@@ -408,17 +414,20 @@ export function tenantWeeklyUsageView(config: GatewayConfig, user: string, nowMs
   const persisted = readPersistedUsageState(config)
   const entry = persisted && persisted.weekStart === window.weekStart ? persisted.tenants[user] : undefined
   const usedCredits = entry?.usedCredits ?? 0
-  const usedPercent = round1((usedCredits / quota.weeklyCredits) * 100)
+  // Older snapshots rounded credits before persistence. Reuse the scanner's
+  // decision when the limit is unchanged, including during rolling upgrades.
+  const sameLimit = entry?.weeklyCredits === quota.weeklyCredits
+  const degraded = sameLimit ? entry.exceeded : usedCredits >= quota.weeklyCredits
+  const usedPercent = sameLimit && entry.usedPercent !== null
+    ? (degraded ? entry.usedPercent : Math.min(99.9, entry.usedPercent))
+    : usagePercent(usedCredits, quota.weeklyCredits)
   const remainingPercent = round1(Math.max(0, 100 - usedPercent))
   return {
     visible: true,
     usedPercent,
     remainingPercent,
     resetAt: window.resetAt,
-    degraded: usedCredits >= quota.weeklyCredits,
-    byModel: (entry?.byModel ?? [])
-      .filter(row => row.sharePercent > 0)
-      .map(row => ({ model: row.model, sharePercent: row.sharePercent })),
+    degraded,
   }
 }
 

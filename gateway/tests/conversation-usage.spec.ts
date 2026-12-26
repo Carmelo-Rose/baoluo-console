@@ -89,6 +89,33 @@ describe('currentShanghaiWeekWindow', () => {
 })
 
 describe('scanConversationUsage & tenantWeeklyUsageView', () => {
+  it.each([
+    [996, 99.6, false],
+    [999, 99.9, false],
+    [1000, 100, true],
+    [1001, 100.1, true],
+  ] as const)('keeps tenant and routing decisions aligned at %i input tokens', (input, percent, degraded) => {
+    const config = makeConfig()
+    const now = Date.parse('2026-12-25T12:00:00.000Z')
+    writeFileSync(conversationSelectionFile(config), JSON.stringify({
+      version: 2,
+      global: [{ provider: 'qianwen-plan', model: 'qwen4-max' }],
+      quotaDefaults: { visible: true, weeklyCredits: 1, fallbackModel: null },
+      tenants: { alice: { models: null, defaultModel: null } },
+    }))
+    seedTenantDb(config.tenantRoot, 'alice', [{
+      time: now, provider: 'baoluo-qianwen-plan', model: 'qwen4-max', input,
+      cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0,
+    }])
+    const snapshot = scanConversationUsage(config, now)
+    expect(snapshot.tenants.alice).toMatchObject({ exceeded: degraded, usedPercent: percent })
+    expect(snapshot.tenants.alice?.byModel[0]?.sharePercent).toBe(100)
+    expect(tenantWeeklyUsageView(config, 'alice', now)).toEqual({
+      visible: true, usedPercent: percent, remainingPercent: Math.max(0, (1000 - input) / 10),
+      resetAt: '2026-12-27T16:00:00.000Z', degraded,
+    })
+  })
+
   it('estimates Credits from llm_calls, marks unpriced models, and serves percentage-only tenant views', () => {
     const config = makeConfig()
     const now = Date.parse('2026-12-25T12:00:00.000Z')
