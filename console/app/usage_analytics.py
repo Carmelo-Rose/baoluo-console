@@ -321,7 +321,8 @@ def read_snapshot_events(snapshot_path: Path) -> list[dict[str, Any]]:
         ) if name in columns]
         if "event_id" not in wanted or "event_name" not in wanted or "occurred_at" not in wanted:
             return []
-        rows = conn.execute(f"SELECT {', '.join(wanted)} FROM analytics_events").fetchall()
+        # Experience details belong to the tenant. Only legacy events enter the central archive.
+        rows = conn.execute(f"SELECT {', '.join(wanted)} FROM analytics_events WHERE event_name <> 'ux.action'")
         events = []
         for row in rows:
             item = extract_safe_fields(row)

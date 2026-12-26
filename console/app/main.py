@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,6 +22,7 @@ from .routes.baoluo_routes import router as baoluo_router
 from .routes.test_models import router as test_models_router
 from .routes.admin_routes import router as admin_router
 from .routes.usage_routes import router as usage_router
+from .routes.experience_routes import router as experience_router
 from .usage import scanner as usage_scanner
 from .usage_analytics import service as usage_analytics_service
 from .routes.grsai_routes import router as grsai_router
@@ -28,11 +30,15 @@ from .grsai import service as grsai_service
 from .routes.ws import router as ws_router
 
 cfg = get_config()
-logging.basicConfig(
-    level=getattr(logging, cfg.logging.level.upper(), logging.INFO),
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    handlers=[logging.StreamHandler(), logging.FileHandler(cfg.logging.file, encoding="utf-8")],
-)
+if not logging.getLogger().handlers:
+    file_handler = logging.FileHandler(cfg.logging.file, encoding="utf-8")
+    logging.basicConfig(
+        level=getattr(logging, cfg.logging.level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[logging.StreamHandler(), file_handler],
+    )
+    # Close before temporary configuration directories are removed at exit on Windows.
+    atexit.register(file_handler.close)
 log = logging.getLogger("console.main")
 
 # registry.py 导入时已经 eager-parse 过一次（解析失败这里就不会执行到），
@@ -99,6 +105,7 @@ app.include_router(baoluo_router)
 app.include_router(test_models_router)
 app.include_router(admin_router)
 app.include_router(usage_router)
+app.include_router(experience_router)
 app.include_router(grsai_router)
 app.include_router(ws_router)
 

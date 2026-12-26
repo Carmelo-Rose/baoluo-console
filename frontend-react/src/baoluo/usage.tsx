@@ -68,6 +68,7 @@ import {
   type UsageSection,
 } from './content-split-logic'
 import { rolesRefreshHint } from './refresh-merge'
+import { TenantActivityPanel } from './tenant-activity-panel'
 import {
   analyticsRangeQuery,
   emptyImageGenFunnel,
@@ -1197,15 +1198,18 @@ export function UsagePage() {
           </SheetHeader>
           <div className='px-4 pb-6'>
             {detail && report ? (
-              <MemberDetail
-                row={detail}
-                now={now}
-                report={report}
-                days={days}
-                analyticsMember={detailAnalytics}
-                analyticsReady={analyticsReady}
-                analyticsLoading={analyticsLoading}
-              />
+              <div className='space-y-4'>
+                <TenantActivityPanel key={detail.user} tenant={detail.user} />
+                <MemberDetail
+                  row={detail}
+                  now={now}
+                  report={report}
+                  days={days}
+                  analyticsMember={detailAnalytics}
+                  analyticsReady={analyticsReady}
+                  analyticsLoading={analyticsLoading}
+                />
+              </div>
             ) : null}
           </div>
         </SheetContent>
