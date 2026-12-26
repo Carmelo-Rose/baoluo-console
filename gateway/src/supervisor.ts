@@ -603,9 +603,20 @@ export class Supervisor {
       existing.lastActivity = Date.now()
       return existing
     }
-    if (existing?.starting !== undefined) return existing.starting
     if (hasLuopanHold(this.config.tenantRoot, user)) throw new Error(`gateway: ${user} has an unconfirmed luopan delivery; operator verification required`)
-    if (readStopHolds(this.config.tenantRoot).some(row => row.user === user)) throw new Error(`gateway: ${user} has an unconfirmed backend stop`)
+    const hold = readStopHolds(this.config.tenantRoot).find(row => row.user === user)
+    // A live start reserves its runner before the handshake completes. Only
+    // share that exact generation's wait; a foreign or damaged hold still blocks.
+    const ownsStartingHold = hold === undefined
+      ? existing?.child === undefined
+      : existing?.child?.pid !== undefined && hold.pid === existing.child.pid
+        && hold.id === this.stopIds.get(user) && hold.state === undefined && !hold.confirmed
+    if (existing?.starting !== undefined && ownsStartingHold) {
+      await existing.starting
+      // Recheck the current account and home ownership after the wait.
+      return this.ensureReady(user)
+    }
+    if (hold !== undefined || existing?.starting !== undefined) throw new Error(`gateway: ${user} has an unconfirmed backend stop`)
     const record = existing ?? this.createRecord(user)
     this.backends.set(user, record)
     const start = this.start(record).finally(() => { delete record.starting })
@@ -998,7 +1009,11 @@ export class Supervisor {
     }
     try {
       const url = await this.awaitReadyUrl(record, child, log)
-      this.storeCookies(record, await handshake(record.port, url.pathname + url.search))
+      const cookies = await handshake(record.port, url.pathname + url.search)
+      this.assertRootIdentity()
+      this.assertAccountHome(record.user)
+      if (record.child !== child) throw new Error('gateway: backend stopped during handshake')
+      this.storeCookies(record, cookies)
       record.ready = true
       record.lastActivity = Date.now()
       this.quiescing.delete(record.user)
