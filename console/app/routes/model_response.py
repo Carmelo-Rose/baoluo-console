@@ -19,7 +19,7 @@ def normalize_model_response(
 
     detail = (
         "Gateway 管理上游返回了非 JSON 响应，请检查 Gateway 管理服务配置。"
-        if path == "models/selection"
+        if path in {"models/selection", "models/usage", "models/usage/refresh", "models/credit-rates"}
         else "模型管理上游返回了非 JSON 响应，请检查 BC 当前进程加载的模型控制服务配置。"
     )
     body = json.dumps({"detail": detail}, ensure_ascii=False).encode("utf-8")

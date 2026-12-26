@@ -21,6 +21,7 @@ export type AuditAction =
   | 'models.credential'
   | 'models.route'
   | 'models.selection'
+  | 'models.credit-rates'
   | 'models.publish'
   | 'template.creator'
   /** A person's entitlement role changed. */

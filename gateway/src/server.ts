@@ -27,6 +27,7 @@ import { assertSameOrigin, effectiveRole } from './admin-authorization.ts'
 import { handleAdminRequest, isAdminPath, shouldOfferConsole } from './admin-routes.ts'
 import type { GatewayConfig } from './config.ts'
 import { effectiveLuopan } from './console-settings.ts'
+import { ConversationUsageScheduler, tenantWeeklyUsageView } from './conversation-usage.ts'
 import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { productStatuses } from './feedback-ledger.ts'
 import { InternalAdmin } from './internal-admin.ts'
@@ -57,6 +58,7 @@ const LOGIN_PATH = '/__gw/login'
 const LOGOUT_PATH = '/__gw/logout'
 const STATUS_PATH = '/__gw/status'
 const WHOAMI_PATH = '/__gw/whoami'
+const WEEKLY_USAGE_PATH = '/__gw/usage/weekly'
 /** Login-name list for the workbench share picker. Gateway-owned; never proxied. */
 const DIRECTORY_PATH = '/__gw/directory'
 /** Starts only the signed-in account's backend. See {@link Gateway.prepare}. */
@@ -145,6 +147,7 @@ export class Gateway {
   private readonly supervisor: Supervisor
   private readonly internal?: InternalAdmin
   private readonly videoRemake?: VideoRemake
+  private readonly usageScheduler: ConversationUsageScheduler
   private readonly releaseRoot: TenantRootLease
   private readonly config: GatewayConfig
   private rootReleased = false
@@ -159,6 +162,7 @@ export class Gateway {
       this.config = config
       supervisor = new Supervisor(config, this.releaseRoot.assertIdentity)
       this.supervisor = supervisor
+      this.usageScheduler = new ConversationUsageScheduler(config)
       if (config.internalAdmin !== undefined) this.internal = new InternalAdmin(config, this.supervisor)
       if (config.videoRemake !== undefined) this.videoRemake = new VideoRemake(config.videoRemake, config.usersFile, this.supervisor, config.defaultRole)
       this.server = createServer((req, res) => {
@@ -193,6 +197,7 @@ export class Gateway {
         settle()
       })
       })
+      this.usageScheduler.start()
     } catch (error) { this.close(); await this.awaitShutdown(); throw error }
   }
 
@@ -206,6 +211,7 @@ export class Gateway {
 
   /** Close the listener and stop every backend. */
   close(): void {
+    this.usageScheduler?.stop()
     this.supervisor.shutdown()
     this.internal?.close()
     this.server.closeAllConnections()
@@ -355,6 +361,10 @@ export class Gateway {
       const role = effectiveRole(this.config, account)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify({ name: user, displayName, role, console: shouldOfferConsole(this.config, user) }))
+      return
+    }
+    if (path === WEEKLY_USAGE_PATH) {
+      sendJson(res, 200, tenantWeeklyUsageView(this.config, user))
       return
     }
     if (path === PREPARE_PATH) {

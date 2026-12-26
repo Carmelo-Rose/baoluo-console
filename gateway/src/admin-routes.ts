@@ -22,6 +22,7 @@ import { appendAudit, appendRecoveryAudit, readAudit } from './admin-audit.ts'
 import { readLuopanHolds, recoverLuopanHold } from './luopan-holds.ts'
 import { modelPayload, setModelCredential, setModelRoute } from './admin-models.ts'
 import { modelSelectionPayload, setModelSelection, withConversationSelectionRemoved } from './admin-model-selection.ts'
+import { readModelCreditRates, refreshConversationUsage, setModelCreditRates, usageAdminPayload } from './conversation-usage.ts'
 import { deploymentPayload, publishModelPolicy, publishAllModelPolicy, withTenantModelAssignmentRemoved } from './admin-model-deployments.ts'
 import { adminRevision, registerRevisionResponse, sendRevision } from './admin-revision.ts'
 import {
@@ -971,7 +972,31 @@ async function dispatchAdminRequest(
         return
       }
       setModelSelection(config, context.user, body, context.supervisor)
+      await refreshConversationUsage(config).catch(() => undefined)
       sendJson(res, 200, modelSelectionPayload(config))
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/usage` && method === 'GET') {
+      sendJson(res, 200, usageAdminPayload(config))
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/usage/refresh` && method === 'POST') {
+      sendJson(res, 200, await refreshConversationUsage(config))
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/credit-rates` && method === 'GET') {
+      sendJson(res, 200, readModelCreditRates(config))
+      return
+    }
+    if (path === `${ADMIN_PATH}/api/models/credit-rates` && method === 'PUT') {
+      const body = await readJson(req)
+      if (body === undefined) {
+        sendJson(res, 400, { error: 'gateway admin: a JSON credit-rates body is required' })
+        return
+      }
+      const saved = setModelCreditRates(config, context.user, body)
+      await refreshConversationUsage(config).catch(() => undefined)
+      sendJson(res, 200, saved)
       return
     }
     if (path === `${ADMIN_PATH}/api/models/deployments` && method === 'GET') {

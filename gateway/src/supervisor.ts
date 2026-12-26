@@ -241,6 +241,7 @@ export function tenantLaunch(
     DSH_HOME: record.home,
     DSH_MODEL_ROUTING_FILE: join(dirname(config.consoleSettingsFile), 'model-routing.json'),
     DSH_CONVERSATION_SELECTION_FILE: join(dirname(config.consoleSettingsFile), 'conversation-model-selection.json'),
+    DSH_CONVERSATION_USAGE_STATE_FILE: join(dirname(config.consoleSettingsFile), 'conversation-usage-state.json'),
     DSH_QIANWEN_KEY_FILE: join(dirname(config.consoleSettingsFile), '.qianwen-api-key'),
     // Legacy (unassigned) tenants never carry plan routes; an assigned tenant
     // replaces this with its policy's immutable key snapshot.
@@ -345,6 +346,7 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv,
     .update('\0').update(env.DSH_TENANT_RELEASE_ID ?? '')
     .update('\0').update(env.DSH_CONVERSATION_DEPLOYMENTS_FILE ?? '')
     .update('\0').update(env.DSH_CONVERSATION_SELECTION_FILE ?? '')
+    .update('\0').update(env.DSH_CONVERSATION_USAGE_STATE_FILE ?? '')
     .update('\0').update(env.DSH_BAOLUO_MODEL_REVISION ?? '')
   if (conversationLive) {
     for (const part of restartModelPolicy(env)) hash.update('\0').update(part)
