@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { JSDOM } from 'jsdom'
 import type { GatewayConfig } from '../src/config.ts'
 import { renderWaitingPage } from '../src/login-page.ts'
+import { beginStopHold, endStopHold } from '../src/luopan-holds.ts'
 import { Gateway } from '../src/server.ts'
 import { GATEWAY_COOKIE, mintSession } from '../src/session-cookie.ts'
 import { BackendsBusyError, type TenantBackend } from '../src/supervisor.ts'
@@ -371,6 +372,40 @@ describe('POST /__gw/prepare', () => {
     expect(await right.json()).toEqual({ ready: true })
     expect(calls).toBe(1)
     expect(supervisor.isReady('jalen')).toBe(true)
+  })
+
+  it('shares the pending runner only while its reservation matches the starting generation', async () => {
+    const { gateway } = await start()
+    const supervisor = gateway['supervisor']
+    const root = gateway['config'].tenantRoot
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let holdId: string | undefined
+    supervisor['start'] = async record => {
+      record.child = Object.assign(new FakeBackend(), { pid: 12345 }) as unknown as TenantBackend['child']
+      holdId = beginStopHold(root, record.user, 12345)
+      supervisor['stopIds'].set(record.user, holdId)
+      entered.resolve()
+      await release.promise
+      record.ready = true
+      return record
+    }
+    try {
+      const first = supervisor.ensureReady('jalen')
+      await entered.promise
+      supervisor['stopIds'].delete('jalen')
+      await expect(supervisor.ensureReady('jalen')).rejects.toThrow(/unconfirmed backend stop/u)
+      supervisor['stopIds'].set('jalen', holdId!)
+      const second = supervisor.ensureReady('jalen')
+      await new Promise<void>(resolve => setImmediate(resolve))
+      release.resolve()
+      expect(await second).toBe(await first)
+    } finally {
+      release.resolve()
+      const record = supervisor['backends'].get('jalen')
+      if (record !== undefined) delete record.child
+      if (holdId !== undefined) endStopHold(root, 'jalen', holdId)
+    }
   })
 
   it('refuses to start or query another account', async () => {
