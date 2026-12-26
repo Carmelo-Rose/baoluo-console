@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GatewayConfig } from '../src/config.ts'
 import { proxyUpgrade } from '../src/proxy.ts'
 import { Supervisor, type TenantBackend } from '../src/supervisor.ts'
+import { currentShareToken, issueShareToken } from '../src/share-token.ts'
 import { closeFrame, SERVICE_RESTART_CLOSE_CODE } from '../src/ws-close.ts'
 
 const RESTARTING_FRAME = Buffer.from([0x88, 0x0c, 0x03, 0xf4, ...Buffer.from('restarting')])
@@ -86,6 +87,23 @@ describe('announcing a restart', () => {
       one.upstream.write('late backend bytes')
       expect(one.frame()).toEqual(RESTARTING_FRAME)
       expect(supervisor.announceRestartAll()).toBe(0)
+    } finally {
+      supervisor.shutdown()
+    }
+  })
+
+  it('rejects a cached finance backend after account removal and closes both ends of its sockets', async () => {
+    const supervisor = supervisorFixture()
+    const { client, upstream } = pair()
+    const child = { pid: undefined } as unknown as ChildProcess
+    const backend = backendRecord({ child, financeEnabled: true, sockets: new Set([{ client, upstream }]) })
+    supervisor['backends'].set('ann', backend)
+    issueShareToken('ann', undefined)
+    try {
+      await expect(supervisor.ensureReady('ann')).rejects.toThrow('finance access revoked')
+      expect(client.destroyed && upstream.destroyed).toBe(true)
+      expect(currentShareToken('ann', undefined)).toBeUndefined()
+      expect(supervisor.isReady('ann')).toBe(false)
     } finally {
       supervisor.shutdown()
     }

@@ -9,6 +9,7 @@
  *   POST /__gw/link     consume the link, mint `dsh-gw`, redirect to /
  *   GET  /__gw/status   identify a Gateway deployment without exposing identity
  *   GET  /__gw/whoami   the signed-in user as JSON, for the tenant's sidebar account menu
+ *   GET  /__gw/release-features   enabled business feature IDs for the signed-in user
  *   GET  /__gw/directory  login names for the workbench share picker
  *   POST /__gw/prepare  start the signed-in account's backend; see {@link Gateway.prepare}
  *   POST /__gw/internal/report-shares  loopback report copy, bearer token, not a browser cookie
@@ -29,6 +30,7 @@ import type { GatewayConfig } from './config.ts'
 import { effectiveLuopan } from './console-settings.ts'
 import { BODY_TOO_LARGE, readBody, sendPayloadTooLarge } from './http-body.ts'
 import { productStatuses } from './feedback-ledger.ts'
+import { historyIdentity } from './history-identity.ts'
 import { InternalAdmin } from './internal-admin.ts'
 import { consumeLoginLink, LOGIN_LINK_PATH, peekLoginLink } from './login-links.ts'
 import { renderAccountPage, renderLinkConfirmPage, renderLoginPage, renderStatusPage, renderWaitingPage } from './login-page.ts'
@@ -57,6 +59,7 @@ const LOGIN_PATH = '/__gw/login'
 const LOGOUT_PATH = '/__gw/logout'
 const STATUS_PATH = '/__gw/status'
 const WHOAMI_PATH = '/__gw/whoami'
+const RELEASE_FEATURES_PATH = '/__gw/release-features'
 /** Login-name list for the workbench share picker. Gateway-owned; never proxied. */
 const DIRECTORY_PATH = '/__gw/directory'
 /** Starts only the signed-in account's backend. See {@link Gateway.prepare}. */
@@ -344,6 +347,16 @@ export class Gateway {
       await this.productFeedback(req, res, account, requestUrl)
       return
     }
+    if (path === RELEASE_FEATURES_PATH) {
+      if (user === undefined) { sendJson(res, 401, { error: 'Authentication required' }); return }
+      if (req.method !== 'GET') { sendJson(res, 405, { error: 'Method not allowed' }, { allow: 'GET' }); return }
+      try {
+        sendJson(res, 200, { features: this.supervisor.releaseFeatures(user) })
+      } catch {
+        sendJson(res, 503, { error: 'Feature permissions unavailable' })
+      }
+      return
+    }
     if (user === undefined) {
       this.refuse(req, res, path)
       return
@@ -354,7 +367,8 @@ export class Gateway {
       const displayName = account?.displayName ?? ''
       const role = effectiveRole(this.config, account)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ name: user, displayName, role, console: shouldOfferConsole(this.config, user) }))
+      const history = account === undefined ? undefined : historyIdentity(this.secret, account)
+      res.end(JSON.stringify({ name: user, displayName, role, console: shouldOfferConsole(this.config, user), ...history }))
       return
     }
     if (path === PREPARE_PATH) {
