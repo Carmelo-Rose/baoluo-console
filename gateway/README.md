@@ -60,6 +60,12 @@ Image2 内置普通成员和共享策略恢复 GPT Image 2.5 标准档，分别�
 
 ## 视频复刻待办
 
+批量复刻按原片分别调用 `POST /api/video-remake/jobs`。同批共用 `batchId`、`batchSize` 和统一要求 `notes`，每单使用独立的 `jobId`、从 1 开始的 `batchIndex` 和可选的 `itemNotes`。重试沿用原编号。租户通过 `GET /api/video-remake/history` 按 `stage` 筛选，按 `offset` 和 `limit` 分页。统计和分页均限定当前账号及其身份标识，不包含未提交的草稿。
+
+仅登录名为 `test` 的订单可由授权负责人点交付时自动领取。没有可用终稿时，Gateway 将原片副本放入私有的 `test-deliveries` 目录，交付事件携带 `simulated: true`。正式单仍须先领取并提供终稿。
+
+正常交付后，Gateway 校验制作方工单目录中的 `<单号>-request.compare.mp4` 和 `<单号>-request.compare.json`，要求原片、终稿和对比文件的 SHA-256 均匹配。缺失或不匹配时在后台调用服务进程 PATH 中的 `ffmpeg`，需要 libx264 和 AAC 编码支持。结果缓存于私有状态目录的 `video-remake-comparisons`。仅订单所有者可通过 `GET /api/video-remake/jobs/:id/comparison/status` 查询就绪状态，通过 `GET /api/video-remake/jobs/:id/comparison` 在线播放。补做失败不影响交付。
+
 启用示例配置中的 videoRemake，并使用包含 @deepseek-ai/dsh-video-remake 的配套 DSH 运行时。submitterRoles 按用户当前有效角色授权，submitters 可额外指定登录名；角色变更后，提交接口立即按新角色判断，已运行的租户后端须重启后显示新角色的入口。旧账号无需更换登录标识。operators 填写负责人登录名；Jalen 工作区投递仍须填写负责人的 sessionPrincipalId。提交账号只能写入自己的任务。负责人登录后打开 /video-remake/inbox，核对材料、领取任务、下载素材并复制任务说明，再到本机 Codex 手动启动。
 
 支持修订的 Jalen 新工单提交后，可由原提交人在开工前编辑模式、补充要求及素材。变更沿用工单编号，原素材可以继续引用。Gateway 先暂存新文件，再一次性保存完整版本并同步两边会话。管理员按当前已同步到共享盘的版本开工。开工后各版本保持只读。未启用修订的旧单沿用原流程。

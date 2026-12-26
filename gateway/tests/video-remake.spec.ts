@@ -130,6 +130,29 @@ async function deployment(jalen = false) {
   }
 }
 
+it('keeps batch slots stable and limits history, counts and comparison access to the original submitter', async () => {
+  const { call, upload, received, usersFile } = await deployment()
+  const batch = { ...request, batchId: '11111111-1111-4111-8111-111111111111', batchIndex: 1, batchSize: 2, itemNotes: '第 5 秒' }
+  const create = (body: object) => call(prefix + '/jobs', 'POST', 'submitter', body)
+  const history = (actor: string) => call(prefix + '/history?offset=0&limit=1&stage=pending', 'GET', actor)
+  expect((await create(batch)).ok).toBe(true)
+  expect(await (await history('submitter')).json()).toEqual({ items: [], total: 0 })
+  expect((await create({ ...batch, itemNotes: 'changed' })).status).toBe(409)
+  expect((await create({ ...batch, jobId: '22222222-2222-4222-8222-222222222222' })).status).toBe(409)
+  expect((await upload(0, Buffer.from('123'))).ok).toBe(true)
+  expect((await upload(1, Buffer.from('4567'))).ok).toBe(true)
+  const path = prefix + '/jobs/' + jobId
+  expect((await call(path + '/submit', 'POST', 'submitter')).ok).toBe(true)
+  expect(await (await create(batch)).json()).toMatchObject({ stage: 'pending' })
+  expect(received).toHaveLength(1)
+  expect(await (await history('submitter')).json()).toMatchObject({ total: 1, items: [{ id: jobId, batchIndex: 1, itemNotes: batch.itemNotes }] })
+  expect(await (await history('other')).json()).toEqual({ items: [], total: 0 })
+  expect((await call(path + '/comparison/status', 'GET', 'other')).status).toBe(404)
+  expect((await call(path + '/files/0?inline=1&revision=1', 'GET', 'other')).status).toBe(404)
+  writeFileSync(usersFile, users(newOwnerId))
+  expect(await (await history('submitter')).json()).toEqual({ items: [], total: 0 })
+})
+
 async function pendingOrder() {
   const env = await deployment(true)
   const { call, upload, received } = env

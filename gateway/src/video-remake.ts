@@ -16,7 +16,10 @@ import type { Supervisor } from './supervisor.ts'
 import { isDeleting } from './tenant-lifecycle.ts'
 import { loadUsers, type GatewayUser } from './users.ts'
 import { VideoRemakeFolderTickets } from './video-remake-folders.ts'
+import { RemakeComparisons } from './video-remake-comparison.ts'
 import { VIDEO_REMAKE_INBOX } from './video-remake-inbox.ts'
+import { isTestDeliveryEligible } from './video-remake-test-delivery.ts'
+export { isTestDeliveryEligible } from './video-remake-test-delivery.ts'
 import {
   cleanTenantWork, overlappingRoots, publishWorkPackage, realpath, VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyPath, videoRemakeLocalDate,
   windowsDriveDirectory, workDirectoryParts, type WorkRepair,
@@ -28,7 +31,7 @@ export const VIDEO_REMAKE_EVENT_PATH = '/api/internal/video-remake/events'
 const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SESSION_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
 const FILE_NAME = /^[^<>:"/\\|?*\x00-\x1f\x7f]{1,180}$/u
-const MAX_JSON_BYTES = 24 * 1024
+const MAX_JSON_BYTES = 48 * 1024
 const MAX_STAGED = 12
 const STAGING_IDLE_MS = 24 * 60 * 60 * 1000
 const MAX_FILES = 16
@@ -50,7 +53,8 @@ type Mode = 'product' | 'person' | 'both'
 type Role = 'source' | 'product' | 'person'
 interface Material { role: Role; name: string; size: number; mediaType: string }
 interface RequestContents { mode: Mode; notes: string; files: Material[] }
-interface JobInput extends RequestContents { jobId: string; sessionId: string; revisioned: boolean }
+interface BatchFields { batchId: string; batchIndex: number; batchSize: number; itemNotes: string }
+interface JobInput extends RequestContents { jobId: string; sessionId: string; revisioned: boolean; batch?: BatchFields }
 interface EditInput extends RequestContents {
   editId: string
   revision: number
@@ -65,6 +69,11 @@ interface StoredEdit {
 }
 type RevisionRow = Record<string, SQLOutputValue> & { revision: number; files: string; material_refs: string }
 interface JobRow {
+  simulated: number
+  batch_id: string | null
+  batch_index: number | null
+  batch_size: number | null
+  item_notes: string | null
   id: string
   owner: string
   principal: string
@@ -251,7 +260,20 @@ function parseJob(raw: unknown, settings: VideoRemakeConfig): JobInput {
   const { jobId, sessionId, revision } = raw
   if (typeof jobId !== 'string' || !JOB_ID.test(jobId) || typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)
     || (revision !== undefined && revision !== 1)) throw new VideoRemakeError(400, '任务信息不正确')
-  return { jobId, sessionId, revisioned: revision === 1 && settings.jalen !== undefined, ...parseContents(raw, settings) }
+  const { batchId, batchIndex, batchSize, itemNotes = '' } = raw
+  const input = { jobId, sessionId, revisioned: revision === 1 && settings.jalen !== undefined, ...parseContents(raw, settings) }
+  if (batchId === undefined && batchIndex === undefined && batchSize === undefined && itemNotes === '') return input
+  if (typeof batchId !== 'string' || !JOB_ID.test(batchId) || !isRevision(batchIndex)
+    || !isRevision(batchSize) || batchIndex > batchSize || typeof itemNotes !== 'string' || itemNotes.length > 4000) {
+    throw new VideoRemakeError(400, '批次信息不正确')
+  }
+  return { ...input, batch: { batchId, batchIndex, batchSize, itemNotes } }
+}
+
+function batchFields(job: JobRow) {
+  return job.batch_id == null ? {} : {
+    batchId: job.batch_id, batchIndex: job.batch_index, batchSize: job.batch_size, itemNotes: job.item_notes ?? '',
+  }
 }
 
 function isRevision(value: unknown): value is number {
@@ -372,6 +394,7 @@ async function streamMedia(req: IncomingMessage, res: ServerResponse,
 
 /** Single Gateway owner for job transitions and private materials. */
 export class VideoRemake {
+  private readonly comparisons: RemakeComparisons
   private readonly db: DatabaseSync
   private readonly folderTickets = new VideoRemakeFolderTickets()
   private readonly busy = new Set<string>()
@@ -395,6 +418,7 @@ export class VideoRemake {
       throw new Error('video remake storage and work paths overlap')
     }
     this.db = new DatabaseSync(join(settings.stateDir, 'jobs.sqlite'))
+    this.comparisons = new RemakeComparisons(settings.stateDir)
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS jobs ('
       + 'id TEXT PRIMARY KEY, owner TEXT NOT NULL, principal TEXT NOT NULL, session_id TEXT NOT NULL, mode TEXT NOT NULL, notes TEXT NOT NULL, '
       + 'files TEXT NOT NULL, created_at TEXT NOT NULL, staging_activity_at TEXT, stage TEXT NOT NULL, '
@@ -406,7 +430,8 @@ export class VideoRemake {
     if (!jobColumns.some(column => column.name === 'staging_activity_at')) this.db.exec('ALTER TABLE jobs ADD COLUMN staging_activity_at TEXT')
     if (!jobColumns.some(column => column.name === 'revision')) this.db.exec('ALTER TABLE jobs ADD COLUMN revision INTEGER')
     for (const [column, type] of Object.entries({ repair: 'TEXT', root_job_id: 'TEXT', base_job_id: 'TEXT', base_version: 'INTEGER',
-      previous_delivery_index: 'INTEGER', delivery_version: 'INTEGER',
+      previous_delivery_index: 'INTEGER', delivery_version: 'INTEGER', simulated: 'INTEGER NOT NULL DEFAULT 0',
+      batch_id: 'TEXT', batch_index: 'INTEGER', batch_size: 'INTEGER', item_notes: 'TEXT',
       cancel_sync_required: 'INTEGER NOT NULL DEFAULT 0' })) {
       if (!jobColumns.some(value => value.name === column)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${column} ${type}`)
     }
@@ -419,6 +444,8 @@ export class VideoRemake {
       + 'retry_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0) STRICT; '
       + 'CREATE INDEX IF NOT EXISTS remake_jalen_retry ON jalen_jobs(retry_at); '
       + 'CREATE INDEX IF NOT EXISTS remake_jalen_daily ON jalen_jobs(operator, principal, date) WHERE session_id IS NOT NULL;')
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS remake_batch_slot ON jobs(batch_id,batch_index) WHERE batch_id IS NOT NULL; '
+      + 'CREATE INDEX IF NOT EXISTS remake_history ON jobs(owner,principal,created_at DESC,id DESC)')
     const jalenColumns = this.db.prepare('PRAGMA table_info(jalen_jobs)').all()
     if (!jalenColumns.some(column => column.name === 'tenant_folder')) this.db.exec('ALTER TABLE jalen_jobs ADD COLUMN tenant_folder TEXT')
     if (!jalenColumns.some(column => column.name === 'tenant_name')) this.db.exec('ALTER TABLE jalen_jobs ADD COLUMN tenant_name TEXT')
@@ -504,6 +531,15 @@ export class VideoRemake {
     const submits = actor !== undefined && this.canSubmit(actor)
     const operates = actor !== undefined && actor.principal !== `legacy:${actor.name}` && this.settings.operators.includes(actor.name)
     if (path === API + '/access' && method === 'GET') { sendJson(res, 200, { submit: submits, operator: operates }); return }
+    if (path === API + '/history' && method === 'GET' && submits && actor !== undefined) {
+      sendJson(res, 200, this.history(actor, url.searchParams))
+      return
+    }
+    const comparison = /^\/api\/video-remake\/jobs\/([a-f0-9-]+)\/comparison(\/status)?$/.exec(path)
+    if (comparison?.[1] && JOB_ID.test(comparison[1]) && method === 'GET' && actor !== undefined) {
+      await this.comparison(req, res, this.ownedJob(comparison[1], actor), actor, comparison[2] !== undefined)
+      return
+    }
     if (path === API + '/deliveries' && method === 'GET') {
       if (actor === undefined) throw new VideoRemakeError(401, '请先登录')
       sendJson(res, 200, { jobs: this.unreadDeliveries(actor) })
@@ -693,7 +729,8 @@ export class VideoRemake {
     }
     if (match?.[3] !== undefined && method === 'GET' && actor !== undefined) {
       const job = this.job(id)
-      const owned = job.revision !== null && job.owner === actor.name && job.principal === actor.principal
+      const historyPreview = submits && url.searchParams.get('inline') === '1' && url.searchParams.get('revision') === '1'
+      const owned = (job.revision !== null || historyPreview) && job.owner === actor.name && job.principal === actor.principal
       if (!owned && !operates) throw new VideoRemakeError(404, '任务不存在')
       const authorized = owned ? this.ownedJob(id, actor) : this.operatorJob(id, actor)
       if (authorized.stage === 'staging' || authorized.stage === 'submitting'
@@ -709,6 +746,7 @@ export class VideoRemake {
       const deliveryPrepared = await this.deliveryPrepared(job)
       const current = this.operatorJob(id, actor)
       sendJson(res, 200, { ...this.view(current), tenantDisplayName,
+        testDeliveryEligible: isTestDeliveryEligible(current),
         deliveryPrepared: current.stage === job.stage && current.revision === job.revision && deliveryPrepared }); return
     }
     if (actor === undefined) throw new VideoRemakeError(401, '请先登录')
@@ -756,12 +794,13 @@ export class VideoRemake {
   }
 
   private unreadDeliveries(actor: Account): object[] {
-    const rows = this.db.prepare('SELECT d.job_id, d.session_id, d.seq FROM remake_deliveries d '
+    const rows = this.db.prepare('SELECT d.job_id, d.session_id, d.seq, j.simulated FROM remake_deliveries d '
       + 'JOIN jobs j ON j.id = d.job_id WHERE j.owner = ? AND j.principal = ? AND j.stage = \'delivered\' '
       + 'AND d.seen_at IS NULL ORDER BY d.version DESC, d.created_at DESC').all(actor.name, actor.principal) as Array<{
-        job_id: string; session_id: string; seq: number | null
+        job_id: string; session_id: string; seq: number | null; simulated: number
       }>
-    return rows.map(row => ({ jobId: row.job_id, sessionId: row.session_id, seq: row.seq }))
+    return rows.map(row => ({ jobId: row.job_id, sessionId: row.session_id, seq: row.seq,
+      ...(row.simulated === 1 ? { simulated: true } : {}) }))
   }
 
   private markDeliverySeen(id: string, actor: Account): void {
@@ -815,7 +854,7 @@ export class VideoRemake {
 
   private editView(job: JobRow, actor: Account): object {
     const repair = storedRepair(job)
-    return { jobId: job.id, revision: job.revision, stage: job.stage,
+    return { jobId: job.id, revision: job.revision, stage: job.stage, ...batchFields(job),
       editable: job.repair === null && job.revision !== null && job.stage === 'pending' && this.canSubmit(actor),
       mode: job.mode, notes: job.notes, files: this.files(job),
       ...(repair === undefined ? {} : { repair }),
@@ -825,7 +864,7 @@ export class VideoRemake {
   private view(job: JobRow): object {
     const target = this.jalenJob(job.id)
     const repair = storedRepair(job)
-    return { id: job.id, submitter: job.owner, mode: job.mode, notes: job.notes, files: this.files(job),
+    return { id: job.id, submitter: job.owner, mode: job.mode, notes: job.notes, files: this.files(job), ...batchFields(job),
       createdAt: target?.submitted_at ?? job.created_at, stage: job.stage, filename: job.filename, directory: job.directory,
       ...(job.revision === null ? {} : { revision: job.revision }),
       ...(job.delivery_version === null ? {} : { deliveryVersion: job.delivery_version }),
@@ -835,6 +874,60 @@ export class VideoRemake {
   }
 
   private files(job: JobRow): Material[] { return JSON.parse(job.files) as Material[] }
+
+  /** Only published jobs belonging to this account incarnation participate in pagination. */
+  private history(actor: Account, params: URLSearchParams): object {
+    this.assertCurrent(actor)
+    const offset = Number(params.get('offset') ?? 0)
+    const limit = Number(params.get('limit') ?? 30)
+    const stage = params.get('stage')
+    if (!Number.isSafeInteger(offset) || offset < 0 || !isRevision(limit) || limit > 100
+      || (stage !== null && !['pending', 'claimed', 'delivering', 'delivered', 'cancelled', 'rejected'].includes(stage))) {
+      throw new VideoRemakeError(400, '无效的历史记录筛选条件')
+    }
+    const filter = " FROM jobs WHERE owner=? AND principal=? AND stage NOT IN ('staging','submitting')"
+      + (stage === null ? '' : ' AND stage=?')
+    const args = [actor.name, actor.principal, ...(stage === null ? [] : [stage])]
+    const total = this.db.prepare('SELECT count(*) AS n' + filter).get(...args)?.n
+    const jobs = this.db.prepare('SELECT *' + filter + ' ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?')
+      .all(...args, limit, offset) as DatabaseRow[]
+    return { total, items: jobs.map(job => ({
+      id: job.id, stage: job.stage, mode: job.mode, createdAt: job.created_at, files: this.files(job),
+      ...(job.revision === null ? {} : { revision: job.revision }),
+      ...(job.simulated ? { simulated: true } : {}), ...batchFields(job),
+    })) }
+  }
+
+  private prepareComparison(id: string): void {
+    // The status endpoint can reschedule after a temporary share outage or restart.
+    void this.comparisonPath(this.job(id)).catch(() => undefined)
+  }
+
+  private async comparisonPath(job: JobRow): Promise<string | undefined> {
+    if (job.stage !== 'delivered' || job.simulated || !job.filename || !job.directory || !safeFileName(job.filename)) return undefined
+    const sourceIndex = this.files(job).findIndex(file => file.role === 'source')
+    const ref = this.materialRefs(job)[sourceIndex]
+    if (ref === undefined) return undefined
+    const target = this.jalenJob(job.id)
+    const final = await this.deliveryFile(target?.delivery_dir ?? job.directory, job.filename)
+    const binding = target?.tenant_folder == null ? undefined
+      : join(target.work_dir, ...workDirectoryParts(job.id, target.tenant_folder, job.revision), job.id + '-request')
+    return this.comparisons.ensure({ id: job.id, version: this.deliveryVersion(job),
+      ...(binding === undefined ? {} : { binding }),
+      source: join(this.settings.stateDir, 'materials', job.id, ref), final: final.path })
+  }
+
+  private async comparison(req: IncomingMessage, res: ServerResponse, job: JobRow, actor: Account, status: boolean): Promise<void> {
+    const file = await this.comparisonPath(job).catch(() => undefined)
+    this.assertCurrent(actor)
+    if (status) { sendJson(res, 200, { ready: file !== undefined }); return }
+    if (file === undefined) throw new VideoRemakeError(404, '对比视频暂不可用')
+    const entry = await lstat(file)
+    if (!entry.isFile() || !entry.size) throw new VideoRemakeError(404, '对比视频暂不可用')
+    this.assertCurrent(actor)
+    await streamMedia(req, res, { name: 'comparison.mp4', size: entry.size, mediaType: 'video/mp4' }, true,
+      range => createReadStream(file, range))
+  }
 
   private pendingJobs(): object[] {
     const rows = this.db.prepare("SELECT id, owner, principal, mode, created_at FROM jobs WHERE stage = 'pending' ORDER BY created_at, id")
@@ -864,7 +957,7 @@ export class VideoRemake {
     const results: object[] = []
     for (const row of rows) {
       if (isDeleting(row.owner) || accountPrincipal(users.get(row.owner)) !== row.principal) continue
-      results.push(this.view(row))
+      results.push({ ...this.view(row), testDeliveryEligible: isTestDeliveryEligible(row) })
       if (results.length >= NOTIFICATION_LIMIT) break
     }
     return results
@@ -877,6 +970,8 @@ export class VideoRemake {
     if (existing !== undefined) {
       if (existing.owner !== actor.name || existing.principal !== actor.principal) throw new VideoRemakeError(404, '任务不存在')
       if (existing.session_id !== input.sessionId || existing.mode !== input.mode || existing.notes !== input.notes
+        || existing.batch_id !== (input.batch?.batchId ?? null) || existing.batch_index !== (input.batch?.batchIndex ?? null)
+        || existing.batch_size !== (input.batch?.batchSize ?? null) || existing.item_notes !== (input.batch?.itemNotes ?? null)
         || existing.files !== files) throw new VideoRemakeError(409, '任务内容已经变更，请重新提交')
       if (existing.stage === 'staging') this.touchStaging(existing.id)
       return { id: existing.id, stage: existing.stage }
@@ -884,8 +979,15 @@ export class VideoRemake {
     const count = this.db.prepare("SELECT count(*) AS n FROM jobs WHERE owner = ? AND principal = ? AND stage IN ('staging','submitting')")
       .get(actor.name, actor.principal)?.n
     if (typeof count === 'number' && count >= MAX_STAGED) throw new VideoRemakeError(429, '未提交的任务过多，请联系负责人')
-    this.db.prepare('INSERT INTO jobs (id, owner, principal, session_id, mode, notes, files, created_at, stage, revision) VALUES (?,?,?,?,?,?,?,?,?,?)')
-      .run(input.jobId, actor.name, actor.principal, input.sessionId, input.mode, input.notes, files, new Date().toISOString(), 'staging', input.revisioned ? 1 : null)
+    const batch = input.batch
+    if (batch && this.db.prepare('SELECT 1 FROM jobs WHERE batch_id=? AND (owner<>? OR principal<>? OR session_id<>? OR batch_size<>? OR batch_index=?) LIMIT 1')
+      .get(batch.batchId, actor.name, actor.principal, input.sessionId, batch.batchSize, batch.batchIndex)) {
+      throw new VideoRemakeError(409, '批次信息已变化，请重新选择视频')
+    }
+    this.db.prepare('INSERT INTO jobs (id, owner, principal, session_id, mode, notes, files, created_at, stage, revision, '
+      + 'batch_id,batch_index,batch_size,item_notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(input.jobId, actor.name, actor.principal, input.sessionId, input.mode, input.notes, files, new Date().toISOString(),
+        'staging', input.revisioned ? 1 : null, batch?.batchId ?? null, batch?.batchIndex ?? null, batch?.batchSize ?? null, batch?.itemNotes ?? null)
     return { id: input.jobId, stage: 'staging' }
   }
 
@@ -949,12 +1051,13 @@ export class VideoRemake {
       return { file, source: join(this.settings.stateDir, 'materials', originalJob.id, ref) }
     })
     const deliveryDirectory = baseTarget.delivery_dir
-    if (base.filename === null || !safeFileName(base.filename) || !/\.mp4$/iu.test(base.filename)) {
+    if (base.filename === null || !safeFileName(base.filename) || (!base.simulated && !/\.mp4$/iu.test(base.filename))) {
       throw new VideoRemakeError(409, '最近成片记录无效，暂不能返修')
     }
-    const delivered = await this.deliveryFile(deliveryDirectory, base.filename)
+    const delivered = base.simulated ? await this.testDeliveryFile(base) : await this.deliveryFile(deliveryDirectory, base.filename)
     if (delivered.entry.size > this.settings.maxSourceBytes) throw new VideoRemakeError(413, '最近成片超过返修素材大小限制')
-    const previous: Material = { role: 'source', name: base.filename, size: delivered.entry.size, mediaType: 'video/mp4' }
+    const previous: Material = { role: 'source', name: base.filename, size: delivered.entry.size,
+      mediaType: VIDEO_TYPES[extname(base.filename).slice(1).toLowerCase()] ?? 'video/mp4' }
     const files = [...original.map(item => item.file), previous]
     if (files.reduce((total, file) => total + file.size, 0) > this.settings.maxJobBytes) {
       throw new VideoRemakeError(413, '原始素材和最近成片总大小超过限制')
@@ -1441,36 +1544,187 @@ export class VideoRemake {
   }
 
   private async deliver(id: string, { account: operator, verifyOnGateway }: DeliveryActor, requestedFilename?: string): Promise<object> {
-    const job = this.operatorJob(id, operator)
+    let job = this.operatorJob(id, operator)
     if (job.stage === 'cancelled') throw new VideoRemakeError(409, '任务已撤回')
     if (job.stage === 'rejected') throw new VideoRemakeError(409, '任务已拒接')
-    if (job.stage === 'pending') throw new VideoRemakeError(409, '请先领取任务')
     if (job.stage === 'delivered') {
-      if (requestedFilename !== undefined && job.filename !== requestedFilename) throw new VideoRemakeError(409, '任务已交付其他文件')
-      return { id, stage: 'delivered', filename: job.filename, directory: job.directory }
+      if (job.simulated !== 1 && requestedFilename !== undefined && job.filename !== requestedFilename) throw new VideoRemakeError(409, '任务已交付其他文件')
+      return { id, stage: 'delivered', filename: job.filename, directory: job.directory, ...(job.simulated === 1 ? { simulated: true } : {}) }
     }
+    if (job.stage === 'pending') {
+      if (!isTestDeliveryEligible(job)) throw new VideoRemakeError(409, '请先领取任务')
+      await this.claim(id, operator, job.revision ?? undefined)
+      job = this.operatorJob(id, operator)
+    }
+    if (job.stage !== 'claimed' && job.stage !== 'delivering') throw new VideoRemakeError(409, '当前任务无法交付')
     const target = this.jalenJob(id)
-    const recordedFilename = job.stage === 'delivering' ? job.filename ?? undefined
-      : target === undefined ? undefined : await this.readDeliveryFilename(job, target)
-    if (target !== undefined && requestedFilename !== undefined && recordedFilename !== requestedFilename) {
-      throw new VideoRemakeError(409, '终稿文件名与本任务的 delivery.json 不匹配')
-    }
-    const filename = recordedFilename ?? requestedFilename
-    if (filename === undefined) throw new VideoRemakeError(400, '请提供此任务的终稿文件名')
-    if (job.stage === 'delivering' && job.filename !== filename) throw new VideoRemakeError(409, '请用同一个终稿重试交付')
-    if (job.repair !== null && job.base_job_id !== null) {
-      const baseFilename = this.job(job.base_job_id).filename
-      if (baseFilename !== null && baseFilename.toLowerCase() === filename.toLowerCase()) {
-        throw new VideoRemakeError(409, '返修成片请另存为新文件名，不能覆盖上一版')
+    let filename: string | undefined
+    let directory = job.directory ?? target?.delivery_client_dir ?? this.settings.deliveryDir
+    let simulated = job.simulated === 1
+    let copiedSource = false
+    if (job.stage === 'delivering') {
+      filename = job.filename ?? undefined
+      if (filename === undefined || (!simulated && requestedFilename !== undefined && requestedFilename !== filename)) {
+        throw new VideoRemakeError(409, '请用同一个终稿重试交付')
+      }
+      if (simulated) await this.testDeliveryFile(job)
+    } else {
+      try {
+        const recorded = target === undefined ? undefined : await this.readDeliveryFilename(job, target)
+        if (target !== undefined && requestedFilename !== undefined && recorded !== requestedFilename) {
+          throw new VideoRemakeError(409, '终稿文件名与本任务的 delivery.json 不匹配')
+        }
+        filename = recorded ?? requestedFilename
+        if (filename === undefined) throw new VideoRemakeError(400, '请提供此任务的终稿文件名')
+        if (job.repair !== null && job.base_job_id !== null) {
+          const baseFilename = this.job(job.base_job_id).filename
+          if (baseFilename !== null && baseFilename.toLowerCase() === filename.toLowerCase()) {
+            throw new VideoRemakeError(409, '返修成片请另存为新文件名，不能覆盖上一版')
+          }
+        }
+        if (verifyOnGateway || isTestDeliveryEligible(job)) {
+          const file = await this.deliveryFile(target?.delivery_dir ?? directory, filename)
+          if (isTestDeliveryEligible(job) && !await this.validTestMp4(file.path, file.entry)) {
+            throw new VideoRemakeError(409, '终稿不是有效的 MP4 文件')
+          }
+        }
+      } catch (error) {
+        if (!isTestDeliveryEligible(job) || !(error instanceof VideoRemakeError)) throw error
+        filename = undefined
       }
     }
-    const directory = job.directory ?? target?.delivery_client_dir ?? this.settings.deliveryDir
-    if (verifyOnGateway) await this.deliveryFile(target?.delivery_dir ?? directory, filename)
     this.assertCurrent(operator)
     if (target !== undefined) await this.flushStarted(job, target, operator)
-    this.db.prepare("UPDATE jobs SET stage = 'delivering', filename = ?, directory = ? WHERE id = ?").run(filename, directory, id)
+    if (filename === undefined) {
+      if (!isTestDeliveryEligible(job)) throw new VideoRemakeError(409, '请提供此任务的终稿文件名')
+      filename = await this.copyTestSource(job)
+      directory = '测试交付'
+      simulated = true
+      copiedSource = true
+    }
+    try {
+      this.operatorJob(id, operator)
+      const result = this.db.prepare("UPDATE jobs SET stage = 'delivering', filename = ?, directory = ?, simulated = ? WHERE id = ? AND stage IN ('claimed','delivering')")
+        .run(filename, directory, simulated ? 1 : 0, id)
+      if (result.changes !== 1) throw new VideoRemakeError(409, '任务状态已变化，请刷新后重试')
+    } catch (error) {
+      if (copiedSource) {
+        const copied = await this.testDeliveryFile({ id, filename }).catch(() => undefined)
+        if (copied !== undefined) await rm(copied.path, { force: true }).catch(() => undefined)
+      }
+      throw error
+    }
     try { await this.finishDelivery(id, operator) } finally { this.scheduleOutbox(0) }
-    return { id, stage: 'delivered', filename, directory }
+    return { id, stage: 'delivered', filename, directory, ...(simulated ? { simulated: true } : {}) }
+  }
+
+  private async testDeliveryDirectory(id: string, create: boolean): Promise<string> {
+    if (!JOB_ID.test(id)) throw new VideoRemakeError(404, '成片暂不可用')
+    const root = await realpath(this.settings.stateDir)
+    let directory = root
+    for (const part of ['test-deliveries', id]) {
+      directory = join(directory, part)
+      if (create) {
+        try { await mkdir(directory, { mode: 0o700 }) } catch (error) {
+          if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
+        }
+      }
+      const entry = await lstat(directory).catch(() => undefined)
+      const resolved = await realpath(directory).catch(() => undefined)
+      const same = resolved !== undefined && (process.platform === 'win32'
+        ? resolved.toLowerCase() === directory.toLowerCase() : resolved === directory)
+      if (entry?.isDirectory() !== true || !same) throw new VideoRemakeError(404, '测试交付目录不可用')
+    }
+    return directory
+  }
+
+  private async testDeliveryFile(job: Pick<JobRow, 'id' | 'filename'>) {
+    const filename = job.filename
+    if (filename === null || !safeFileName(filename) || fileType('source', filename) === undefined) {
+      throw new VideoRemakeError(404, '成片暂不可用')
+    }
+    const directory = await this.testDeliveryDirectory(job.id, false)
+    const path = join(directory, filename)
+    const entry = await lstat(path).catch(() => undefined)
+    if (entry?.isFile() !== true || entry.size === 0) throw new VideoRemakeError(404, '成片暂不可用')
+    return { path, entry }
+  }
+
+  private async validTestMp4(path: string, entry: { dev: number; ino: number; size: number }): Promise<boolean> {
+    const file = await open(path, 'r').catch(() => undefined)
+    if (file === undefined) return false
+    try {
+      const current = await file.stat()
+      if (!current.isFile() || current.dev !== entry.dev || current.ino !== entry.ino || current.size !== entry.size || current.size < 12) return false
+      const header = Buffer.alloc(16)
+      let offset = 0
+      let hasType = false
+      let hasMovie = false
+      let hasMedia = false
+      for (let count = 0; count < 4096 && offset < current.size; count++) {
+        const first = await file.read(header, 0, 8, offset)
+        if (first.bytesRead !== 8) return false
+        let size = header.readUInt32BE(0)
+        const type = header.toString('ascii', 4, 8)
+        let minimum = 8
+        if (size === 1) {
+          const extended = await file.read(header, 8, 8, offset + 8)
+          if (extended.bytesRead !== 8) return false
+          const large = header.readBigUInt64BE(8)
+          if (large > BigInt(Number.MAX_SAFE_INTEGER)) return false
+          size = Number(large)
+          minimum = 16
+        } else if (size === 0) size = current.size - offset
+        if (size < minimum || size > current.size - offset) return false
+        if (type === 'ftyp' && size >= minimum + 4) hasType = true
+        if (type === 'moov' && size > minimum) hasMovie = true
+        if (type === 'mdat' && size > minimum) hasMedia = true
+        offset += size
+      }
+      return offset === current.size && hasType && hasMovie && hasMedia
+    } catch { return false } finally { await file.close() }
+  }
+
+  private async copyTestSource(job: JobRow): Promise<string> {
+    const files = this.files(job)
+    const index = files.findIndex(file => file.role === 'source')
+    const item = files[index]
+    const ref = this.materialRefs(job)[index]
+    if (item === undefined || ref === undefined || !/^(?:[0-9]+|edits\/[0-9a-f-]{36}\/[0-9]+)$/u.test(ref)
+      || fileType('source', item.name) === undefined) {
+      throw new VideoRemakeError(409, '本任务的原片不可用，无法测试交付')
+    }
+    const root = await realpath(this.settings.stateDir)
+    const path = join(root, 'materials', job.id, ref)
+    const resolvedParent = await realpath(dirname(path)).catch(() => undefined)
+    const expectedParent = dirname(path)
+    const same = resolvedParent !== undefined && (process.platform === 'win32'
+      ? resolvedParent.toLowerCase() === expectedParent.toLowerCase() : resolvedParent === expectedParent)
+    const entry = await lstat(path).catch(() => undefined)
+    if (!same || entry?.isFile() !== true || entry.size !== item.size || entry.size === 0) {
+      throw new VideoRemakeError(409, '本任务的原片不可用，无法测试交付')
+    }
+    const source = await open(path, 'r').catch(() => undefined)
+    if (source === undefined) throw new VideoRemakeError(409, '本任务的原片不可用，无法测试交付')
+    try {
+      const current = await source.stat()
+      if (!current.isFile() || current.dev !== entry.dev || current.ino !== entry.ino || current.size !== item.size) {
+        throw new VideoRemakeError(409, '本任务的原片已变更，无法测试交付')
+      }
+      const directory = await this.testDeliveryDirectory(job.id, true)
+      const filename = 'test-' + job.id + '-' + randomUUID() + extname(item.name).toLowerCase()
+      const destination = join(directory, filename)
+      const output = await open(destination, 'wx', 0o600)
+      try {
+        await pipeline(source.createReadStream(), output.createWriteStream())
+        const copied = await lstat(destination)
+        if (!copied.isFile() || copied.size !== item.size) throw new Error('video remake test copy size differs')
+      } catch (error) {
+        await rm(destination, { force: true }).catch(() => undefined)
+        throw error
+      } finally { await output.close().catch(() => undefined) }
+      return filename
+    } finally { await source.close().catch(() => undefined) }
   }
 
   private async readDeliveryFilename(job: JobRow, target: JalenJob): Promise<string> {
@@ -1512,7 +1766,7 @@ export class VideoRemake {
     const root = this.rootFor(job)
     const deliveryVersion = this.jalenJob(id) === undefined ? null : version
     const seq = await this.postEvent({ ...job, delivery_version: deliveryVersion }, 'delivered',
-      { filename: job.filename, directory: job.directory }, operator)
+      { filename: job.filename, directory: job.directory, ...(job.simulated === 1 ? { simulated: true } : {}) }, operator)
     this.stopping.signal.throwIfAborted()
     this.db.exec('BEGIN IMMEDIATE')
     try {
@@ -1528,6 +1782,7 @@ export class VideoRemake {
       this.db.exec('ROLLBACK')
       throw error
     }
+    this.prepareComparison(id)
   }
 
   private async deliveryFile(directory: string, filename: string) {
@@ -1551,11 +1806,13 @@ export class VideoRemake {
   private async preview(req: IncomingMessage, res: ServerResponse, actor: Account, id: string): Promise<void> {
     const job = this.ownedJob(id, actor)
     const filename = job.filename
-    if (job.stage !== 'delivered' || job.directory === null || filename === null || !safeFileName(filename) || !/\.mp4$/iu.test(filename)) {
+    if (job.stage !== 'delivered' || job.directory === null || filename === null || !safeFileName(filename)
+      || (job.simulated !== 1 && !/\.mp4$/iu.test(filename))) {
       throw new VideoRemakeError(404, '成片暂不可用')
     }
     const directory = this.jalenJob(id)?.delivery_dir ?? job.directory
-    const { path, entry } = await this.deliveryFile(directory, filename)
+    const { path, entry } = job.simulated === 1
+      ? await this.testDeliveryFile(job) : await this.deliveryFile(directory, filename)
     const file = await open(path, 'r').catch(() => undefined)
     if (file === undefined) throw new VideoRemakeError(404, '成片暂不可用')
     try {
@@ -1564,7 +1821,7 @@ export class VideoRemake {
         throw new VideoRemakeError(404, '成片暂不可用')
       }
       this.assertCurrent(actor)
-      await streamMedia(req, res, { name: filename, size: opened.size, mediaType: 'video/mp4' }, true,
+      await streamMedia(req, res, { name: filename, size: opened.size, mediaType: fileType('source', filename) ?? 'video/mp4' }, true,
         range => file.createReadStream(range))
     } finally {
       await file.close()
@@ -1718,7 +1975,8 @@ export class VideoRemake {
     }
     if (job.stage === 'delivered' && target.phase === 'ready') {
       if (job.filename === null || job.directory === null) throw new Error('incomplete video remake delivery')
-      await this.postOperatorEvent(job, target, operator, { stage: 'delivered', filename: job.filename, directory: job.directory })
+      await this.postOperatorEvent(job, target, operator, { stage: 'delivered', filename: job.filename, directory: job.directory,
+        ...(job.simulated === 1 ? { simulated: true } : {}) })
       this.db.prepare("UPDATE jalen_jobs SET phase = 'delivered', retry_at = 0, attempts = 0 WHERE job_id = ?").run(id)
     }
     if (job.stage === 'delivered' && target.tenant_folder !== null
@@ -1747,6 +2005,7 @@ export class VideoRemake {
     const workDirectory = win32.join(target.work_client_dir, ...workDirectoryParts(job.id, target.tenant_folder, job.revision))
     return {
       workDirectory, deliveryDirectory: target.delivery_client_dir,
+      ...(job.owner === 'test' ? { testDeliveryEligible: true } : {}),
       ...(target.tenant_folder === null ? {} : { tenantName: target.tenant_name,
         requestManifest: win32.join(workDirectory, job.id + '-request.json'),
         deliveryManifest: win32.join(workDirectory, job.id + '-delivery.json') }),
@@ -1758,7 +2017,7 @@ export class VideoRemake {
   private workPackage(job: JobRow, target: JalenJob, operator: Account, refs = this.materialRefs(job)) {
     const repair = storedRepair(job)
     return {
-      id: job.id, mode: job.mode, notes: job.notes, submittedAt: target.submitted_at, files: this.files(job),
+      id: job.id, mode: job.mode, notes: job.notes, ...batchFields(job), submittedAt: target.submitted_at, files: this.files(job),
       ...(repair === undefined ? {} : { repair }),
       ...(job.previous_delivery_index === null ? {} : { previousDeliveryIndex: job.previous_delivery_index }),
       root: target.work_dir, privateRoot: this.settings.stateDir,
@@ -1811,13 +2070,14 @@ export class VideoRemake {
   }
 
   private recordFields(job: JobRow) {
-    return { jobId: job.id, mode: job.mode, ...(job.revision === null ? {} : { revision: job.revision }),
+    return { jobId: job.id, mode: job.mode, ...batchFields(job), ...(job.simulated ? { simulated: true } : {}),
+      ...(job.revision === null ? {} : { revision: job.revision }),
       ...(job.repair === null ? {} : { repair: storedRepair(job) }),
       ...(job.delivery_version === null ? {} : { deliveryVersion: job.delivery_version }) }
   }
 
   private async postEvent(job: JobRow, stage: 'submitted' | 'updated' | 'started' | 'delivered' | 'rejected' | 'cancelled' | 'reply',
-    extras?: { filename: string; directory: string } | { replyId: string; message: string; repliedAt: string; sender: string },
+    extras?: { filename: string; directory: string; simulated?: boolean } | { replyId: string; message: string; repliedAt: string; sender: string },
     operator?: Account): Promise<number | null> {
     const actor = { name: job.owner, principal: job.principal }
     const receipt = await this.postCallback(actor, VIDEO_REMAKE_EVENT_PATH, { ...this.recordFields(job), sessionId: job.session_id, stage, ...extras }, () => {

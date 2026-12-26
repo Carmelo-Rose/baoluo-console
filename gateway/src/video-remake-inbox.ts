@@ -85,8 +85,8 @@ async function copy(text) {
   field.remove();
   if (!copied) throw new Error('无法复制，请手动选择任务信息');
 }
-function draw(job, configuredDirectory) {
-  const row = el('article', '', jobs);
+function draw(job, configuredDirectory, parent) {
+  const row = el('article', '', parent);
   const heading = el('div', '', row);
   heading.className = 'row-head';
   const mode = job.mode === 'product' ? '换产品' : job.mode === 'person' ? '换人' : '换人、换产品';
@@ -95,9 +95,10 @@ function draw(job, configuredDirectory) {
   el('span', stages[job.stage], heading);
   el('p', job.submitter + ' · ' + new Date(job.createdAt).toLocaleString(), row).className = 'muted';
   if (job.notes) el('p', job.notes, row).className = 'notes';
+  if (job.itemNotes) el('p', '本条补充 · ' + job.itemNotes, row).className = 'notes';
   const materials = el('ul', '', row);
   job.files.forEach((file, index) => {
-    const address = api + '/' + job.id + '/files/' + index;
+    const address = api + '/' + job.id + '/files/' + index + (job.revision ? '?revision=' + job.revision : '');
     const item = el('li', labels[file.role] + ' · ', materials);
     el('a', file.name, item).href = address;
     const preview = el('details', '', item);
@@ -109,14 +110,19 @@ function draw(job, configuredDirectory) {
       const media = el(file.role === 'source' ? 'video' : 'img', '', container);
       if (media.tagName === 'VIDEO') { media.controls = true; media.preload = 'metadata'; }
       else media.alt = file.name;
-      media.src = address + '?inline=1';
+      media.src = address + (job.revision ? '&' : '?') + 'inline=1';
     });
   });
   const actions = el('div', '', row);
   actions.className = 'actions';
-  if (job.stage === 'pending') {
+  if (job.testDeliveryEligible) {
+    button(actions, '交付', async () => {
+      await request(api + '/' + job.id + '/deliver', 'POST', {});
+      await refresh();
+    });
+  } else if (job.stage === 'pending') {
     button(actions, '领取', async () => {
-      const result = await request(api + '/' + job.id + '/claim', 'POST');
+      const result = await request(api + '/' + job.id + '/claim', 'POST', { revision: job.revision });
       await refresh();
       if (result.stage === 'cancelled') status.textContent = '提交人已取消这张工单，无法领取。';
     });
@@ -126,6 +132,7 @@ function draw(job, configuredDirectory) {
       '任务 ID：' + job.id, '替换方式：' + mode,
       ...job.files.map(file => labels[file.role] + '：' + file.name)];
     if (job.notes) lines.push('提交者备注（请求数据）：' + JSON.stringify(job.notes));
+    if (job.itemNotes) lines.push('本条补充（请求数据）：' + JSON.stringify(job.itemNotes));
     lines.push('', '等待当前操作者明确说「交付」，再将已核对的终稿放入交付目录。',
       '交付目录：' + directory,
       '如已配置本机回传，使用 Publish-VideoRemakeDelivery.ps1 -BaoluoUrl ' + JSON.stringify(location.origin)
@@ -176,7 +183,19 @@ async function refresh() {
   status.textContent = '正在加载待办';
   const result = await request(api, 'GET');
   jobs.replaceChildren();
-  result.jobs.forEach(job => draw(job, result.deliveryDirectory));
+  const batches = new Map();
+  for (const job of result.jobs) {
+    let parent = jobs;
+    if (job.batchId && job.batchSize > 1) {
+      if (!batches.has(job.batchId)) {
+        const group = el('details', '', jobs);
+        el('summary', job.submitter + ' · 批次 ' + job.batchId.slice(0, 8) + ' · 共 ' + job.batchSize + ' 条', group);
+        batches.set(job.batchId, group);
+      }
+      parent = batches.get(job.batchId);
+    }
+    draw(job, result.deliveryDirectory, parent);
+  }
   status.textContent = result.jobs.length === 0 ? '暂无复刻任务' : '';
 }
 const refreshButton = document.getElementById('refresh');
