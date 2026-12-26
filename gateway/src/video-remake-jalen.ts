@@ -66,6 +66,10 @@ interface WorkFile {
 }
 
 interface WorkInput {
+  batchId?: string
+  batchSize?: number | null
+  batchIndex?: number | null
+  itemNotes?: string
   id: string
   mode: 'product' | 'person' | 'both'
   notes: string
@@ -104,6 +108,7 @@ async function checkFiles(path: string, files: WorkFile[], manifest: string): Pr
 
 function workManifest(input: WorkInput, files: WorkFile[]): object {
   return { version: 1, jobId: input.id, mode: input.mode, notes: input.notes, submittedAt: input.submittedAt, files,
+    ...(input.batchId ? { batchId: input.batchId, batchSize: input.batchSize, batchIndex: input.batchIndex, itemNotes: input.itemNotes } : {}),
     ...(input.repair === undefined ? {} : { repair: input.repair,
       previousDelivery: input.previousDeliveryIndex === undefined ? undefined : {
         index: input.previousDeliveryIndex,
