@@ -118,6 +118,7 @@ class ExperienceTests(unittest.TestCase):
 
     def test_ui_paths_are_sanitized_and_separate(self):
         path = self.make_db("alice")
+        bob_path = self.make_db("bob")
         from datetime import datetime
         at = int(datetime(2026, 12, 25, 13).timestamp() * 1000)
         with closing(sqlite3.connect(path)) as conn, conn:
@@ -133,6 +134,12 @@ class ExperienceTests(unittest.TestCase):
         self.assertEqual(report["uiPaths"][0]["durationMs"], 245)
         self.assertNotIn("private", json.dumps(report["uiPaths"]))
         self.assertEqual(experience.flow_steps("alice", "flow-1")[-1]["location"], "composer")
+        with closing(sqlite3.connect(bob_path)) as conn, conn:
+            conn.execute("INSERT INTO analytics_events VALUES(?,?,?,?)", (at, json.dumps({
+                "module": "video", "action": "foreign-tenant-step", "flow_id": "flow-1",
+            }), "failed", "ux.action"))
+        self.assertNotIn("foreign-tenant-step", json.dumps(experience.flow_steps("alice", "flow-1")))
+        self.assertIn("foreign-tenant-step", json.dumps(experience.flow_steps("bob", "flow-1")))
 
     def test_count_reuse_without_double_counting_sources_or_outputs(self):
         path = self.make_db("alice")
