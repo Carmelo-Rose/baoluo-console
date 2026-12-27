@@ -40,3 +40,9 @@ npm test
 - 生产构建输出到 ../console/web/react/，静态资源前缀为 /static/react/。`npm run build:static` 会把该入口发布为默认 `console/web/index.html`。本地 `npm run dev` 仍在站点根路径预览；`npm run preview` 读取同一份生产构建，可打开 [http://127.0.0.1:4186/](http://127.0.0.1:4186/) 或 `/static/react/`。
 - 旧版 Vue 源码与 `console/web/arco/` 完整保留，通过 `/vue` 作为替补入口。`console/web/release-viewer/` 不得被构建脚本清空。
 - 本版覆盖工作台、成员、角色、使用分析、平台消费（含日志明细）、内容运营、模型、设置与管理员页面。
+
+## 正式交付
+
+React 是唯一默认入口。新模型选择、思考档位、租户周额度与 Credits 校准在「模型管理」。体验数据和采集开关在「使用分析」。在「统一存储」分别查看货号封面、图库和图片 Redis 计数。未启用公共服务时显示不可用，菜单显示本身不能证明缓存已启用。
+
+新页面先接入 React 路由与管理员菜单。Vue 暂留 /vue 用于应急，保留 frontend/src 中的共享接口和类型。交付前按[双端核对说明](../tools/release/README.md)比对静态文件和运行进程。

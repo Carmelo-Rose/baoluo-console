@@ -15,6 +15,7 @@ import {
   Compass,
   FolderKanban,
   HeartPulse,
+  HardDrive,
   LayoutDashboard,
   LogOut,
   Megaphone,
@@ -98,6 +99,9 @@ const Content = lazy(() =>
 const Platform = lazy(() =>
   import('./platform').then((m) => ({ default: m.PlatformPage }))
 )
+const Storage = lazy(() =>
+  import('./storage').then((m) => ({ default: m.StoragePage }))
+)
 const menu: Group[] = [
   {
     title: '',
@@ -131,6 +135,7 @@ const menu: Group[] = [
     title: '服务',
     items: [
       { title: '模型管理', url: '/baoluo/models', icon: Boxes },
+      { title: '统一存储', url: '/baoluo/storage', icon: HardDrive },
       { title: '租户状态', url: '/baoluo/status', icon: Activity },
       { title: '项目服务', url: '/projects', icon: FolderKanban },
       { title: '计划任务', url: '/tasks', icon: CalendarClock },
@@ -166,6 +171,8 @@ function page(path: string) {
       return <Usage />
     case '/baoluo/grsai':
       return <Consumption />
+    case '/baoluo/storage':
+      return <Storage />
     case '/projects':
     case '/tasks':
     case '/proxy-health':

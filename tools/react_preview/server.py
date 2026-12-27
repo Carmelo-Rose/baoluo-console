@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import copy
+import argparse
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 import json
@@ -13,7 +14,9 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 import uvicorn
 
-from fixtures import BJ, CATALOG, FEATURES, NOW, PEOPLE, ROOT, grsai_rows, initial_state, usage_analytics, usage_report
+from fixtures import (BJ, CATALOG, EXPERIENCE_MODULES, FEATURES, NOW, PEOPLE, ROOT, experience_flow,
+                      experience_policy, experience_report, grsai_rows, initial_state,
+                      usage_analytics, usage_report)
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 state = initial_state()
@@ -151,17 +154,81 @@ def grsai_data(query):
 
 def model_config(test=False):
     route=dict(provider='qianwen-plan',model='qwen3.8-max')
-    return dict(models=MODEL_CATALOG,providers=[dict(id='qianwen-plan',label='千问 Plan',models=MODEL_CATALOG,credentialConfigured=True)],
-                routes={s:state['test_model_routes' if test else 'model_routes'].get(s,route if s=='conversation' else None) for s in SLOTS},credentialConfigured=True)
+    return dict(models=MODEL_CATALOG,providers=[dict(id='qianwen-plan',label='千问 Plan',models=MODEL_CATALOG,credentialConfigured=False)],
+                routes={s:state['test_model_routes' if test else 'model_routes'].get(s,route if s=='conversation' else None) for s in SLOTS},credentialConfigured=False)
 
 def selection():
     route=dict(provider='qianwen-plan',model='qwen3.8-max')
     if state['model_selection'] is None:
-        state['model_selection']=dict(version=1,global_=[route],tenants={},users=[],publishedDefault=route)
+        state['model_selection']=dict(version=2,global_=[route],tenants={},users=[],publishedDefault=route,
+                                      reasoning=dict(mode='configurable',defaultEffort='high',allowedEfforts=['low','high','xhigh']),
+                                      quotaDefaults=dict(visible=True,weeklyCredits=20000,fallbackModel=route))
         state['model_selection']['global']=state['model_selection'].pop('global_')
     data=state['model_selection']; data['users']=[dict(name=u['name'],displayName=u['displayName']) for u in state['users']]
-    for u in state['users']: data['tenants'].setdefault(u['name'],dict(models=None,defaultModel=None))
+    for i,u in enumerate(state['users']):
+        data['tenants'].setdefault(u['name'],dict(models=None,defaultModel=None,
+                                                  quota=dict(visible=i % 2 == 0,weeklyCredits=8000 + i * 1000,fallbackModel=route)))
     return data
+
+def credit_rates():
+    return copy.deepcopy(state['model_rates'])
+
+def model_usage():
+    start = date.today()
+    monday = start.fromordinal(start.toordinal() - start.weekday())
+    reset = monday.fromordinal(monday.toordinal() + 7)
+    configured = selection()
+    defaults = configured.get('quotaDefaults') or {}
+    tenants = {}
+    total = 0
+    for index, item in enumerate(state['users']):
+        entry = configured.get('tenants', {}).get(item['name'], {})
+        tenant_quota = entry.get('quota') or {}
+        quota = tenant_quota.get('weeklyCredits', defaults.get('weeklyCredits'))
+        if not isinstance(quota, (int, float)) or quota <= 0:
+            quota = None
+        used = 2300 + index * 700
+        total += used
+        visible = tenant_quota.get('visible', defaults.get('visible', False))
+        tenants[item['name']] = dict(weekStart=monday.isoformat(), resetAt=reset.isoformat(), usedCredits=used,
+                                     weeklyCredits=quota,
+                                     usedPercent=round(used / quota * 100, 1) if quota else None,
+                                     remainingPercent=round(max(0, 100 - used / quota * 100), 1) if quota else None,
+                                     exceeded=used >= quota if quota else False, visible=visible,
+                                     fallbackModel=tenant_quota.get('fallbackModel') or defaults.get('fallbackModel'),
+                                     byModel=[dict(model='qwen3.8-max',provider='qianwen-plan',estimatedCredits=used,
+                                                   sharePercent=100,inputTokens=12000,cacheReadTokens=2000,
+                                                   cacheWriteTokens=1000,outputTokens=4200,reasoningTokens=1500)])
+    return dict(version=1,weekStart=monday.isoformat(),resetAt=reset.isoformat(),updatedAt=stamp(),
+                calibrationFactor=1.0,poolEstimatedCredits=total,unpricedModels=[],scanErrors=[],tenants=tenants)
+
+def storage_snapshot():
+    result = copy.deepcopy(state['storage'])
+    result['revision'] = state['revision']
+    result['sampledAt'] = int(time.time() * 1000)
+    return result
+
+def validate_experience_override(value):
+    if not isinstance(value, dict) or set(value) - {'enabled', 'modules'}:
+        fail(400, '采集策略格式无效')
+    result = {}
+    if 'enabled' in value:
+        if not isinstance(value['enabled'], bool): fail(400, '采集总开关必须为布尔值')
+        result['enabled'] = value['enabled']
+    if 'modules' in value:
+        modules = value['modules']
+        if not isinstance(modules, dict) or any(key not in EXPERIENCE_MODULES or not isinstance(enabled, bool)
+                                                for key, enabled in modules.items()):
+            fail(400, '采集模块设置无效')
+        result['modules'] = copy.deepcopy(modules)
+    return result
+
+def validate_experience_policy(value):
+    if not isinstance(value, dict) or 'enabled' not in value or 'modules' not in value:
+        fail(400, '全局采集策略格式无效')
+    result = validate_experience_override(value)
+    if set(result) != {'enabled', 'modules'}: fail(400, '全局采集策略格式无效')
+    return result
 
 def response(data, baoluo=False):
     headers={'ETag':f'"preview-{state["revision"]}"'} if baoluo else {}
@@ -218,6 +285,24 @@ async def api(path: str, request: Request):
     if is_baoluo and method!='GET' and request.headers.get('if-match') not in (None,f'"preview-{state["revision"]}"'):
         fail(412,'预览数据已变化，请刷新后重试')
     if method=='GET':
+        if path == 'experience':
+            try:
+                end = date.fromisoformat(q['end']) if q.get('end') else date.today()
+                start = date.fromisoformat(q['start']) if q.get('start') else end.fromordinal(end.toordinal() - 6)
+                names = [u['name'] for u in state['users']]
+                policy = experience_policy(names, state['experience_defaults'], state['experience_overrides'])
+                return response(experience_report(start, end, names, q.get('tenant'), policy))
+            except (ValueError, KeyError) as exc:
+                fail(400 if isinstance(exc, ValueError) else 404, str(exc))
+        if path == 'experience/policy':
+            return response(experience_policy([u['name'] for u in state['users']],
+                                              state['experience_defaults'], state['experience_overrides']))
+        if path.startswith('experience/flows/'):
+            flow_id = path.removeprefix('experience/flows/')
+            try:
+                return response(experience_flow(q.get('tenant', ''), flow_id, [u['name'] for u in state['users']]))
+            except KeyError as exc:
+                fail(404, str(exc))
         if path=='hosts': return response(state['hosts'])
         if path=='projects': return response(state['projects'])
         if path=='tasks': return response([dict(Name='PreviewDaily',Path='\\Preview\\Daily',display_name='预览每日采集',host='worker',host_online=True,State='Ready',LastTaskResult=0,LastRunTime=stamp())])
@@ -252,6 +337,9 @@ async def api(path: str, request: Request):
         if path=='admins': return response(state['admins'])
         if path=='baoluo/models': return response(model_config(),True)
         if path=='baoluo/models/selection': return response(selection(),True)
+        if path=='baoluo/models/usage': return response(model_usage(),True)
+        if path=='baoluo/models/credit-rates': return response(credit_rates(),True)
+        if path=='baoluo/storage': return response(storage_snapshot(),True)
         if path=='test-models': return response(model_config(True),True)
         if path=='announcements': return response(dict(versions=[],media=[],shipped=[]))
         if path=='baoluo/feedback':
@@ -279,6 +367,26 @@ async def api(path: str, request: Request):
             return response(dict(lines=log_lines(parts[1])))
         fail(404,'预览未实现此查询')
     parts=path.split('/')
+    if path == 'experience/policy/defaults' and method == 'PUT':
+        state['experience_defaults'] = validate_experience_policy(body)
+        return response(experience_policy([u['name'] for u in state['users']],
+                                          state['experience_defaults'], state['experience_overrides']))
+    if path.startswith('experience/policy/tenants/') and method == 'PUT':
+        tenant = path.removeprefix('experience/policy/tenants/')
+        if tenant not in [u['name'] for u in state['users']]: fail(404, '租户不存在')
+        state['experience_overrides'][tenant] = validate_experience_override(body)
+        return response(experience_policy([u['name'] for u in state['users']],
+                                          state['experience_defaults'], state['experience_overrides']))
+    if path=='baoluo/models/credit-rates' and method=='PUT':
+        if not isinstance(body.get('models'), dict) or body.get('version') != 1:
+            fail(400, '模型 Credits 费率格式无效')
+        state['model_rates'] = copy.deepcopy(body)
+        mark('settings.models', 'credit-rates', '更新内存预览 Credits 费率')
+        return response(credit_rates(), True)
+    if path=='baoluo/models/usage/refresh' and method=='POST':
+        return response(dict(**model_usage(), preview=True), True)
+    if path=='baoluo/models/publish-all' and method=='POST':
+        fail(409, '隔离预览不会向租户发布模型配置，未执行发布。')
     if len(parts)==3 and parts[0]=='projects' and method=='POST' and parts[2] in ('start','stop','restart'):
         project=next((p for p in state['projects'] if p['id']==parts[1]),None)
         if not project: fail(404,'项目不存在')
@@ -347,16 +455,33 @@ async def api(path: str, request: Request):
         names=mark_stale(set(state['roles'])-{'admin'}); mark('settings.reasoning','reasoning','更新思考档位')
         return response(dict(restart=names),True)
     if path=='baoluo/models/selection' and method=='PUT':
-        if body.get('version')!=1 or not isinstance(body.get('global'),list) or not isinstance(body.get('tenants'),dict): fail(400,'模型选择格式无效')
-        selection().update(global_=body['global'],tenants=body['tenants']); state['model_selection']['global']=state['model_selection'].pop('global_')
+        if body.get('version') not in (1,2) or not isinstance(body.get('global'),list) or not isinstance(body.get('tenants'),dict): fail(400,'模型选择格式无效')
+        state['model_selection'] = copy.deepcopy(body)
+        selection()
         mark('settings.models','selection','更新预览模型选择'); return response(selection(),True)
+    if path=='baoluo/storage/actions' and method=='POST':
+        action = body.get('action')
+        if not isinstance(action, str): fail(400, '预览操作无效')
+        if action.startswith('migration.'):
+            fail(409, '隔离预览已禁用数据迁移操作，未执行任何迁移。')
+        if action == 'config.update':
+            config = body.get('config')
+            if not isinstance(config, dict): fail(400, '存储配置格式无效')
+            state['storage']['config'] = copy.deepcopy(config)
+        elif action not in {'index.rebuild', 'tenant.quota.set', 'tenant.quota.reset', 'tenant.cache.clear',
+                            'tenant.index.rebuild', 'cache.expired.clear', 'cache.scope.clear'}:
+            fail(409, '此存储操作在隔离预览中未开放，未执行。')
+        operation = dict(ts=stamp(), actor=ACTOR, action=action, target=str(body.get('target', 'global')),
+                         status='preview', summary='仅更新内存预览状态，未调用存储服务')
+        state['storage']['operations'].insert(0, operation)
+        state['storage']['operations'] = state['storage']['operations'][:20]
+        mark('storage.action', operation['target'], operation['summary'])
+        return response(dict(status='preview', taskId='preview-storage-task'),True)
     if path in ('baoluo/models/route','test-models/route') and method=='PUT':
         if body.get('slot') not in SLOTS: fail(400,'模型用途无效')
         test=path.startswith('test-models/')
         state['test_model_routes' if test else 'model_routes'][body['slot']]=dict(provider=body.get('provider','qianwen-plan'),model=body['model']) if body.get('model') else None
         mark('settings.models',body['slot'],'更新预览模型路由'); return response(model_config(test),True)
-    if path=='baoluo/models/publish-all' and method=='POST':
-        mark('settings.models','publish','应用预览模型配置'); return response(dict(ok=True),True)
     if path in ('baoluo/models/credential','test-models/credential') and method=='PUT':
         fail(409,'隔离预览不保存密钥')
     if path in ('usage/refresh','grsai/refresh') and method=='POST': return response(dict(started=True))
@@ -375,4 +500,9 @@ async def api(path: str, request: Request):
     fail(501,'此操作未在隔离预览中实现')
 
 if __name__=='__main__':
-    uvicorn.run(app,host='127.0.0.1',port=18191,log_level='info',access_log=False)
+    parser = argparse.ArgumentParser(description='Loopback-only in-memory Console preview API')
+    parser.add_argument('--port', type=int, default=18191, help='loopback port (default: 18191)')
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error('--port must be between 1 and 65535')
+    uvicorn.run(app,host='127.0.0.1',port=args.port,log_level='info',access_log=False)

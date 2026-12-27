@@ -1,7 +1,6 @@
 """Synthetic data for the isolated React preview. No service connections."""
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-import json
 import random
 import time
 
@@ -66,61 +65,86 @@ def initial_state():
                     users=users,modelProviders=[dict(id='demo',name='演示供应商',api='openai-completions',baseURL='https://example.invalid/v1',models=['demo-text'],hasKey=True)],
                     runtime=dict(listen='127.0.0.1',maxActive=16,idleTimeout='30m',defaultRole='member',adminRoles=['admin'],tenantRoot='/preview/tenants'),
                     reasoning=dict(effort='high',source='default',choices=['off','low','high','max']))
+    model_route = dict(provider='qianwen-plan', model='qwen3.8-max')
+    storage_config = dict(redisHost='127.0.0.1', redisPort=6379, redisMaxBytes=2147483648,
+                          quotaBytes=1073741824, diskQuotaBytes=4294967296, publicQuotaBytes=536870912,
+                          ttlSeconds=86400, cleanupSeconds=300, watch=True, reconcileSeconds=60,
+                          concurrency=2, migrationBatchSize=100, retrySeconds=30)
     return dict(users=users,roles=roles,hosts=hosts,projects=projects,audit=audit,operations=operations,settings=settings,
                 bindings={},admins=[dict(username='preview-admin',enabled=True,visibleMenus=None)],
                 proxy=dict(checks=True,checks_configured=True,egress=True,checks_interval=3600,egress_interval=3600,egress_error=''),
-                model_selection=None,model_routes={},test_model_routes={},revision=1)
+                model_selection=None,model_routes={},test_model_routes={},
+                experience_defaults=dict(enabled=True, modules={key: True for key in EXPERIENCE_MODULES}),
+                experience_overrides={},
+                storage=dict(revision=1, sampledAt=NOW * 1000,
+                             overview=dict(status='healthy',redis='connected',sqliteBytes=98765432,freeBytes=21474836480,
+                                           hitRate=0.82,queryMs=4,degraded=False,errors=[]),
+                             publicIndexes=[dict(id='products',count=1240,updatedAt=NOW*1000,status='ready',progress=100,error=None,taskId=None)],
+                             previews=[dict(id='cover',status='running',visited=132,generated=84,reused=41,failed=2,skipped=5,
+                                            maxBytes=1073741824,startedAt=NOW*1000-900000,finishedAt=None),
+                                       dict(id='gallery',status='ready',visited=850,generated=530,reused=284,failed=3,skipped=33,
+                                            maxBytes=4294967296,startedAt=NOW*1000-3600000,finishedAt=NOW*1000-120000)],
+                             previewCache=dict(publicHits=418,tenantHits=176,misses=54),
+                             tenants=[dict(id='linxiao',mediaCount=420,jobCount=37,sqliteBytes=30000000,cacheBytes=412000000,
+                                           diskCacheBytes=812000000,quotaBytes=1073741824,diskQuotaBytes=4294967296),
+                                      dict(id='zhouning',mediaCount=126,jobCount=12,sqliteBytes=9000000,cacheBytes=93000000,
+                                           diskCacheBytes=215000000,quotaBytes=536870912,diskQuotaBytes=2147483648)],
+                             cache=[dict(id='public',bytes=256000000,hits=418,misses=54,evictions=8,status='online'),
+                                    dict(id='tenant',bytes=505000000,hits=176,misses=21,evictions=3,status='online')],
+                             migrations=[],config=storage_config,operations=[]),
+                model_rates=dict(version=1,calibrationFactor=1.0,models={
+                    'qwen4-max':dict(inputPerM=1000,cacheReadPerM=200,cacheWritePerM=1250,outputPerM=3000,reasoningIncludedInOutput=True),
+                    'qwen3.8-max':dict(inputPerM=400,cacheReadPerM=80,cacheWritePerM=500,outputPerM=1200,reasoningIncludedInOutput=True),
+                    'deepseek-v4.1-flash':dict(inputPerM=100,cacheReadPerM=20,cacheWritePerM=125,outputPerM=200,reasoningIncludedInOutput=True)}),
+                revision=1)
 
 def usage_report(path=None):
-    # Reuse only the explicitly generated demo fixture, after validating its marker and identities.
-    path = Path(path) if path is not None else ROOT / 'console/data/usage-report.json'
-    try:
-        report = json.loads(path.read_text(encoding='utf-8'))
-        if report.get('scanned') == 'demo' and {t['user'] for t in report['tenants']} == {p[1] for p in PEOPLE[:6]}:
-            names = {display: login for login, display, _ in PEOPLE}
-            report['categories']['image2ModelImagesMissing'] = 'Image2模型出图数缺失'
-            last_day = max(date.fromisoformat(d['date']) for t in report['tenants'] for d in t['days'])
-            shift = TODAY - last_day
-            shift_ms = int(shift.total_seconds() * 1000)
-            report.update(generatedAt=NOW*1000, since=report['since']+shift_ms, until=NOW*1000)
-            for tenant in report['tenants']:
-                tenant['user'] = names[tenant['user']]
-                for key in ('firstActive','lastActive'):
-                    if tenant['totals'].get(key) is not None: tenant['totals'][key] += shift_ms
-                # Add independently generated UI, completion and dwell samples. Distribute
-                # image counts across models while preserving the fixture's totals.
-                aggregate = {}
-                for index, day in enumerate(tenant['days']):
-                    day['date'] = (date.fromisoformat(day['date']) + shift).isoformat()
-                    original = day['features']
-                    image_jobs = sum(f[2] for f in original if f[0] == 'image2Model')
-                    image_count = sum(f[2] for f in original if f[0] == 'image2ModelImages')
-                    features = [f for f in original if f[0] not in ('image2Model','image2ModelImages')]
-                    if image_jobs:
-                        models = ['gpt-image-2.5','nano-banana-2','nano-banana-3']
-                        model = models[index % 3]
-                        if image_jobs >= 2 and image_count >= 4:
-                            second = models[(index + 1) % 3]
-                            jobs2 = image_jobs // 2; images2 = image_count // 2
-                            features += [['image2Model',model,image_jobs-jobs2,0],['image2ModelImages',model,image_count-images2,0],
-                                         ['image2Model',second,jobs2,0],['image2ModelImages',second,images2,0]]
-                        else:
-                            features += [['image2Model',model,image_jobs,0],['image2ModelImages',model,image_count,0]]
-                    clicks = max(1, day['userMessages'] // 3)
-                    features.append(['ui','image2/open',clicks,0])
-                    day['features'] = features
-                    day['completions'] = [['product-pipeline/run',day['productOk'],day['productOk']+day['productFailed']]]
-                    day['views'] = [['image2',clicks*9000,clicks]]
-                    for category, feature, count, errors in features:
-                        slot = aggregate.setdefault((category,feature),[0,0]); slot[0] += count; slot[1] += errors
-                tenant['features'] = [[*key,*value] for key,value in aggregate.items()]
-                tenant['completions'] = [['product-pipeline/run',sum(d['productOk'] for d in tenant['days']),
-                                        sum(d['productOk']+d['productFailed'] for d in tenant['days'])]]
-                tenant['views'] = [['image2',sum(d['views'][0][1] for d in tenant['days']),sum(d['views'][0][2] for d in tenant['days'])]]
-            report['warnings'] = ['本机隔离预览，使用现有合成用量样本。']
-            return report
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    """Generate only synthetic in-memory usage. Never inspect local data files."""
+    counters = ['sessions','forks','subagentSessions','userMessages','turns','toolCalls','toolErrors',
+                'image2Jobs','image2Images','image2Failed','productOk','productFailed','productOther','scriptCutTasks']
+    tenants = []
+    for index, (name, _, _) in enumerate(PEOPLE):
+        days = []
+        totals = dict.fromkeys(counters, 0)
+        aggregate = {}
+        for age in range(89, -1, -1):
+            day = TODAY - timedelta(days=age)
+            messages = max(3, (day.toordinal() * 7 + index * 11) % 19 + 2 - index)
+            images = max(0, messages // 3)
+            jobs = (images + 1) // 2
+            row = dict.fromkeys(counters, 0)
+            row.update(sessions=1 + messages // 10, userMessages=messages, turns=messages + 2,
+                       toolCalls=messages // 2 + jobs, toolErrors=int(index == 3 and messages % 4 == 0),
+                       image2Jobs=jobs, image2Images=images, productOk=int(messages % 3 == 0),
+                       productFailed=int(index == 3 and messages % 7 == 0))
+            model = ['gpt-image-2.5','nano-banana-2','nano-banana-3'][(index + age) % 3]
+            features = [['image2Model',model,jobs,0],['image2ModelImages',model,images,0],
+                        ['model','deepseek/deepseek-flash',messages+2,0],
+                        ['tool','product_set',row['productOk']+row['productFailed'],row['productFailed']],
+                        ['ui','image2/open',messages,0]]
+            for category, feature, count, errors in features:
+                slot = aggregate.setdefault((category, feature), [0, 0])
+                slot[0] += count
+                slot[1] += errors
+            for key in counters:
+                totals[key] += row[key]
+            days.append(dict(date=day.isoformat(), active=True, features=features, **row,
+                             completions=[['product-pipeline/run',row['productOk'],row['productOk']+row['productFailed']]],
+                             views=[['image2',messages*9000,messages]]))
+        def stamp(day):
+            return int(datetime.fromisoformat(day + 'T12:00:00+08:00').timestamp() * 1000)
+        tenants.append(dict(user=name, totals=dict(**totals, activeDays=len(days), firstActive=stamp(days[0]['date']),
+                                                   lastActive=stamp(days[-1]['date'])),
+                            features=[[*key,*value] for key,value in aggregate.items()], days=days,
+                            completions=[['product-pipeline/run', totals['productOk'], totals['productOk']+totals['productFailed']]],
+                            views=[['image2', sum(day['views'][0][1] for day in days),
+                                    sum(day['views'][0][2] for day in days)]], sessionLogVersions={}))
+    return dict(version=1, generatedAt=NOW*1000, durationMs=100, timeZone='Asia/Shanghai', scanned='demo',
+                since=int(datetime.combine(TODAY-timedelta(days=89), datetime.min.time(), BJ).timestamp()*1000),
+                until=NOW*1000,
+                categories=dict(tool='工具', skill='技能', model='模型', image2Model='Image2模型',
+                                image2ModelImages='Image2模型出图', image2ModelImagesMissing='Image2模型出图数缺失'),
+                tenants=tenants, warningCount=1, warnings=['本机隔离模拟数据。'])
     counters = ['sessions','forks','subagentSessions','userMessages','turns','toolCalls','toolErrors','image2Jobs','image2Images','image2Failed','productOk','productFailed','productOther','scriptCutTasks']
     tenants=[]
     for i,(name,_,_) in enumerate(PEOPLE):
@@ -145,6 +169,81 @@ def usage_report(path=None):
                 since=int(datetime.combine(TODAY-timedelta(days=89),datetime.min.time(),BJ).timestamp()*1000),until=NOW*1000,
                 categories=dict(tool='工具',skill='技能',model='模型',image2Model='Image2模型',image2ModelImages='Image2模型出图',image2ModelImagesMissing='Image2模型出图数缺失'),
                 tenants=tenants,warningCount=1,warnings=['本机隔离模拟数据。'])
+
+
+EXPERIENCE_MODULES = ('general', 'image', 'library', 'video', 'tools', 'files', 'pipeline',
+                      'cut', 'compliance', 'remake', 'sourcing', 'luopan', 'finance', 'feedback')
+
+
+def experience_policy(names, defaults=None, overrides=None):
+    defaults = defaults or {'enabled': True, 'modules': {key: True for key in EXPERIENCE_MODULES}}
+    overrides = overrides or {}
+    tenants = []
+    for name in names:
+        value = overrides.get(name, {})
+        modules = {key: value.get('modules', {}).get(key, defaults['modules'].get(key, True))
+                   for key in EXPERIENCE_MODULES}
+        tenants.append(dict(tenant=name, policy=dict(enabled=defaults['enabled'] and value.get('enabled', True), modules=modules),
+                            overrides=value))
+    return dict(defaults=defaults, tenants=tenants)
+
+
+def experience_report(start, end, names, tenant, policy):
+    if (end - start).days < 0 or (end - start).days >= 366:
+        raise ValueError('日期范围须为 1–366 天')
+    if tenant is not None and tenant not in names:
+        raise KeyError('租户不存在')
+    selected = [tenant] if tenant else list(names)
+    policy_rows = {row['tenant']: row for row in policy['tenants']}
+    days = []
+    daily_modules = {}
+    for offset in range((end - start).days + 1):
+        day = start + timedelta(days=offset)
+        count = 5 + (day.toordinal() % 7)
+        days.append(dict(day=day.isoformat(), events=count, users=len(selected), jobs=max(1, count // 2),
+                         failed=1 if offset % 4 == 0 else 0, actions={'open': 3, 'submit': count - 3},
+                         statuses={'succeeded': count - 1, 'failed': 1}, taskStatuses={'completed': max(1, count // 2)},
+                         durationSumMs=count * 420, durationCount=max(1, count - 1)))
+    for module, events in (('image', 24), ('pipeline', 8), ('tools', 6), ('library', 4)):
+        daily_modules[module] = dict(module=module, events=events, users=len(selected), jobs=max(1, events // 2),
+                                     failed=1 if module == 'pipeline' else 0, actions={'submit': events},
+                                     statuses={'succeeded': events - 1, 'failed': 1} if module == 'pipeline' else {'succeeded': events},
+                                     taskStatuses={'completed': max(1, events // 2)}, durationSumMs=events * 360,
+                                     durationCount=events)
+    summary = dict(events=sum(row['events'] for row in days), users=len(selected), jobs=sum(row['jobs'] for row in days),
+                   failed=sum(row['failed'] for row in days), actions={'open': 3 * len(days), 'submit': max(0, sum(r['events'] for r in days) - 3 * len(days))},
+                   statuses={'succeeded': max(0, sum(r['events'] for r in days) - 1), 'failed': 1},
+                   taskStatuses={'completed': max(1, sum(r['jobs'] for r in days))}, durationSumMs=sum(r['durationSumMs'] for r in days),
+                   durationCount=sum(r['durationCount'] for r in days))
+    flow_id = 'preview-flow-001'
+    has_data = True
+    tenants = [{**policy_rows[name], 'hasData': has_data} for name in selected]
+    ui_paths = [dict(tenant=name, module='image', location='workspace.tsx', entry='image2/open', kind='button',
+                     at=NOW * 1000 - 60000, flowId=flow_id, action='submit', durationMs=420) for name in selected[:1]]
+    failures = [dict(tenant=selected[0], day=end.isoformat(), module='pipeline', action='completed',
+                     errorCode='PREVIEW_SAMPLE', flowId=flow_id, durationMs=420)] if selected else []
+    return dict(coverage=dict(hasDetailWindow=start >= date.today() - timedelta(days=89),
+                              detailStart=(date.today() - timedelta(days=89)).isoformat()),
+                totals=dict(uiPaths=len(ui_paths), tasks=summary['jobs'], failures=len(failures), health=1, assets=0),
+                omitted=dict(uiPaths=0, tasks=0, failures=0, health=0, assets=0),
+                range=dict(start=start.isoformat(), end=end.isoformat(), timeZone='Asia/Shanghai'),
+                versions={'preview-2': dict(events=summary['events'], failures=summary['failed'], submissions=summary['jobs'])},
+                reuse=dict(uses=2, tasks=1, produced=1, direct=1, imported=1, personal=1, shared=1),
+                sources=dict(lastEventAt=NOW * 1000, dropped=0), tenants=tenants, summary=summary, daily=days,
+                modules=list(daily_modules.values()), uiPaths=ui_paths,
+                tasks=[dict(tenant=selected[0], day=end.isoformat(), module='pipeline', jobId='preview-job-001',
+                            action='completed', status='succeeded')] if selected else [],
+                failures=failures, health=[dict(tenant=selected[0], at=NOW * 1000, module='image', kind='enabled', count=1)] if selected else [],
+                assets=[])
+
+
+def experience_flow(tenant, flow_id, names):
+    if tenant not in names:
+        raise KeyError('租户不存在')
+    if flow_id != 'preview-flow-001':
+        return {'steps': []}
+    return {'steps': [dict(location='workspace.tsx', entry='image2/open', kind='button', at=NOW * 1000 - 60000,
+                           module='image', action='submit', status='succeeded', errorCode=None, durationMs=420)]}
 
 def usage_analytics(query=None):
     query = query or {}

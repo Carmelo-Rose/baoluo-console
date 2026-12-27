@@ -41,7 +41,7 @@ import {
 } from '@/components/ui/table'
 import { PageHeader } from '@/components/page-header'
 import { StatusTag } from '@/components/status-tag'
-import { menuCatalog } from '../../../frontend/src/menu-layout'
+import { menuCatalog as sharedMenus } from '../../../frontend/src/menu-layout'
 import type { Admin } from '../../../frontend/src/types'
 import {
   canDisableAdmin,
@@ -51,6 +51,15 @@ import {
   validateAdminUsername,
 } from './platform-logic'
 
+// Keep the fallback's route list unchanged. Limited accounts must opt in to new pages.
+const menuCatalog = sharedMenus.map((group) =>
+  group.id === 'baoluo'
+    ? {
+        ...group,
+        items: [...group.items, { key: '/baoluo/storage', title: '统一存储' }],
+      }
+    : group
+)
 const catalogKeys = menuCatalog.flatMap((group) =>
   group.items.map((item) => item.key)
 )
@@ -418,9 +427,7 @@ export function AdminPage() {
         >
           <SheetHeader className='border-b'>
             <SheetTitle>编辑 {editing?.username}</SheetTitle>
-            <SheetDescription>
-              停用后会话立即失效
-            </SheetDescription>
+            <SheetDescription>停用后会话立即失效</SheetDescription>
           </SheetHeader>
           <div className='min-h-0 flex-1 space-y-4 overflow-y-auto p-4'>
             <label className='flex items-center justify-between gap-3 text-sm'>
@@ -504,7 +511,9 @@ export function AdminPage() {
         <DialogContent className='max-h-[90vh] overflow-y-auto'>
           <DialogHeader>
             <DialogTitle>新增管理员</DialogTitle>
-            <DialogDescription className='sr-only'>新增管理员</DialogDescription>
+            <DialogDescription className='sr-only'>
+              新增管理员
+            </DialogDescription>
           </DialogHeader>
           <div className='space-y-3'>
             <div className='space-y-2'>
