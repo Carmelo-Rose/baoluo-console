@@ -12,7 +12,8 @@ const storage = configured.unifiedStorage
 let unifiedStorage
 if (storage?.enabled && storage.tenantPrincipals?.length) {
   if (!storage.tenantPatch) throw new Error('Missing tenant storage patch')
-  const tenantPatch = storage.tenantPatch === '@runtime' ? join(runtime, 'storage', 'unified-storage-tenant.patch.yml')
+  const tenantPatch = storage.tenantPatch === '@runtime' ? join(runtime, 'storage', storage.previewOnly === true
+    ? 'unified-storage-preview.patch.yml' : 'unified-storage-tenant.patch.yml')
     : resolve(configArg ? dirname(resolve(configArg)) : policy, storage.tenantPatch)
   unifiedStorage = { ...storage, tenantPatch }
 }

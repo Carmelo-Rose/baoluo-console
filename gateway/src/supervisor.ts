@@ -243,7 +243,13 @@ export function tenantLaunch(
     throw new Error('gateway: finance account or home changed during launch')
   }
   const managedModels = modelProviderLaunch(config, record.home, composition.rolePatches)
-  const storage = !finance && configured?.enabled && principal && configured.tenantPrincipals.includes(principal)
+  const previewPrincipal = account === undefined ? undefined
+    : `preview-${productScope({ name: record.user, sessionPrincipalId: account.sessionPrincipalId })}`
+  const previewGranted = configured?.previewOnly === true && account !== undefined && !finance
+    && hasProductPipelineGrant(config, composition)
+  const storagePrincipal = configured?.previewOnly === true ? previewPrincipal : principal
+  const storage = !finance && configured?.enabled && (!configured.previewOnly || previewGranted)
+    && storagePrincipal !== undefined && configured.tenantPrincipals.includes(storagePrincipal)
     ? configured : undefined
   const heroEffectsPatch = ensureHeroEffectsPatchFile(config)
   const args = [
@@ -286,7 +292,7 @@ export function tenantLaunch(
   }
   env.DSH_FINANCE_ENABLED = '0'
   if (storage) {
-    env.DSH_UNIFIED_TENANT_ID = principal
+    env.DSH_UNIFIED_TENANT_ID = storagePrincipal!
     env.DSH_UNIFIED_ROOT = storage.root
     env.DSH_UNIFIED_ENV = storage.environment
     env.DSH_UNIFIED_PORT = storageEndpoint(storage.url).port || '80'
@@ -345,6 +351,23 @@ export function tenantLaunch(
     .flatMap(([provider, entry]) => entry.models.map(model => `${provider}/${model.id}`)).join(',')
   return resolveTenantLaunch({ deploymentsFile, tenantRoot: config.tenantRoot,
     user: record.user, home: record.home, args, env, cwd: config.repoRoot })
+}
+
+/** Resolve the product-pipeline feature using the same overlays used for launch. */
+function hasProductPipelineGrant(config: GatewayConfig, composition: TenantComposition): boolean {
+  try {
+    const patches = [...config.patches, ...composition.rolePatches]
+    for (const file of patches) {
+      if (!Array.isArray(loadCordisYaml(readFileSync(file, 'utf8')))) return false
+    }
+    const catalog = loadFeatureCatalog(config)
+    const feature = catalog.features.find(entry => entry.id === 'product-pipeline')
+    if (feature === undefined || feature.rows.length === 0) return false
+    const state = resolveFeatureStates(config, patches, { features: [feature] })[feature.id]
+    return state?.enabled === true
+  } catch {
+    return false
+  }
 }
 
 /**

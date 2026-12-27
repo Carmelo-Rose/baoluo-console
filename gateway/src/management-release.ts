@@ -62,7 +62,8 @@ export function verifyManagementRelease(config: GatewayConfig): string {
   const manifest = readManagementRelease(config.managementReleaseFile)
   const required = [config.entitlementCatalogFile, config.featureCatalogFile, config.dshCli]
   if (config.unifiedStorage?.enabled && config.unifiedStorage.tenantPrincipals.length) {
-    const patch = join(config.repoRoot, 'storage', 'unified-storage-tenant.patch.yml')
+    const patch = join(config.repoRoot, 'storage', config.unifiedStorage.previewOnly
+      ? 'unified-storage-preview.patch.yml' : 'unified-storage-tenant.patch.yml')
     if (relative(patch, config.unifiedStorage.tenantPatch) !== '') {
       throw new Error('management release: tenant storage patch must belong to this runtime')
     }

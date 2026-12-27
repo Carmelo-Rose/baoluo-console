@@ -185,12 +185,13 @@ luopan:
 # A missing or empty principal list enables no tenant clients.
 unifiedStorage:
   enabled: false
+  # previewOnly: true  # public product-pipeline preview profile; requires preview-<64 lowercase hex> scopes
   url: http://127.0.0.1:9487
   environment: production
   # root: D:/private/unified-storage
   # tokenFile: .storage-admin-token
-  tenantPatch: '@runtime'  # follows the sealed runtime during cutover and rollback
-  tenantPrincipals: []  # exact sessionPrincipalId UUIDs, never usernames
+  tenantPatch: '@runtime'  # sealed tenant patch, or the restricted preview patch when previewOnly is true
+  tenantPrincipals: []  # exact sessionPrincipalId UUIDs, or preview-<productScope> values in preview mode
 
 internalAdmin:
   host: 127.0.0.1

@@ -65,6 +65,8 @@ Console 管理员通过 `GET /api/baoluo/storage` 读取状态，使用响应的
 
 `features.yaml` 的 `kind` 支持 `chip`、`tool` 与 `service`，分别对应输入框入口、agent 工具和后台服务功能；部署中不再受此功能开关管理的共享基础行列在 `unmanagedRows`。
 
+`unifiedStorage.previewOnly: true` 只为当前已配置的账号启用公共商品目录预览。配置须使用 `tenantPatch: '@runtime'`，由封印运行时提供 `storage/unified-storage-preview.patch.yml`。`tenantPrincipals` 填写 `preview-` 加 64 位小写十六进制账户范围值，也就是 `preview-` 加 Gateway 的 `productScope(account)`。Gateway 会按当前账号的商品套图 feature 解析结果决定是否挂载预览补丁；未解析、未授权、账号不存在或财务账号都会关闭接入。此模式不变更账号、任务、会话和权限标识，也不会回退到完整存储补丁。省略或设为 `false` 时沿用原有 sessionPrincipalId 选择方式。
+
 功能清单包含口播去停顿的 `script-cut` 和 `ui-script-cut`。发布前须核对网关使用的 DSH 组合，以及所有已分配版本和新租户默认版本，都包含该清单所需的行；旧版 DSH 可能不包含这些插件。仓库测试样本对应现网 `devddc51111dd3` runtime，不能代替对其他版本的检查。
 
 安装与构建：`npm ci`、`npm run build`；启动：`node dist/bin.js serve`。设置 `DSH_GATEWAY_DATA` 后，配置、用户和签名密钥读取 `<data>/config`，管理状态读取 `<data>/state`，租户数据原地使用 `<data>/tenants`。必须事先生成至少 32 字符的 `internalAdmin.credentialFile`；Console 与 Gateway 读取同一专用凭据，浏览器只持有 HttpOnly 管理会话。

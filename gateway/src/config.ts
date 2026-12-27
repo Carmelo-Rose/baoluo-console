@@ -83,6 +83,8 @@ export interface VideoRemakeConfig {
 /** The public instance runs independently. An empty cohort enables management only. */
 export interface UnifiedStorageConfig {
   enabled: boolean
+  /** Restrict shared storage to the public product-pipeline preview namespace. */
+  previewOnly?: boolean
   url: string
   tokenFile: string
   root: string
@@ -282,6 +284,10 @@ function readUnifiedStorageConfig(parsed: Record<string, unknown>, directory: st
   const storage = section(parsed, 'unifiedStorage')
   if (storage.enabled === undefined || storage.enabled === false) return undefined
   if (storage.enabled !== true) throw new Error('gateway config: unifiedStorage.enabled must be a boolean')
+  if (storage.previewOnly !== undefined && typeof storage.previewOnly !== 'boolean') {
+    throw new Error('gateway config: unifiedStorage.previewOnly must be a boolean')
+  }
+  const previewOnly = storage.previewOnly === true
   const url = storageEndpoint(readString(storage, 'url', 'http://127.0.0.1:9487')).origin
   const environment = readString(storage, 'environment', 'production')
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/u.test(environment) || environment.endsWith('.')) {
@@ -297,14 +303,21 @@ function readUnifiedStorageConfig(parsed: Record<string, unknown>, directory: st
   if (!token) throw new Error('gateway config: unifiedStorage.tokenFile is required')
   const tokenFile = resolve(directory, token)
   const patch = readString(storage, 'tenantPatch', '').trim()
-  const tenantPatch = patch === '@runtime' ? join(repoRoot, 'storage', 'unified-storage-tenant.patch.yml')
+  if (previewOnly && patch !== '@runtime') {
+    throw new Error('gateway config: preview-only unified storage requires tenantPatch: @runtime')
+  }
+  const tenantPatch = patch === '@runtime' ? join(repoRoot, 'storage', previewOnly
+    ? 'unified-storage-preview.patch.yml' : 'unified-storage-tenant.patch.yml')
     : patch ? resolve(directory, patch) : ''
   if (tenantPatch && relative(tenantPatch, tokenFile) === '') {
     throw new Error('gateway config: unifiedStorage.tenantPatch and tokenFile must be separate files')
   }
   const tenantPrincipals = readStringList(storage, 'tenantPrincipals', [])
-  if (!tenantPrincipals.every(isSessionPrincipalId) || new Set(tenantPrincipals).size !== tenantPrincipals.length) {
-    throw new Error('gateway config: unifiedStorage.tenantPrincipals must contain unique sessionPrincipalId values')
+  const validPrincipal = previewOnly ? (value: string): boolean => /^preview-[0-9a-f]{64}$/u.test(value) : isSessionPrincipalId
+  if (!tenantPrincipals.every(validPrincipal) || new Set(tenantPrincipals).size !== tenantPrincipals.length) {
+    throw new Error(previewOnly
+      ? 'gateway config: preview-only unifiedStorage.tenantPrincipals must contain unique preview account scopes'
+      : 'gateway config: unifiedStorage.tenantPrincipals must contain unique sessionPrincipalId values')
   }
   if (tenantPrincipals.length && !tenantPatch) throw new Error('gateway config: unifiedStorage.tenantPatch is required for selected tenants')
   const privateData = resolve(root, environment, 'tenants')
@@ -317,7 +330,7 @@ function readUnifiedStorageConfig(parsed: Record<string, unknown>, directory: st
       throw new Error('gateway config: keep unifiedStorage data, token and patch separate from tenant and finance homes')
     }
   }
-  return { enabled: true, url, tokenFile, root, environment, tenantPatch, tenantPrincipals }
+  return { enabled: true, ...(previewOnly ? { previewOnly: true } : {}), url, tokenFile, root, environment, tenantPatch, tenantPrincipals }
 }
 
 /** Preserve a console-created role if the deployment already uses the name. */
