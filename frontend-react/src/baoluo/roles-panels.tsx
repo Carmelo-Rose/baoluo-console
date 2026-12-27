@@ -151,7 +151,14 @@ export function RolesPermissionPanels({
                       return (
                         <div
                           key={feature.id}
-                          className='flex items-start justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-accent'
+                          title={[
+                            feature.description,
+                            sourceLabel(state?.source),
+                            state?.partial && '部分开启',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                          className='flex items-center justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-accent'
                         >
                           <div className='min-w-0'>
                             <div
@@ -164,16 +171,12 @@ export function RolesPermissionPanels({
                             >
                               {feature.name}
                             </div>
-                            <p className='line-clamp-2 text-xs text-muted-foreground'>
-                              {feature.description}
-                            </p>
-                            <p className='mt-1 text-[11px] break-all text-muted-foreground'>
-                              {sourceLabel(state?.source)}
-                              {state?.partial ? ' · 部分开启' : ''}
-                            </p>
                           </div>
                           <Switch
                             aria-label={feature.name}
+                            aria-description={
+                              state?.partial ? '部分开启' : undefined
+                            }
                             checked={enabled}
                             disabled={featureDisabled}
                             onCheckedChange={(value) =>
@@ -243,17 +246,6 @@ export function RolesPermissionPanels({
                               <div className='min-w-0'>
                                 <div className='text-sm font-medium'>
                                   {entry.axisNameZh}
-                                </div>
-                                <div className='text-[11px] break-all text-muted-foreground'>
-                                  {entry.key} ·{' '}
-                                  {sourceLabel(
-                                    role.entitlementSources.allowSources[
-                                      entry.key
-                                    ] ||
-                                      role.entitlementSources.dailyLimitSources[
-                                        entry.key
-                                      ]
-                                  )}
                                 </div>
                               </div>
                               <label className='flex items-center gap-1.5 text-xs'>

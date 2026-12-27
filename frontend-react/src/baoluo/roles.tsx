@@ -14,7 +14,6 @@ import { StatusTag } from '@/components/status-tag'
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -902,23 +901,29 @@ export function RolesPage() {
             )}
           </div>
           {reviews.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle>新版本功能与权益审阅</CardTitle>
-                <CardDescription>仅记录，不改配置</CardDescription>
-              </CardHeader>
-              <CardContent className='space-y-3'>
+            <details className='rounded-xl border bg-card text-card-foreground shadow-sm'>
+              <summary className='cursor-pointer px-5 py-4 text-sm font-semibold'>
+                新版本功能与权益审阅
+                <span className='ml-2 font-normal text-muted-foreground'>
+                  {reviews.length} 个角色待审阅
+                </span>
+              </summary>
+              <div className='space-y-2 px-5 pb-4'>
+                <p className='text-xs text-muted-foreground'>
+                  确认仅记录审阅状态，不改配置
+                </p>
                 {reviews.map((review) => (
-                  <div
+                  <details
                     key={review.name}
                     className='space-y-2 rounded-md border p-3'
                   >
-                    <div className='font-medium'>
+                    <summary className='cursor-pointer text-sm font-medium'>
                       {displayRoleName(review.name)}{' '}
-                      {review.isAdmin && (
-                        <StatusTag>业务管理员</StatusTag>
-                      )}
-                    </div>
+                      {review.isAdmin && <StatusTag>业务管理员</StatusTag>}
+                      <span className='ml-2 text-xs font-normal text-muted-foreground'>
+                        {review.changes.length} 项变更
+                      </span>
+                    </summary>
                     {review.changes.map((change, index) => (
                       <p key={index} className='text-sm text-muted-foreground'>
                         {change.label} {change.value ?? ''} ·{' '}
@@ -951,10 +956,10 @@ export function RolesPage() {
                       <Check />
                       确认已审阅
                     </Button>
-                  </div>
+                  </details>
                 ))}
-              </CardContent>
-            </Card>
+              </div>
+            </details>
           )}
         </>
       )}
