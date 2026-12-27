@@ -448,8 +448,8 @@ describe('managed OpenAI conversation pool', () => {
     expect(launch.env.DSH_OPENAI_MANAGED_KEY).toBe('1')
     expect(launch.env.DSH_OPENAI_KEY_FILE).toBe(snapshot.openaiKeyFile)
     const unassigned = tenantLaunch(config, { user: 'other', home: join(config.tenantRoot, 'other'), port: 4202 }, resolveTenantManagedRoots(join(config.tenantRoot, 'other')), { rolePatches: [], isAdmin: false })
-    expect(unassigned.env.DSH_OPENAI_MANAGED_KEY).toBeUndefined()
-    expect(unassigned.env.DSH_OPENAI_KEY_FILE).toBeUndefined()
+    expect(unassigned.env.DSH_OPENAI_MANAGED_KEY).toBe('1')
+    expect(unassigned.env.DSH_OPENAI_KEY_FILE).toBe(modelSecretFile(config, provider))
   })
 
   it('supports explicit legacy per-tenant selection without changing global defaults', async () => {
