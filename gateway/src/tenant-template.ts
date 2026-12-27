@@ -14,7 +14,7 @@
  * already provisioned.
  */
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { basename, join, relative, sep } from 'node:path'
 import yaml from 'js-yaml'
@@ -158,16 +158,22 @@ function homeOwnerFile(home: string): string {
 
 type HomeOwner = 'missing' | 'invalid' | string
 
-function readHomeOwner(home: string): HomeOwner {
+export function readHomeOwner(home: string): HomeOwner {
   const file = homeOwnerFile(home)
-  if (!existsSync(file)) return 'missing'
   try {
-    if (statSync(file).size > 80) return 'invalid'
+    const stat = lstatSync(file, { throwIfNoEntry: false })
+    if (!stat) return 'missing'
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 80) return 'invalid'
     const text = readFileSync(file, 'utf8').trim()
     return isSessionPrincipalId(text) ? text : 'invalid'
   } catch {
     return 'invalid'
   }
+}
+
+// A metering scan is read-only. Never adopt an unstamped directory or clear a tombstone.
+export function hasPendingHomeRemoval(tenantRoot: string, name: string): boolean {
+  return existsSync(failedHomeDeleteMarker(tenantRoot, name)) || loginWasDeleted(tenantRoot, name)
 }
 
 /** Write the generation that may launch this home. A mismatch is left untouched. */

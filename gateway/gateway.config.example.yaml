@@ -180,6 +180,18 @@ luopan:
       scopePrefixes: []
       recipients: []
 
+# Independent DSH storage-public profile. Keep disabled until filesystem
+# isolation, the publisher, credentials and the per-principal policy are ready.
+# A missing or empty principal list enables no tenant clients.
+unifiedStorage:
+  enabled: false
+  url: http://127.0.0.1:9487
+  environment: production
+  # root: D:/private/unified-storage
+  # tokenFile: .storage-admin-token
+  tenantPatch: '@runtime'  # follows the sealed runtime during cutover and rollback
+  tenantPrincipals: []  # exact sessionPrincipalId UUIDs, never usernames
+
 internalAdmin:
   host: 127.0.0.1
   port: 9091

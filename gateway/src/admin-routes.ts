@@ -19,6 +19,8 @@ import {
   AdminAuthorizationError, applyUserDelete, applyUserRoleChange, assertAdmin, assertSameOrigin, effectiveRole, isAdmin, prepareUserDelete,
 } from './admin-authorization.ts'
 import { appendAudit, appendRecoveryAudit, readAudit } from './admin-audit.ts'
+import { isConsoleAdmin } from './admin-principal.ts'
+import { performUnifiedStorageAction, readUnifiedStorage, UnifiedStorageError } from './admin-storage.ts'
 import { readLuopanHolds, recoverLuopanHold } from './luopan-holds.ts'
 import { modelPayload, setModelCredential, setModelRoute } from './admin-models.ts'
 import { modelSelectionPayload, setModelSelection, withConversationSelectionRemoved } from './admin-model-selection.ts'
@@ -848,7 +850,8 @@ function sendAdminError(res: ServerResponse, error: unknown): void {
     sendNotFound(res)
     return
   }
-  const status = error instanceof ModelMutationBusyError ? 409 : error instanceof AdminAuthorizationError ? error.status : 400
+  const status = error instanceof UnifiedStorageError ? error.status
+    : error instanceof ModelMutationBusyError ? 409 : error instanceof AdminAuthorizationError ? error.status : 400
   const message = error instanceof ModelMutationBusyError ? '配置正在更新，请刷新后重试' : error instanceof Error ? error.message : String(error)
   if (!res.headersSent) sendJson(res, status, { error: message })
   else res.end()
@@ -874,6 +877,17 @@ async function dispatchAdminRequest(
         'referrer-policy': 'no-referrer',
       })
       res.end(renderAdminPage(context.user))
+      return
+    }
+
+    if (path === ADMIN_PATH + '/api/storage' || path === ADMIN_PATH + '/api/storage/actions') {
+      // Business administrators on the tenant listener do not hold Console credentials.
+      if (!isConsoleAdmin(context.user) || req.url !== path) { sendNotFound(res); return }
+      if (method === 'GET' && path === ADMIN_PATH + '/api/storage') {
+        sendJson(res, 200, await readUnifiedStorage(config, context.user))
+      } else if (method === 'POST' && path === ADMIN_PATH + '/api/storage/actions') {
+        sendJson(res, 200, await performUnifiedStorageAction(config, context.user, await readJson(req)))
+      } else sendNotFound(res)
       return
     }
 

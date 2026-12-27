@@ -6,6 +6,7 @@ import { constants, createReadStream, realpath as callbackRealpath } from 'node:
 import { copyFile, link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { extname, isAbsolute, join, relative, sep, win32 } from 'node:path'
 import { promisify } from 'node:util'
+import { childEnvironment } from './child-environment.ts'
 
 // The native promises realpath fails on the production mapped drive; the callback API resolves it and links correctly.
 export const realpath = promisify(callbackRealpath)
@@ -266,7 +267,7 @@ async function publishExclusive(source: string, destination: string): Promise<vo
   const encoded = Buffer.from(move, 'utf16le').toString('base64')
   try {
     await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-      env: { ...process.env, VIDEO_REMAKE_MOVE_SOURCE: source, VIDEO_REMAKE_MOVE_DESTINATION: destination },
+      env: { ...childEnvironment(process.env), VIDEO_REMAKE_MOVE_SOURCE: source, VIDEO_REMAKE_MOVE_DESTINATION: destination },
     })
   } catch (error) {
     const existing = await exists(destination)

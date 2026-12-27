@@ -37,6 +37,16 @@ afterEach(() => {
 
 const HOST = 'lan.example:9090'
 
+it('hides publisher management from tenant sessions including business administrators', async () => {
+  const config = deployment(ADMIN_AND_MEMBER)
+  for (const user of ['ann', 'bob']) {
+    expect((await call(config, user, request('GET', '/__gw/admin/api/storage'))).status).toBe(404)
+    expect((await call(config, user, request('POST', '/__gw/admin/api/storage/actions', {
+      origin: 'http://' + HOST, body: { action: 'index.refresh', target: 'products' },
+    }))).status).toBe(404)
+  }
+})
+
 const CATALOG = {
   keys: [{
     key: 'image2.model',

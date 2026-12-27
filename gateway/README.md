@@ -10,11 +10,34 @@ Windows x64 版本在租户根目录旁持有独占文件句柄，正常退出�
 
 ## 共享发票台账
 
-在私有 `gateway.config.yaml` 中设置 `finance.root` 为共享台账的绝对目录，目录必须与 `tenants.root` 分离。未设置时隐藏发票功能，所有租户均禁用该工具。配置后，若已有 `member` 普通角色且没有同名角色，管理台会提供可直接分配的 `finance` 角色。它继承 `member` 的配置并启用发票台账。也可在角色功能页为其他角色单独开启或关闭「发票台账」。已有 `finance` 角色保留原定义，需在功能页授权。
+在私有 `gateway.config.yaml` 中设置 `finance.root` 为共享台账的绝对目录，目录必须与 `tenants.root` 分离。未设置时隐藏发票功能，所有租户均禁用该工具。配置后，若已有 `member` 普通角色且没有同名角色，管理台会提供可直接分配的 `finance` 角色。它继承 `member` 的配置并启用发票台账。只有有效角色为 `finance` 且角色层明确授予「发票台账」的账号可以使用。已有 `finance` 角色保留原定义，需在功能页授权。
 
-网关仅向已授权的租户进程传入 `DSH_FINANCE_ROOT` 和 `DSH_FINANCE_ACTOR`，并设置 `DSH_FINANCE_ENABLED=1`。其他进程清除继承的台账路径和账号，设置 `DSH_FINANCE_ENABLED=0`。角色或功能授权被撤销时，管理台操作会停止原有财务后端，下次请求按新权限启动。直接编辑配置或用户文件后须重启相关后端或网关。配置生效需要包含 `tool-invoice-tracking` 的 DSH 运行版本，所有已分配租户版本也应包含该工具。
+网关仅向已授权的租户进程传入 `DSH_FINANCE_ROOT` 和 `DSH_FINANCE_ACTOR`，并设置 `DSH_FINANCE_ENABLED=1`。其他进程清除继承的台账路径和账号，设置 `DSH_FINANCE_ENABLED=0`。角色或功能授权被撤销时，管理台操作会停止原有财务后端，下次请求按新权限启动。直接编辑配置或用户文件后须重启相关后端或网关。财务账号以账号实例为单位使用 `finance.root/homes` 与 `finance.root/temp` 下的独立目录。部署须包含 `tool-invoice-tracking`。当前运行器只接受普通租户目录，存在 `tenant-deployments.json` 时网关会拒绝启动财务专用后端。
 
 此机制控制产品内的角色授权。现有租户进程共用同一操作系统账号，无法阻止该账号直接读取共享目录。请限制台账目录的文件访问权限；需要抵御同账号进程时须采用独立操作系统身份或隔离的台账服务。
+
+## 统一存储
+
+默认关闭。启用前先核对操作系统权限。租户进程只能读取自己的私有目录、授权的共享来源和策略。若同一 Windows 账号下的不可信进程能读取其他租户文件、管理数据库或密钥，请保持关闭。环境变量过滤无法隔离磁盘访问。
+
+1. 单独准备包含 `@deepseek-ai/dsh-unified-storage` 的 DSH 运行版本，按 DSH 的 `docs/user/unified-storage.zh.md` 设置独立的 `DSH_HOME` 和 `storage-public` 配置。公共实例由部署方单独启动和监管，网关不会自动启动它。为公共实例保留专用的本机端口，避开网关和所有租户后端的端口范围。只让公共实例持有 Redis 凭据。
+2. 将 `unifiedStorage.root` 设为服务机本地绝对路径，确保与普通和财务目录隔离。公共实例的 `DSH_UNIFIED_ROOT`、`DSH_UNIFIED_ENV`、`DSH_UNIFIED_PORT` 必须分别匹配网关的目录、环境名和服务端口。两者使用同一份独立管理令牌文件，内容为至少 32 个可打印的非空格 ASCII 字符。只有这两个服务可以读取。网关使用 `tokenFile` 或 `DSH_UNIFIED_TOKEN_FILE`，相对令牌路径和 `tenantPatch` 均以实际配置文件目录为基准。
+3. 在 `<root>/<environment>/policy.json` 按不可复用的 `sessionPrincipalId` 指定来源与私有目录。先让 `tenantPrincipals` 为空并开启管理，确认服务和权限后，再将个别账号实例加入列表。正式封印模式将 tenantPatch 设为引号内的 @runtime，网关只接受当前运行包 storage 目录下已封印的同版租户补丁。请先核对自定义存储路由和固定补丁映射，避免覆盖既有路由。更改网关配置后按计划重启网关。
+4. 只有入选的普通后端才会加载租户补丁并收到 `DSH_UNIFIED_TENANT_ID`、`DSH_UNIFIED_ROOT`、`DSH_UNIFIED_ENV` 和 `DSH_UNIFIED_PORT`。未入选、缺少实例标识、重建后标识不同的账号以及财务专用后端都保持原方式。DSH 再按部署策略和独立租户凭据授权。迁移、切换和回退须单独执行。切换后须先完成数据回退，勿直接撤补丁或用旧备份覆盖新数据。
+
+Console 管理员通过 `GET /api/baoluo/storage` 读取状态，使用响应的 ETag 作为 `POST /api/baoluo/storage/actions` 的 `If-Match`。配置和额度变更还需 `expectedRevision`，覆盖、清理和迁移切换等操作需 `confirmed: true`。同一次操作重试时复用 UUID 格式的 `requestId`。网关仅接受内部签名请求，按会话身份记录审计，直连本机 `127.0.0.1` 的 `/v1/storage` 与 `/v1/storage/actions`。网关未启用或服务不可用时返回 503，冲突返回 409。响应中的操作记录来自公共服务，网关审计另行保存。
+
+## 周额度与财务目录
+
+每周按上海时间周一零点重置。额度跟随账号实例，切换角色不会重置。网关只读扫描普通目录和由当前账号身份推导出的专用财务目录，不枚举同名历史目录。普通会话库要求 `.gateway-home-owner` 与当前 `sessionPrincipalId` 一致。财务目录沿用现有身份推导方式，旧账号有合规密码校验记录时沿用原有派生路径，重置旧账号密码会改变该路径。
+
+两库均有数据时，先核对文件身份和 DSH 片段标识 `segments.segment_uuid`，确认本周受管模型的片段没有重叠，再合并同一模型的用量。账号归属不足、待删除、路径重定向、库损坏或片段重叠时，该账号从有效估算与总量中剔除，管理接口在 `scanErrors` 标明不可得。租户端隐藏百分比，网关撤销本次无法证实的降级判断。没有实名标记的旧普通库需要先通过正常账号归属流程确认，扫描不会为它补写标记。
+
+`conversation-usage-state.json` 仅供网关汇总。租户进程通过 `DSH_CONVERSATION_USAGE_STATE_FILE` 读取独立的 `conversation-quota/<账号摘要>.json`，只含当前账号的周界、是否超额与降级模型。旧版按登录名保存的汇总首次加载时重新扫描。发布后需重启旧租户进程以切换文件。状态更新周期为一分钟，若独立额度文件写入失败，运行中的后端可能沿用上次结果，管理端会给出告警。
+
+独立财务后端有当前 `sessionPrincipalId` 时才会收到 `DSH_ANALYTICS_POLICY_HOME` 和 `DSH_ANALYTICS_POLICY_PRINCIPAL`。配套 DSH 须核验普通目录归属，只读取采集策略，财务业务会话和数据库仍保留在财务目录。
+
+## 模型管理
 
 模型管理保存六项集中路由草稿和独立密钥。保存草稿不会改变租户：管理员需要明确发布，系统才将路由及凭据快照分配给现有租户和新租户默认版本；已运行的租户后端需要重启后使用新配置。密钥和状态文件应由部署账户保护；现有租户后端共用同一 Windows 账户，不能提供租户之间的操作系统级密钥隔离。
 

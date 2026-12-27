@@ -5,7 +5,7 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 import { isSessionPrincipalId, isValidRole, isValidUsername, loadUsers } from './users.ts'
@@ -25,7 +25,7 @@ export const REPO_ROOT = GATEWAY_DIR
  */
 export const DATA_DIR = process.env.DSH_GATEWAY_DATA ? resolve(process.env.DSH_GATEWAY_DATA) : ''
 
-const configDir = DATA_DIR === '' ? GATEWAY_DIR : resolve(DATA_DIR, 'config')
+const defaultConfigDir = DATA_DIR === '' ? GATEWAY_DIR : resolve(DATA_DIR, 'config')
 const stateDir = DATA_DIR === '' ? GATEWAY_DIR : resolve(DATA_DIR, 'state')
 
 /** One tenant receiving a lane's reports. */
@@ -80,8 +80,20 @@ export interface VideoRemakeConfig {
   jalen?: VideoRemakeJalenConfig
 }
 
+/** The public instance runs independently. An empty cohort enables management only. */
+export interface UnifiedStorageConfig {
+  enabled: boolean
+  url: string
+  tokenFile: string
+  root: string
+  environment: string
+  tenantPatch: string
+  tenantPrincipals: readonly string[]
+}
+
 /** Fully resolved deployment settings. */
 export interface GatewayConfig {
+  unifiedStorage?: UnifiedStorageConfig
   /** Shared invoice ledger directory. Absent keeps finance access disabled. */
   financeRoot?: string
   /** Base role of the built-in finance role, when supplied by the gateway. */
@@ -256,6 +268,58 @@ function readFinanceRoot(parsed: Record<string, unknown>, tenantRoot: string): s
   return resolved
 }
 
+/** Constrain both the token-bearing management endpoint and the tenant port. */
+export function storageEndpoint(url: string): URL {
+  if (!/^http:\/\/127\.0\.0\.1(?::[1-9]\d{0,4})?\/?$/u.test(url)) {
+    throw new Error('gateway config: unifiedStorage.url must be an HTTP base URL on 127.0.0.1')
+  }
+  try { return new URL(url) }
+  catch { throw new Error('gateway config: invalid unifiedStorage.url port') }
+}
+
+function readUnifiedStorageConfig(parsed: Record<string, unknown>, directory: string, repoRoot: string, tenantRoot: string,
+  financeRoot?: string): UnifiedStorageConfig | undefined {
+  const storage = section(parsed, 'unifiedStorage')
+  if (storage.enabled === undefined || storage.enabled === false) return undefined
+  if (storage.enabled !== true) throw new Error('gateway config: unifiedStorage.enabled must be a boolean')
+  const url = storageEndpoint(readString(storage, 'url', 'http://127.0.0.1:9487')).origin
+  const environment = readString(storage, 'environment', 'production')
+  if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/u.test(environment) || environment.endsWith('.')) {
+    throw new Error('gateway config: invalid unifiedStorage.environment')
+  }
+  const rawRoot = readString(storage, 'root', '')
+  if (!isAbsolute(rawRoot) || /^[\\/]{2}/u.test(rawRoot) || rawRoot.includes('\0')
+    || (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/u.test(rawRoot))) {
+    throw new Error('gateway config: unifiedStorage.root must be an absolute local directory')
+  }
+  const root = resolve(rawRoot)
+  const token = readString(storage, 'tokenFile', process.env.DSH_UNIFIED_TOKEN_FILE ?? '').trim()
+  if (!token) throw new Error('gateway config: unifiedStorage.tokenFile is required')
+  const tokenFile = resolve(directory, token)
+  const patch = readString(storage, 'tenantPatch', '').trim()
+  const tenantPatch = patch === '@runtime' ? join(repoRoot, 'storage', 'unified-storage-tenant.patch.yml')
+    : patch ? resolve(directory, patch) : ''
+  if (tenantPatch && relative(tenantPatch, tokenFile) === '') {
+    throw new Error('gateway config: unifiedStorage.tenantPatch and tokenFile must be separate files')
+  }
+  const tenantPrincipals = readStringList(storage, 'tenantPrincipals', [])
+  if (!tenantPrincipals.every(isSessionPrincipalId) || new Set(tenantPrincipals).size !== tenantPrincipals.length) {
+    throw new Error('gateway config: unifiedStorage.tenantPrincipals must contain unique sessionPrincipalId values')
+  }
+  if (tenantPrincipals.length && !tenantPatch) throw new Error('gateway config: unifiedStorage.tenantPatch is required for selected tenants')
+  const privateData = resolve(root, environment, 'tenants')
+  if (containsDirectory(privateData, tokenFile) || (tenantPatch && containsDirectory(privateData, tenantPatch))) {
+    throw new Error('gateway config: storage token and patch must be outside private tenant data')
+  }
+  for (const home of [tenantRoot, financeRoot]) {
+    if (home && (containsDirectory(home, tokenFile) || (tenantPatch && containsDirectory(home, tenantPatch))
+      || containsDirectory(home, root) || containsDirectory(root, home))) {
+      throw new Error('gateway config: keep unifiedStorage data, token and patch separate from tenant and finance homes')
+    }
+  }
+  return { enabled: true, url, tokenFile, root, environment, tenantPatch, tenantPrincipals }
+}
+
 /** Preserve a console-created role if the deployment already uses the name. */
 function hasStoredFinanceRole(): boolean {
   let content: string
@@ -365,7 +429,8 @@ function readVideoRemake(parsed: Record<string, unknown>, configPath: string): V
  * @param file - config path; defaults to `gateway/gateway.config.yaml`.
  * @returns the resolved settings.
  */
-export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml')): GatewayConfig {
+export function loadGatewayConfig(file = resolve(defaultConfigDir, 'gateway.config.yaml')): GatewayConfig {
+  const configDir = resolve(file, '..')
   let parsed: unknown
   try {
     parsed = yaml.load(readFileSync(file, 'utf8'))
@@ -383,7 +448,7 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
   const admin = section(parsed, 'admin')
   const luopan = section(parsed, 'luopan')
   const internal = section(parsed, 'internalAdmin')
-  const videoRemake = readVideoRemake(parsed, resolve(file, '..'))
+  const videoRemake = readVideoRemake(parsed, configDir)
   if (internal.host !== undefined && internal.host !== '127.0.0.1') throw new Error('internalAdmin.host must be 127.0.0.1')
 
   // Validate business role names before tenant policy composition.
@@ -401,6 +466,7 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
   const repoRoot = configuredRepoRoot === '' ? resolve(GATEWAY_DIR, 'runtime') : resolve(configuredRepoRoot)
   const tenantRoot = resolve(readString(tenants, 'root', resolve(DATA_DIR === '' ? GATEWAY_DIR : DATA_DIR, 'tenants')))
   const financeRoot = readFinanceRoot(parsed, tenantRoot)
+  const unifiedStorage = readUnifiedStorageConfig(parsed, configDir, repoRoot, tenantRoot, financeRoot)
   const resolvePatch = (entry: string): string => (isAbsolute(entry) ? entry : resolve(GATEWAY_DIR, entry))
   const patches = readStringList(harness, 'patches', []).map(resolvePatch)
   const rolePatches = Object.fromEntries(
@@ -418,13 +484,23 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
   }
   const basePort = readNumber(backends, 'basePort', 4100, 1024, 65_000)
   const portSpan = readNumber(backends, 'portSpan', 512, 1, 65_535 - basePort)
+  const listenPort = readNumber(listen, 'port', 9090, 1, 65_535)
+  const adminPort = readNumber(internal, 'port', 9091, 1, 65_535)
+  if (unifiedStorage) {
+    // A stopped publisher's port must not be reassigned to a tenant and receive a bearer.
+    const port = Number(storageEndpoint(unifiedStorage.url).port || 80)
+    if (port === listenPort || port === adminPort || (port >= basePort && port < basePort + portSpan)) {
+      throw new Error('gateway config: unifiedStorage.url port overlaps a gateway or tenant listener')
+    }
+  }
 
   return {
     ...(financeRoot === undefined ? {} : { financeRoot }),
+    ...(unifiedStorage === undefined ? {} : { unifiedStorage }),
     ...(financeRoleBase === undefined ? {} : { financeRoleBase }),
     ...(videoRemake === undefined ? {} : { videoRemake }),
     listenHost: readString(listen, 'host', '0.0.0.0'),
-    listenPort: readNumber(listen, 'port', 9090, 1, 65_535),
+    listenPort,
     tenantRoot,
     tenantTemplate: readString(tenants, 'template', '') === '' ? '' : resolve(readString(tenants, 'template', '')),
     tempRoot: DATA_DIR === '' ? '' : resolve(DATA_DIR, 'tmp'),
@@ -443,7 +519,7 @@ export function loadGatewayConfig(file = resolve(configDir, 'gateway.config.yaml
       resolve(repoRoot, 'node_modules/@deepseek-ai/dsh-web-app/cordis.patch.yml'),
     ],
     internalAdmin: {
-      port: readNumber(internal, 'port', 9091, 1, 65_535),
+      port: adminPort,
       credentialFile: resolve(readString(internal, 'credentialFile', resolve(configDir, '.admin-service-key'))),
       consoleUrl: readString(internal, 'consoleUrl', 'http://localhost:8090/#/baoluo/users'),
       publicUrl: readString(internal, 'publicUrl', 'http://localhost:9090'),

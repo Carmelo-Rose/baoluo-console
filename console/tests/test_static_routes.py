@@ -31,6 +31,7 @@ os.environ["CONSOLE_TASKS_CONFIG"] = str(_root / "tasks.yaml")
 (_root / "tasks.yaml").write_text("{}", encoding="utf-8")
 
 from app.main import WEB_DIR, app  # noqa: E402
+from app.release_identity import console_digest  # noqa: E402
 
 
 class StaticRouteTests(unittest.TestCase):
@@ -42,6 +43,7 @@ class StaticRouteTests(unittest.TestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers.get("cache-control"), "no-cache")
+        self.assertEqual(response.headers.get("x-console-build"), console_digest(WEB_DIR.parent / "app"))
         body = response.text
         self.assertIn("/static/react/", body)
         self.assertNotIn("/static/arco/", body)

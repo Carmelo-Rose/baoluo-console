@@ -121,7 +121,8 @@ export async function sealManagement(source, runtime, policy, prepared, clientBu
   const business = policyCompositionFiles(policy)
   assertManagementCoverage(prepared.features, compositionRows([...installed, ...business]), compositionRows(business), prepared.composerPackages)
   const runtimePaths = ['management/entitlement-catalog.json', 'management/features.yaml', 'package-lock.json',
-    ...globSync(['node_modules/@deepseek-ai/*/package.json', 'node_modules/@deepseek-ai/*/lib/**/*',
+    ...globSync(['storage/unified-storage-*.patch.yml', 'node_modules/@deepseek-ai/dsh-unified-storage/profile/*',
+      'node_modules/@deepseek-ai/*/package.json', 'node_modules/@deepseek-ai/*/lib/**/*',
       'node_modules/@deepseek-ai/*/dist/**/*', 'node_modules/@deepseek-ai/*/cordis.patch.yml',
       'node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml',
       'node_modules/@deepseek-ai/dsh-cua-windows/native/bin/*/dsh-cua-windows.exe',

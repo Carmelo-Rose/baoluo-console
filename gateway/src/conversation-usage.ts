@@ -1,6 +1,6 @@
 /** Read-only weekly conversation Credits estimator, state writer, and percentage-only tenant projection. */
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { dirname, join, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { assertAdmin } from './admin-authorization.ts'
 import { appendAudit } from './admin-audit.ts'
@@ -12,7 +12,10 @@ import {
   type ConversationRoute,
 } from './admin-model-selection.ts'
 import type { GatewayConfig } from './config.ts'
-import { loadUsers } from './users.ts'
+import { loadUsers, type GatewayUser } from './users.ts'
+import { financeHome, usageProjectionFile, usageScope } from './account-homes.ts'
+import { hasPendingHomeRemoval, readHomeOwner } from './tenant-template.ts'
+import { isDeleting } from './tenant-lifecycle.ts'
 
 export interface ModelCreditRate {
   inputPerM: number
@@ -89,7 +92,7 @@ export function modelCreditRatesFile(config: GatewayConfig): string {
   return join(dirname(config.consoleSettingsFile), 'model-credit-rates.json')
 }
 
-/** Atomic usage state file read live by DSH tenant processes and Gateway endpoints. */
+/** Gateway-only aggregate. DSH receives a separate decision file scoped to one account. */
 export function conversationUsageStateFile(config: GatewayConfig): string {
   return join(dirname(config.consoleSettingsFile), 'conversation-usage-state.json')
 }
@@ -229,11 +232,61 @@ interface RawSqlRow {
   reasoning_tokens: number
 }
 
-function queryTenantCalls(dbPath: string, weekStartMs: number, resetMs: number): RawSqlRow[] {
+// No enumeration of finance homes: only the current incarnation's deterministic path.
+// Reject redirects before opening a DB. In particular a reused login is not ownership.
+function sessionDb(root: string, home: string, principal: string | undefined, finance: boolean) {
+  let folder = root
+  for (const part of ['', ...relative(root, home).split(sep), 'sessions']) {
+    folder = join(folder, part)
+    const stat = lstatSync(folder, { throwIfNoEntry: false })
+    if (!stat) return undefined
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Untrusted usage directory')
+  }
+  const path = join(folder, 'sessions.sqlite')
+  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  if (!file) return undefined
+  if (!file.isFile() || file.nlink !== 1n) throw new Error('Untrusted session database')
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    const sidecar = lstatSync(path + suffix, { throwIfNoEntry: false })
+    if (sidecar && (!sidecar.isFile() || sidecar.nlink !== 1)) throw new Error('Untrusted SQLite sidecar')
+  }
+  const owner = readHomeOwner(home)
+  // Existing finance installations are bound by the account-derived path.
+  // The ordinary path is a reusable login and requires a matching UUID stamp.
+  if (!(finance && owner === 'missing') && (!principal || owner !== principal)) throw new Error('Unverified home owner')
+  return { path, id: String(file.dev) + ':' + String(file.ino) }
+}
+
+function usageDatabases(config: GatewayConfig, account: GatewayUser) {
+  if (!usageScope(config, account) || isDeleting(account.name) || hasPendingHomeRemoval(config.tenantRoot, account.name)) {
+    throw new Error('Unverified account')
+  }
+  const normal = sessionDb(config.tenantRoot, join(config.tenantRoot, account.name), account.sessionPrincipalId, false)
+  const finance = config.financeRoot
+    ? sessionDb(config.financeRoot, financeHome(config.financeRoot, account), account.sessionPrincipalId, true)
+    : undefined
+  if (normal && finance && normal.id === finance.id) throw new Error('Aliased usage databases')
+  return [normal, finance].filter(db => db !== undefined)
+}
+
+function queryTenantCalls(dbPath: string, weekStartMs: number, resetMs: number, segments?: Set<string>): RawSqlRow[] {
   const db = new DatabaseSync(dbPath, { readOnly: true })
   try {
     const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'llm_calls' LIMIT 1").get()
-    if (!hasTable) return []
+    if (!hasTable) throw new Error('Missing usage table')
+    db.exec('BEGIN')
+    if (segments) {
+      // SQLite's integer segment_id is local to each DB. A repeated segment_uuid
+      // instead indicates overlapping histories, e.g. a copied database.
+      const ids = db.prepare(`SELECT DISTINCT s.segment_uuid FROM llm_calls c
+        LEFT JOIN segments s ON s.segment_id = c.segment_id
+        WHERE c.time >= ? AND c.time < ? AND c.provider IN (?, ?)`).iterate(weekStartMs, resetMs, ...MANAGED_PROVIDERS)
+      for (const row of ids) {
+        const id = row.segment_uuid
+        if (typeof id !== 'string' || !id || segments.has(id)) throw new Error('Ambiguous segment ownership')
+        segments.add(id)
+      }
+    }
     const rows = db.prepare(`
       SELECT
         provider,
@@ -251,6 +304,26 @@ function queryTenantCalls(dbPath: string, weekStartMs: number, resetMs: number):
   } finally {
     db.close()
   }
+}
+
+function accountCalls(config: GatewayConfig, account: GatewayUser, weekStartMs: number, resetMs: number) {
+  const files = usageDatabases(config, account)
+  const segments = files.length > 1 ? new Set<string>() : undefined
+  const totals = new Map<string, RawSqlRow>()
+  for (const file of files) {
+    for (const row of queryTenantCalls(file.path, weekStartMs, resetMs, segments)) {
+      const key = JSON.stringify([row.provider, row.model])
+      const previous = totals.get(key)
+      if (!previous) totals.set(key, row)
+      else {
+        for (const field of ['input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens'] as const) {
+          previous[field] += row[field]
+        }
+      }
+    }
+  }
+  if (JSON.stringify(files) !== JSON.stringify(usageDatabases(config, account))) throw new Error('Usage source changed')
+  return [...totals.values()]
 }
 
 function tenantHasConversationSelection(selection: ConversationModelSelection, tenant: string): boolean {
@@ -283,12 +356,33 @@ function effectiveQuotaConfig(
   return { visible, weeklyCredits, fallbackModel }
 }
 
-function readPersistedUsageState(config: GatewayConfig): ConversationUsageStateFile | undefined {
+type StoredUsage = ConversationUsageStateFile & { scopes: Record<string, string | null> }
+
+function readPersistedUsageState(config: GatewayConfig): StoredUsage | undefined {
   const file = conversationUsageStateFile(config)
   if (!existsSync(file)) return undefined
   const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
-  if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.tenants)) return undefined
-  return parsed as unknown as ConversationUsageStateFile
+  // Pre-upgrade snapshots were keyed only by login. Never reuse them.
+  if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.tenants) || !isRecord(parsed.scopes)) return undefined
+  return parsed as unknown as StoredUsage
+}
+
+function accountScopes(config: GatewayConfig, users: ReadonlyMap<string, GatewayUser>) {
+  return Object.fromEntries([...users].map(([name, account]) => [name, usageScope(config, account) ?? null]))
+}
+
+/** Preserve the DSH v1 contract without granting the child access to the aggregate via its environment. */
+function publishDecision(config: GatewayConfig, account: GatewayUser, entry?: TenantUsageSnapshot): void {
+  const file = usageProjectionFile(config, account)
+  if (!file) return
+  const tenants = entry && entry.weeklyCredits !== null ? {
+    [account.name]: { weekStart: entry.weekStart, resetAt: entry.resetAt, exceeded: entry.exceeded, fallbackModel: entry.fallbackModel },
+  } : {}
+  const data = JSON.stringify({ version: 1, tenants }) + '\n'
+  if (existsSync(file)) {
+    if (readFileSync(file, 'utf8') === data) return
+  } else if (!Object.keys(tenants).length) return
+  atomicWrite(file, data)
 }
 
 /** Run one read-only scan over all tenant SQLite databases and write atomic state. */
@@ -303,18 +397,16 @@ export function scanConversationUsage(config: GatewayConfig, nowMs = Date.now())
   const scanErrors: { tenant: string; message: string }[] = []
   let poolEstimatedCredits = 0
 
-  for (const user of users.keys()) {
+  const scopes = accountScopes(config, users)
+  for (const [user, account] of users) {
     const quota = effectiveQuotaConfig(selection, publishedDefault, user)
-    const dbPath = join(config.tenantRoot, user, 'sessions', 'sessions.sqlite')
-    let rows: RawSqlRow[] = []
-    let scanError: string | undefined
-    if (existsSync(dbPath)) {
-      try {
-        rows = queryTenantCalls(dbPath, window.weekStartMs, window.resetMs)
-      } catch (error) {
-        scanError = error instanceof Error ? error.message : String(error)
-        scanErrors.push({ tenant: user, message: scanError })
-      }
+    let rows: RawSqlRow[]
+    try {
+      rows = accountCalls(config, account, window.weekStartMs, window.resetMs)
+    } catch {
+      // Neither zero nor an incomplete sum is a valid estimate.
+      scanErrors.push({ tenant: user, message: '本周用量不可得，请核对账号归属和会话数据库' })
+      continue
     }
     let totalCredits = 0
     const modelEntries: TenantModelUsage[] = rows.map((row) => {
@@ -363,10 +455,20 @@ export function scanConversationUsage(config: GatewayConfig, nowMs = Date.now())
       visible: quota.visible,
       fallbackModel: quota.fallbackModel,
       byModel: modelEntries,
-      ...(scanError === undefined ? {} : { scanError }),
     }
   }
 
+  if (JSON.stringify(scopes) !== JSON.stringify(accountScopes(config, loadUsers(config.usersFile)))) {
+    throw new Error('账号已变更，请重新刷新本周用量')
+  }
+  for (const [name, account] of users) {
+    try { publishDecision(config, account, tenants[name]) }
+    catch {
+      const message = '额度状态写入失败，运行中的后端可能仍使用上次结果'
+      scanErrors.push({ tenant: name, message })
+      if (tenants[name]) tenants[name].scanError = message
+    }
+  }
   const snapshot: ConversationUsageStateFile = {
     version: 1,
     weekStart: window.weekStart,
@@ -378,7 +480,7 @@ export function scanConversationUsage(config: GatewayConfig, nowMs = Date.now())
     scanErrors,
     tenants,
   }
-  atomicWrite(conversationUsageStateFile(config), JSON.stringify(snapshot) + '\n')
+  atomicWrite(conversationUsageStateFile(config), JSON.stringify({ ...snapshot, scopes }) + '\n')
   return snapshot
 }
 
@@ -398,12 +500,21 @@ export function refreshConversationUsage(config: GatewayConfig): Promise<Convers
 export function usageAdminPayload(config: GatewayConfig): ConversationUsageStateFile {
   const persisted = readPersistedUsageState(config)
   const window = currentShanghaiWeekWindow()
-  if (persisted && persisted.weekStart === window.weekStart) return persisted
+  if (persisted && persisted.weekStart === window.weekStart
+    && JSON.stringify(persisted.scopes) === JSON.stringify(accountScopes(config, loadUsers(config.usersFile)))) {
+    const { scopes: _scopes, ...snapshot } = persisted
+    return snapshot
+  }
   return scanConversationUsage(config)
 }
 
 /** Strictly percentage-only view served to a tenant browser via `GET /__gw/usage/weekly`. */
-export function tenantWeeklyUsageView(config: GatewayConfig, user: string, nowMs = Date.now()): WeeklyUsageClientView {
+export function tenantWeeklyUsageView(config: GatewayConfig, subject: string | GatewayUser, nowMs = Date.now()): WeeklyUsageClientView {
+  const user = typeof subject === 'string' ? subject : subject.name
+  const account = loadUsers(config.usersFile).get(user)
+  if (!account || isDeleting(user) || hasPendingHomeRemoval(config.tenantRoot, user)) return { visible: false }
+  const scope = usageScope(config, account)
+  if (!scope || (typeof subject !== 'string' && usageScope(config, subject) !== scope)) return { visible: false }
   const window = currentShanghaiWeekWindow(nowMs)
   const selection = readConversationSelection(config)
   const publishedDefault = readPublishedDefaultRoute(config)
@@ -412,11 +523,12 @@ export function tenantWeeklyUsageView(config: GatewayConfig, user: string, nowMs
     return { visible: false }
   }
   const persisted = readPersistedUsageState(config)
-  const entry = persisted && persisted.weekStart === window.weekStart ? persisted.tenants[user] : undefined
-  const usedCredits = entry?.usedCredits ?? 0
-  // Older snapshots rounded credits before persistence. Reuse the scanner's
-  // decision when the limit is unchanged, including during rolling upgrades.
-  const sameLimit = entry?.weeklyCredits === quota.weeklyCredits
+  const entry = persisted && persisted.weekStart === window.weekStart && Object.hasOwn(persisted.tenants, user)
+    ? persisted.tenants[user] : undefined
+  if (!entry || persisted?.scopes[user] !== scope || entry.scanError) return { visible: false }
+  const usedCredits = entry.usedCredits
+  // Reuse the scanner's unrounded decision when the limit is unchanged.
+  const sameLimit = entry.weeklyCredits === quota.weeklyCredits
   const degraded = sameLimit ? entry.exceeded : usedCredits >= quota.weeklyCredits
   const usedPercent = sameLimit && entry.usedPercent !== null
     ? (degraded ? entry.usedPercent : Math.min(99.9, entry.usedPercent))

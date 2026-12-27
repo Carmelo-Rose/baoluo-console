@@ -14,28 +14,33 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, type WriteStream } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { consoleRoleBases, loadConsoleState, resolveFeatureStates } from './admin-entitlements.ts'
 import { loadFeatureCatalog } from './admin-features.ts'
+import { loadCordisYaml } from './cordis-yaml.ts'
 import { PROVIDER_INFO, type ModelPolicy } from './admin-models.ts'
 import { isAdminIn } from './admin-authorization.ts'
-import { GATEWAY_DIR, type GatewayConfig } from './config.ts'
+import { childEnvironment } from './child-environment.ts'
+import { GATEWAY_DIR, storageEndpoint, type GatewayConfig } from './config.ts'
 import { effectiveHeroEffects, effectiveLuopan, effectiveReasoningEffort, effectiveTenantTemplate, ensureHeroEffectsPatchFile, type ReasoningEffort } from './console-settings.ts'
 import { modelProviderLaunch, syncModelCredentials } from './model-providers.ts'
 import { productScope } from './product-feedback.ts'
 import { BACKEND_COOKIE_PREFIX } from './session-cookie.ts'
-import { currentShareToken, issueShareToken, shareTokenFor, userPrincipal } from './share-token.ts'
+import { currentShareToken, issueShareToken, revokeShareToken, shareTokenFor, userPrincipal } from './share-token.ts'
 import { isDeleting } from './tenant-lifecycle.ts'
 import { assertTenantHomeClaim, provisionTenantHome } from './tenant-template.ts'
 import { ensureTenantProfile } from './tenant-profile.ts'
-import { loadUsers } from './users.ts'
+import { loadUsers, type GatewayUser } from './users.ts'
+import { financeHome, usageProjectionFile } from './account-homes.ts'
 import { assignNewTenantDefault, tenantDeploymentsFile } from './admin-model-deployments.ts'
 import { isConversationModel, resolveTenantLaunch } from './tenant-deployments.ts'
 import { closeFrame, SERVICE_RESTART_CLOSE_CODE } from './ws-close.ts'
 import { isPreviousJobGone } from './windows-tenant-job.ts'
 import { appendRecoveryAudit } from './admin-audit.ts'
 import { beginStopHold, canonicalTenantRoot, confirmStopHold, endStopHold, hasLuopanHold, luopanHoldUsers, readStopHolds, updateStopPid } from './luopan-holds.ts'
+
+export { financeAccountKey } from './account-homes.ts'
 
 /** Readiness line printed by packages/bundle/web-app/src/index.ts. */
 const READY_LINE = /^dsh web: (\S+)/m
@@ -143,7 +148,7 @@ export interface TenantBackend {
   /** Login name owning this backend. */
   readonly user: string
   /** Absolute DSH_HOME of this tenant. */
-  readonly home: string
+  home: string
   /** Loopback port the backend listens on. */
   port: number
   /** Backend browser-session cookies, held gateway-side and never sent downstream. */
@@ -166,6 +171,8 @@ export interface TenantBackend {
   signature?: string
   /** Whether this generation was given access to the shared finance ledger. */
   financeEnabled?: boolean
+  /** The quota path also identifies this generation when the ordinary home disappears. */
+  usageProjection?: string | null
   /** Startup fingerprint limited to changes that still need a restart. */
   conversationSignature?: string
   /** Models the current child confirmed from its loaded adapter catalog. */
@@ -183,6 +190,8 @@ export interface TenantBackend {
 export interface TenantComposition {
   /** Role overlays in application order. */
   readonly rolePatches: readonly string[]
+  /** Effective role of the current account; absent when no account exists. */
+  readonly role?: string
   /** Whether the effective role is in `harness.admin.roles`. */
   readonly isAdmin: boolean
   /** The console's thinking effort for non-administrators; undefined keeps DeepSeek's default. */
@@ -190,11 +199,11 @@ export interface TenantComposition {
 }
 
 /** Require an explicit role-layer grant as well as a configured shared ledger. */
-function hasFinanceAccess(config: GatewayConfig, rolePatches: readonly string[]): boolean {
-  if (config.financeRoot === undefined) return false
+function hasFinanceAccess(config: GatewayConfig, composition: TenantComposition): boolean {
+  if (config.financeRoot === undefined || composition.role !== 'finance') return false
   const feature = loadFeatureCatalog(config).features.find(entry => entry.id === 'invoice-tracking')
   if (feature === undefined || feature.rows.length !== 1 || feature.rows[0] !== 'invoice-tracking-access') return false
-  const state = resolveFeatureStates(config, rolePatches, { features: [feature] })[feature.id]
+  const state = resolveFeatureStates(config, composition.rolePatches, { features: [feature] })[feature.id]
   return state?.enabled === true && state.source !== undefined && state.source.layer !== 'shared'
 }
 
@@ -222,12 +231,26 @@ export function tenantLaunch(
   composition: TenantComposition,
   shareToken?: string,
 ): { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv; readonly cwd?: string } {
+  // Only an explicit account incarnation may join the cohort. The separate
+  // finance home must never mount the ordinary account's query database.
+  const configured = config.unifiedStorage
+  const account = config.usersFile ? loadUsers(config.usersFile).get(record.user) : undefined
+  const principal = account?.sessionPrincipalId
+  const usageFile = account && usageProjectionFile(config, account)
+  const finance = hasFinanceAccess(config, composition)
+  if (finance && (!account || (account.role ?? config.defaultRole) !== 'finance' || !config.financeRoot
+    || record.home !== financeHome(config.financeRoot, account))) {
+    throw new Error('gateway: finance account or home changed during launch')
+  }
   const managedModels = modelProviderLaunch(config, record.home, composition.rolePatches)
+  const storage = !finance && configured?.enabled && principal && configured.tenantPrincipals.includes(principal)
+    ? configured : undefined
   const heroEffectsPatch = ensureHeroEffectsPatchFile(config)
   const args = [
     config.dshCli ?? join(config.repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'), 'web',
     ...config.patches.flatMap(patch => ['--patch', patch]),
     ...composition.rolePatches.flatMap(patch => ['--patch', patch]),
+    ...(storage ? ['--patch', storage.tenantPatch] : []),
     '--patch', heroEffectsPatch,
     ...(managedModels.patch === undefined ? [] : ['--patch', managedModels.patch]),
     // Last, so they follow every role layer, whether hand-written or generated.
@@ -236,18 +259,17 @@ export function tenantLaunch(
     '--no-open', '--host', '127.0.0.1', '--port', String(record.port),
   ]
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...managedModels.env,
+    ...childEnvironment({ ...process.env, ...managedModels.env }),
     DSH_HOME: record.home,
     DSH_MODEL_ROUTING_FILE: join(dirname(config.consoleSettingsFile), 'model-routing.json'),
     DSH_CONVERSATION_SELECTION_FILE: join(dirname(config.consoleSettingsFile), 'conversation-model-selection.json'),
-    DSH_CONVERSATION_USAGE_STATE_FILE: join(dirname(config.consoleSettingsFile), 'conversation-usage-state.json'),
+    ...(usageFile ? { DSH_CONVERSATION_USAGE_STATE_FILE: usageFile } : {}),
     DSH_QIANWEN_KEY_FILE: join(dirname(config.consoleSettingsFile), '.qianwen-api-key'),
     // Legacy (unassigned) tenants never carry plan routes; an assigned tenant
     // replaces this with its policy's immutable key snapshot.
     DSH_QIANWEN_PLAN_KEY_FILE: join(dirname(config.consoleSettingsFile), '.qianwen-plan-api-key'),
     DSH_GATEWAY_ADMIN: String(composition.isAdmin),
-    DSH_GATEWAY_TENANT_SCOPE: productScope({ name: record.user, sessionPrincipalId: userPrincipal(config, record.user) }),
+    DSH_GATEWAY_TENANT_SCOPE: productScope({ name: record.user, sessionPrincipalId: principal }),
     DSH_GATEWAY_PUBLISHED_DIR: config.publishedDir,
     DSH_LUOPAN_TOKEN_FILE: config.luopan?.tokenFile ?? '',
     ...(config.luopan?.dbPath ? { LUOPAN_DB_PATH: config.luopan.dbPath } : {}),
@@ -263,13 +285,28 @@ export function tenantLaunch(
     if (['DSH_FINANCE_ROOT', 'DSH_FINANCE_ACTOR', 'DSH_FINANCE_ENABLED'].includes(key.toUpperCase())) delete env[key]
   }
   env.DSH_FINANCE_ENABLED = '0'
-  if (config.financeRoot !== undefined && hasFinanceAccess(config, composition.rolePatches)) {
+  if (storage) {
+    env.DSH_UNIFIED_TENANT_ID = principal
+    env.DSH_UNIFIED_ROOT = storage.root
+    env.DSH_UNIFIED_ENV = storage.environment
+    env.DSH_UNIFIED_PORT = storageEndpoint(storage.url).port || '80'
+  }
+  if (finance) {
     env.DSH_FINANCE_ENABLED = '1'
     env.DSH_FINANCE_ROOT = config.financeRoot
     env.DSH_FINANCE_ACTOR = record.user
+    if (principal) {
+      env.DSH_ANALYTICS_POLICY_HOME = join(config.tenantRoot, record.user)
+      env.DSH_ANALYTICS_POLICY_PRINCIPAL = principal
+    }
   }
-  if (config.tempRoot !== '') {
-    const temp = join(config.tempRoot, record.user)
+  if (env.DSH_FINANCE_ENABLED === '1' || config.tempRoot !== '') {
+    const temp = env.DSH_FINANCE_ENABLED === '1'
+      ? join(config.financeRoot!, 'temp', basename(dirname(record.home)), record.user)
+      : join(config.tempRoot, record.user)
+    for (const key of Object.keys(env)) {
+      if (['TEMP', 'TMP', 'TMPDIR'].includes(key.toUpperCase())) delete env[key]
+    }
     env.TEMP = temp
     env.TMP = temp
     env.TMPDIR = temp
@@ -289,7 +326,7 @@ export function tenantLaunch(
   }
   // Drop inherited copies first, then write the gateway's own values. An
   // operator shell must not be able to name the tenant or present a token.
-  const token = shareToken ?? shareTokenFor(record.user, userPrincipal(config, record.user))
+  const token = shareToken ?? shareTokenFor(record.user, principal)
   delete env.DSH_GATEWAY_USER
   delete env.DSH_GATEWAY_SHARE_TOKEN
   delete env.DSH_GATEWAY_INTERNAL_URL
@@ -336,6 +373,12 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv,
   }
   hash.update(env.DSH_GATEWAY_ADMIN ?? '').update('\0').update(env.DSH_LUOPAN_SCOPE_PREFIXES ?? '')
     .update('\0').update(env.DSH_GATEWAY_TENANT_SCOPE ?? '')
+    .update('\0').update(env.DSH_UNIFIED_TENANT_ID ?? '')
+    .update('\0').update(env.DSH_UNIFIED_ROOT ?? '')
+    .update('\0').update(env.DSH_UNIFIED_ENV ?? '')
+    .update('\0').update(env.DSH_UNIFIED_PORT ?? '')
+    .update('\0').update(env.DSH_ANALYTICS_POLICY_HOME ?? '')
+    .update('\0').update(env.DSH_ANALYTICS_POLICY_PRINCIPAL ?? '')
     .update('\0').update(env.DSH_FINANCE_ENABLED ?? '0')
     .update('\0').update(env.DSH_FINANCE_ROOT ?? '')
     .update('\0').update(env.DSH_FINANCE_ACTOR ?? '')
@@ -479,6 +522,29 @@ export class Supervisor {
   /** Refuse work when the leased tenant-root identity is no longer present. */
   assertRootIdentity(): void { this.validateRoot?.() }
 
+  /**
+   * Resolve the current account's business features using its tenant overlay stack.
+   * @param user - authenticated gateway account.
+   * @returns enabled feature IDs, excluding ungranted shared finance access.
+   * @throws when the role or an overlay cannot be resolved.
+   */
+  releaseFeatures(user: string): string[] {
+    const composition = this.compositionOf(user)
+    const patches = [...this.config.patches, ...composition.rolePatches]
+    // Feature state inspection tolerates unreadable layers for the admin UI.
+    // A permission response must refuse to grant access in that case.
+    for (const file of patches) {
+      if (!Array.isArray(loadCordisYaml(readFileSync(file, 'utf8')))) {
+        throw new Error('Invalid tenant feature overlay')
+      }
+    }
+    const catalog = loadFeatureCatalog(this.config)
+    const states = resolveFeatureStates(this.config, patches, catalog)
+    return catalog.features.filter(feature => states[feature.id]?.enabled === true
+      && (feature.id !== 'invoice-tracking' || hasFinanceAccess(this.config, composition)))
+      .map(feature => feature.id)
+  }
+
   /** Currently running backends, for diagnostics and capacity decisions. */
   get running(): readonly TenantBackend[] {
     return [...this.backends.values()].filter(backend => backend.child !== undefined)
@@ -601,7 +667,30 @@ export class Supervisor {
       return this.ensureReady(user)
     }
     const existing = this.backends.get(user)
+    let home: string
+    try { home = this.selectedHome(user) }
+    catch (error) {
+      if (existing?.financeEnabled && existing.child !== undefined) {
+        this.retainFinanceAccess(existing)
+        throw new Error('gateway: finance access revoked')
+      }
+      if (existing?.child !== undefined) { this.stop(existing, 'account or finance authorization cannot be resolved'); this.flushStop(user) }
+      throw error
+    }
     if (existing?.ready === true && existing.child !== undefined) {
+      if (existing.financeEnabled && !this.retainFinanceAccess(existing)) {
+        throw new Error('gateway: finance access revoked')
+      }
+      if (existing.home !== home) {
+        if (existing.child !== undefined) {
+          revokeShareToken(user)
+          for (const { client, upstream } of existing.sockets ?? []) { client.destroy(); upstream.destroy() }
+          existing.sockets?.clear()
+          this.stop(existing, 'finance home changed')
+          this.flushStop(user)
+        }
+        throw new Error('gateway: account or finance access changed; retry after backend exit')
+      }
       existing.lastActivity = Date.now()
       return existing
     }
@@ -619,7 +708,14 @@ export class Supervisor {
       return this.ensureReady(user)
     }
     if (hold !== undefined || existing?.starting !== undefined) throw new Error(`gateway: ${user} has an unconfirmed backend stop`)
+    if (existing?.generation !== undefined && existing.child === undefined
+      && (existing.financeEnabled === true || existing.home !== home)) {
+      if (!await this.awaitTenantExit(user)) throw new Error('gateway: previous backend exit is unconfirmed')
+      if (existing.starting !== undefined || existing.child !== undefined) return this.ensureReady(user)
+      home = this.selectedHome(user)
+    }
     const record = existing ?? this.createRecord(user)
+    record.home = home
     this.backends.set(user, record)
     const start = this.start(record).finally(() => { delete record.starting })
     record.starting = start
@@ -676,12 +772,24 @@ export class Supervisor {
   /** Stop finance-enabled generations whose current role no longer grants access. */
   stopRevokedFinanceAccess(): void {
     for (const backend of this.running) {
-      if (backend.financeEnabled !== true) continue
-      let allowed = false
-      try { allowed = hasFinanceAccess(this.config, this.compositionOf(backend.user).rolePatches) }
-      catch { /* An unresolved role cannot retain access to the shared ledger. */ }
-      if (!allowed) this.stopTenant(backend.user, 'finance access revoked', true)
+      if (backend.financeEnabled) this.retainFinanceAccess(backend)
     }
+  }
+
+  private retainFinanceAccess(backend: TenantBackend): boolean {
+    try {
+      if (hasFinanceAccess(this.config, this.compositionOf(backend.user))
+        && this.selectedHome(backend.user) === backend.home) return true
+    } catch { /* An unreadable role cannot retain access. */ }
+    revokeShareToken(backend.user)
+    for (const { client, upstream } of backend.sockets ?? []) {
+      upstream.destroy()
+      client.destroy()
+    }
+    backend.sockets?.clear()
+    this.stopTenant(backend.user, 'finance access revoked')
+    this.flushStop(backend.user)
+    return false
   }
 
   /**
@@ -850,7 +958,9 @@ export class Supervisor {
    */
   private compositionOf(user: string): TenantComposition {
     const users = loadUsers(this.config.usersFile)
+    const account = users.get(user)
     return {
+      ...(account === undefined ? {} : { role: account.role ?? this.config.defaultRole }),
       rolePatches: resolveRolePatches(
         this.config,
         user,
@@ -865,6 +975,26 @@ export class Supervisor {
       isAdmin: isAdminIn(this.config, users, user),
       // Read per start, like roles: a saved effort needs one tenant restart, not a gateway restart.
       reasoningEffort: effectiveReasoningEffort(this.config),
+    }
+  }
+
+  private selectedHome(user: string): string {
+    if (this.config.financeRoot === undefined) return join(this.config.tenantRoot, user)
+    const account = loadUsers(this.config.usersFile).get(user)
+    if (account === undefined) throw new Error(`gateway: account ${user} is missing`)
+    const composition = this.compositionOf(user)
+    if (!hasFinanceAccess(this.config, composition)) return join(this.config.tenantRoot, user)
+    // The current runner and deployment registry only accept tenantRoot/user.
+    // Do not bypass that validation for a private finance home.
+    if (existsSync(tenantDeploymentsFile(this.config))) {
+      throw new Error('gateway: finance homes are incompatible with tenant deployment registry')
+    }
+    return financeHome(this.config.financeRoot!, account)
+  }
+
+  private assertSelectedHome(record: TenantBackend): void {
+    if (this.selectedHome(record.user) !== record.home) {
+      throw new Error('gateway: account or finance access changed during startup')
     }
   }
 
@@ -888,9 +1018,10 @@ export class Supervisor {
     // An existing home is never re-provisioned, so a failed delete or a foreign
     // generation must not start. The ready path checks this too.
     this.assertAccountHome(record.user)
+    this.assertSelectedHome(record)
     // Only a first launch may inherit the approved default. Merely adding a
     // user or publishing a model never creates a home or grants any feature.
-    assignNewTenantDefault(this.config, record.user, record.home)
+    assignNewTenantDefault(this.config, record.user, join(this.config.tenantRoot, record.user))
     await this.makeRoom(record.user)
     // Before anything below creates the home: an existing home is never re-provisioned.
     // The admin console may override the template; read per start, like roles.
@@ -904,13 +1035,16 @@ export class Supervisor {
     for (const root of [workspacesRoot, scratchRoot, retiredRoot]) mkdirSync(root, { recursive: true })
     // The home directory exists now, so a legacy home can take the current generation.
     this.assertAccountHome(record.user)
-    if (this.config.tempRoot !== '') mkdirSync(join(this.config.tempRoot, record.user), { recursive: true })
+    if (record.home !== join(this.config.tenantRoot, record.user)) {
+      mkdirSync(join(this.config.financeRoot!, 'temp', basename(dirname(record.home)), record.user), { recursive: true })
+    } else if (this.config.tempRoot !== '') mkdirSync(join(this.config.tempRoot, record.user), { recursive: true })
     record.port = await this.allocatePort(record.user)
     this.assertRootIdentity()
     if (this.stopped || isDeleting(record.user)) {
       throw new Error(this.stopped ? 'gateway: shutting down' : `gateway: refusing to start ${record.user}: account deletion in progress`)
     }
     this.assertAccountHome(record.user)
+    this.assertSelectedHome(record)
     const { config } = this
     const log = createWriteStream(join(record.home, 'gateway-backend.log'), { flags: 'a' })
     // Keep stream errors handled while output remains attached through child close.
@@ -921,6 +1055,9 @@ export class Supervisor {
       // New token per launch. The previous grant for this name stops working.
       const shareToken = issueShareToken(record.user, userPrincipal(this.config, record.user))
       launch = this.launchOf(record, shareToken)
+      if ((launch.env.DSH_FINANCE_ENABLED === '1') !== (record.home !== join(config.tenantRoot, record.user))) {
+        throw new Error('gateway: finance authorization changed during startup')
+      }
     } catch (error) {
       // Fail loud in the tenant's own log as well as to the caller: a role
       // typo must never read as a silent downgrade to some other entitlement.
@@ -931,6 +1068,7 @@ export class Supervisor {
     const { args, env } = launch
     record.signature = launchSignature(args, env)
     record.financeEnabled = env.DSH_FINANCE_ENABLED === '1'
+    record.usageProjection = env.DSH_CONVERSATION_USAGE_STATE_FILE ?? null
     delete record.conversationModels
     record.conversationDeploymentsFile = env.DSH_CONVERSATION_DEPLOYMENTS_FILE
     delete record.conversationSignature
@@ -1014,7 +1152,10 @@ export class Supervisor {
       const cookies = await handshake(record.port, url.pathname + url.search)
       this.assertRootIdentity()
       this.assertAccountHome(record.user)
-      if (record.child !== child) throw new Error('gateway: backend stopped during handshake')
+      this.assertSelectedHome(record)
+      if (record.child !== child || (record.financeEnabled && !this.retainFinanceAccess(record))) {
+        throw new Error('gateway: backend stopped during handshake')
+      }
       this.storeCookies(record, cookies)
       record.ready = true
       record.lastActivity = Date.now()
@@ -1139,6 +1280,7 @@ export class Supervisor {
 
   private reapIdle(): void {
     this.assertRootIdentity()
+    if (this.config.financeRoot !== undefined) this.stopRevokedFinanceAccess()
     const { idleTimeoutMs } = this.config
     if (idleTimeoutMs === 0) return
     const deadline = Date.now() - idleTimeoutMs
@@ -1154,13 +1296,22 @@ export class Supervisor {
    */
   private assertAccountHome(user: string): void {
     if (isDeleting(user)) throw new Error(`gateway: refusing to start ${user}: account deletion in progress`)
-    let principal: string | undefined
+    let account: GatewayUser | undefined
     try {
-      principal = loadUsers(this.config.usersFile).get(user)?.sessionPrincipalId
+      account = loadUsers(this.config.usersFile).get(user)
     } catch {
       throw new Error(`gateway: refusing to start ${user}: account table is unreadable`)
     }
     try {
+      const principal = account?.sessionPrincipalId
+      const active = this.backends.get(user)
+      if (active?.child && active.usageProjection !== undefined
+        && (!account || active.usageProjection !== (usageProjectionFile(this.config, account) ?? null))) {
+        revokeShareToken(user)
+        for (const { client, upstream } of active.sockets ?? []) { client.destroy(); upstream.destroy() }
+        active.sockets?.clear()
+        throw new Error('gateway: account identity changed during session')
+      }
       const root = realpathSync(this.config.tenantRoot)
       const home = join(root, user)
       let stat: ReturnType<typeof lstatSync> | undefined

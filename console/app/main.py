@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import get_config
+from .release_identity import console_digest
 from .hub import hub
 from . import proxy_health
 from .registry import get_registry, registry_mtime, reload_registry
@@ -120,6 +121,8 @@ async def require_write_origin(request, call_next):
     return await call_next(request)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+# Freeze at import. A checkout change alone cannot refresh a running Python process.
+CONSOLE_BUILD = console_digest(Path(__file__).resolve().parent)
 
 
 class NoCacheStaticFiles(StaticFiles):
@@ -138,7 +141,9 @@ class NoCacheStaticFiles(StaticFiles):
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+    return FileResponse(WEB_DIR / "index.html", headers={
+        "Cache-Control": "no-cache", "X-Console-Build": CONSOLE_BUILD,
+    })
 
 
 @app.get("/vue")

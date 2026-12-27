@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { financeHome } from '../src/account-homes.ts'
 import { assertFeaturesComposed, loadFeatureCatalog } from '../src/admin-features.ts'
 import { resolveFeatureStates } from '../src/admin-entitlements.ts'
 import { GATEWAY_DIR, loadGatewayConfig, type GatewayConfig } from '../src/config.ts'
@@ -27,10 +28,12 @@ function deployment(finance?: string): { config: GatewayConfig; root: string } {
 }
 
 function launch(config: GatewayConfig, root: string, role: string): ReturnType<typeof tenantLaunch> {
-  const home = join(root, 'tenants', 'alice')
+  const account = { name: 'alice', role, sessionPrincipalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1' }
+  writeFileSync(config.usersFile, JSON.stringify({ users: [account] }))
+  const home = role === 'finance' && config.financeRoot ? financeHome(config.financeRoot, account) : join(root, 'tenants', 'alice')
   const managed = { workspacesRoot: join(home, 'workspaces'), scratchRoot: join(home, 'scratch'), retiredRoot: join(home, 'retired') }
   return tenantLaunch(config, { user: 'alice', home, port: 3123 }, managed,
-    { rolePatches: resolveRolePatches(config, 'alice', role), isAdmin: role === 'admin' }, 'test-token')
+    { role, rolePatches: resolveRolePatches(config, 'alice', role), isAdmin: role === 'admin' }, 'test-token')
 }
 
 describe('shared finance ledger', () => {

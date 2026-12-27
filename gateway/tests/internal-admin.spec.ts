@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { AddressInfo } from 'node:net'
@@ -45,6 +46,77 @@ beforeEach(async () => {
 })
 afterEach(() => {server.close();supervisor.shutdown();rmSync(root,{recursive:true,force:true})})
 describe('signed independent management API', () => {
+  it('binds DSH actions to the signed Console actor and guards versions, config and secrets', async () => {
+    const read = () => fetch(base + '/storage', { headers: signed('GET', '/storage') })
+    expect((await read()).status).toBe(503)
+    const taskId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
+    const token = 'storage-service-token-never-return-this-to-the-client'
+    const tokenFile = join(root, 'storage.key')
+    writeFileSync(tokenFile, token)
+    const tuning = { redisHost: '127.0.0.1', redisPort: 6379, redisMaxBytes: 1024, quotaBytes: 0,
+      diskQuotaBytes: 1, publicQuotaBytes: 128, ttlSeconds: 30, cleanupSeconds: 60,
+      watch: false, reconcileSeconds: 60, concurrency: 1, migrationBatchSize: 10, retrySeconds: 5 }
+    const received: unknown[] = []
+    let failure = 0
+    const publisher = createServer(async (req, res) => {
+      if (req.headers.authorization !== 'Bearer ' + token) { res.writeHead(403); res.end('{}'); return }
+      if (failure) {
+        res.writeHead(failure, { location: '/should-never-follow' })
+        res.end(JSON.stringify({ error: 'private error details' }))
+      } else if (req.method === 'GET' && req.url === '/v1/storage') {
+        res.end(JSON.stringify({ revision: 3, config: tuning, tenants: [{ id: taskId, accessKey: 'private' }],
+          publicIndexes: [], overview: { status: 'online', errors: [] }, cache: [], migrations: [], operations: [],
+          tokenFile: 'private' }))
+      } else if (req.method === 'POST' && req.url === '/v1/storage/actions') {
+        let text = ''
+        for await (const chunk of req) text += chunk
+        received.push(JSON.parse(text))
+        res.end(JSON.stringify({ taskId, status: 'queued', secret: 'private' }))
+      } else { res.writeHead(404); res.end('{}') }
+    })
+    await new Promise<void>(resolve => publisher.listen(0, '127.0.0.1', resolve))
+    try {
+      config.unifiedStorage = { enabled: true, tokenFile, url: 'http://127.0.0.1:' + (publisher.address() as AddressInfo).port,
+        environment: 'staging', root: join(root, 'data'), tenantPatch: '', tenantPrincipals: [] }
+      expect((await fetch(base + '/storage')).status).toBe(401)
+      const snapshot = await read()
+      expect(snapshot.status).toBe(200)
+      expect(await snapshot.text()).not.toContain('private')
+      const revision = snapshot.headers.get('etag')!
+      const post = (input: object, etag = revision) => {
+        const body = JSON.stringify(input)
+        return fetch(base + '/storage/actions', { method: 'POST', body, headers: signed('POST', '/storage/actions', body, etag) })
+      }
+      const command = { action: 'index.rebuild', target: 'products', actor: 'spoofed', confirmed: true }
+      expect((await post(command, '')).status).toBe(428)
+      expect((await post(command, 'stale')).status).toBe(409)
+      expect((await post({ ...command, confirmed: false })).status).toBe(400)
+      expect((await post({ ...command, action: 'tenant.quota.reset', target: taskId })).status).toBe(428)
+      const update = { action: 'config.update', target: 'system', confirmed: true, expectedRevision: 3 }
+      for (const config of [{ watch: true }, { ...tuning, redisHost: 'external' }, { ...tuning, password: 'private' }]) {
+        expect((await post({ ...update, config })).status).toBe(400)
+      }
+      expect(received).toHaveLength(0)
+      const accepted = await post(command)
+      expect(await accepted.json()).toEqual({ taskId, status: 'queued' })
+      expect(received).toEqual([{ ...command, actor: 'operator' }])
+      expect((await post({ ...update, config: tuning })).status).toBe(200)
+      failure = 409
+      const conflict = await post(command)
+      expect(conflict.status).toBe(409)
+      expect(await conflict.text()).not.toContain('private')
+      failure = 302
+      expect((await read()).status).toBe(502)
+      const audit = readFileSync(config.auditFile, 'utf8')
+      expect(audit).toContain('storage.action')
+      expect(audit).not.toContain('spoofed')
+      expect(audit).not.toContain(token)
+    } finally {
+      publisher.closeAllConnections()
+      await new Promise<void>(resolve => publisher.close(() => resolve()))
+    }
+  })
+
   it('exposes recovery through authenticated internal administration with revision and audit', async () => {
     beginLuopanHold(join(config.tenantRoot, 'member'), 'member', '{"batchId":"b"}', 123, 1)
     const listPath = '/luopan/holds'

@@ -1,6 +1,7 @@
 """Server-side bridge to the loopback Gateway management API."""
 import hashlib
 import hmac
+import json
 import secrets
 import time
 from pathlib import Path
@@ -79,7 +80,10 @@ async def bridge(path: str, request: Request, actor: str = Depends(auth.require_
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.path != "/internal/admin/v1":
         raise HTTPException(503, "Gateway 管理接口配置错误")
     recovery_route = (path in {"luopan/holds", "luopan/stops"} and request.method == "GET") or (path in {"luopan/holds/recover", "luopan/stops/recover"} and request.method == "POST")
-    if any(part in (".", "..", "") for part in path.split("/")) or (not recovery_route and path.split("/")[0] not in {
+    storage_route = {"storage": "GET", "storage/actions": "POST"}.get(path) == request.method
+    if storage_route and request.url.query:
+        raise HTTPException(404, "未知存储操作")
+    if any(part in (".", "..", "") for part in path.split("/")) or (not storage_route and not recovery_route and path.split("/")[0] not in {
         "roles", "users", "settings", "status", "audit", "logs", "restart", "login-links", "product-template-usage", "feedback", "product-template-names", "models"}):
         raise HTTPException(404, "未知管理操作")
     if path.split("/")[0] == "feedback":
@@ -94,6 +98,17 @@ async def bridge(path: str, request: Request, actor: str = Depends(auth.require_
             raise HTTPException(413, "请求过大")
         chunks.append(chunk)
     body = b"".join(chunks)
+    if storage_route and request.method == "POST":
+        try:
+            action = json.loads(body)
+            if not isinstance(action, dict):
+                raise ValueError
+            action["actor"] = actor
+            body = json.dumps(action, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        except (ValueError, RecursionError):
+            raise HTTPException(400, "存储操作需要 JSON 对象")
+        if len(body) > 256 * 1024:
+            raise HTTPException(413, "请求过大")
     try:
         key = Path(cfg.credential_file).read_text(encoding="utf-8").strip()
         if len(key) < 32:

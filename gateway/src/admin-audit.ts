@@ -68,6 +68,7 @@ export type AuditAction =
   | 'content.template-name'
   /** A product template shelf's heading was set or restored. */
   | 'content.shelf-name'
+  | 'storage.action'
 
 /** One recorded change. */
 export interface AuditEntry {

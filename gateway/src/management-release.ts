@@ -1,7 +1,7 @@
 /** Verify that management definitions, application code, and deployment overlays ship together. */
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { isAbsolute, relative, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { GatewayConfig } from './config.ts'
 
 /** Content hashes sealed by the runtime exporter, relative to their installation root. */
@@ -61,6 +61,13 @@ export function verifyManagementRelease(config: GatewayConfig): string {
   if (config.managementReleaseFile === undefined) throw new Error('management release: runtime descriptor is required')
   const manifest = readManagementRelease(config.managementReleaseFile)
   const required = [config.entitlementCatalogFile, config.featureCatalogFile, config.dshCli]
+  if (config.unifiedStorage?.enabled && config.unifiedStorage.tenantPrincipals.length) {
+    const patch = join(config.repoRoot, 'storage', 'unified-storage-tenant.patch.yml')
+    if (relative(patch, config.unifiedStorage.tenantPatch) !== '') {
+      throw new Error('management release: tenant storage patch must belong to this runtime')
+    }
+    required.push(patch)
+  }
   for (const file of required) {
     if (file === undefined || manifest.runtimeFiles[relative(config.repoRoot, file).replaceAll('\\', '/')] === undefined) {
       throw new Error(`management release: required runtime file is not sealed: ${file}`)
