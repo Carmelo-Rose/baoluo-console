@@ -1,5 +1,21 @@
 # Baoluo Gateway
 
+## 千问 Token Plan 思考强度
+
+租户选「允许滑动自选」，默认档位和允许档位均留空时，客户端跟随所选模型，未选强度的请求由服务商决定。指定允许档位会与模型的可选值取交集。例如只允许 low、medium、high、xhigh 时，DeepSeek 的 max 会被过滤。xhigh 与 max 是两个独立的选项。
+
+发布包使用 `bundle/product-pipeline.cordis.yml` 的 OpenAI Chat Completions 配置。下表只列独立强度，省略兼容别名。依据 [Token Plan FAQ](https://help.aliyun.com/zh/model-studio/token-plan-faq)、[推理力度参数表](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions) 和 [思考模式说明](https://help.aliyun.com/zh/model-studio/deep-thinking)。
+
+| 模型 | 可选 reasoning_effort |
+| --- | --- |
+| Qwen4 Max | low、high、xhigh |
+| Qwen3.8 Max、Qwen3.8 Flash、Qwen3.6 Flash | low、medium、xhigh |
+| DeepSeek V4.1 Flash（含 1017、1214）、V4 Pro 0813、V4 Flash 0731、GLM 5.4、GLM 5.3 | low、high、max |
+| DeepSeek V4 Pro、GLM 5.2 | high、max |
+| Qwen3.7 Plus、Qwen3.7 Max | 保留模型默认，文档未明确列出离散档位 |
+
+V4.1 Flash 两个日期版本沿用系列参数。Qwen3.7 支持思考预算，`reasoningEfforts: false` 只隐藏强度选择，不发送关闭思考的指令。保留 OpenAI 请求格式，避免未选档位时发送 `enable_thinking: false`。新增模型时同步更新发布配置和 `tests/plan-reasoning.spec.ts`。验收时使用该发布配置启动隔离租户，检查选择器、切换模型后的档位、管理员限制和实际出站请求。
+
 ## Windows 构建发布包
 
 `scripts/pack-deployment-bundle.mjs` 使用 GNU tar 和 gzip 固定归档顺序、时间与权限。在 Windows 上，打包脚本先用 `git --exec-path` 定位 Git for Windows 随附的两项工具。未找到完整工具对时，使用 PATH 里的 GNU 工具。系统自带的 tar 可以读取输入包，无法完成要求固定排序的输出。脚本不修改系统 PATH。

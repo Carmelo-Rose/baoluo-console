@@ -33,31 +33,49 @@
             compat:
               supportsDeveloperRole: false
               maxTokensField: max_tokens
+              supportsReasoningEffort: true
+            # Offer distinct reasoning_effort values only. Omit the field for the
+            # provider default. See gateway/README.md for the model matrix.
             models:
               - id: qwen4-max
                 input: [text, image]
+                reasoningEfforts: { low: low, high: high, xhigh: xhigh }
               - id: qwen3.8-max
                 input: [text, image]
+                reasoningEfforts: { low: low, medium: medium, xhigh: xhigh }
               - id: qwen3.8-flash
                 input: [text, image]
+                reasoningEfforts: { low: low, medium: medium, xhigh: xhigh }
               - id: qwen3.7-plus
                 input: [text, image]
+                reasoningEfforts: false
               - id: qwen3.6-flash
                 input: [text, image]
+                reasoningEfforts: { low: low, medium: medium, xhigh: xhigh }
               - id: qwen3.7-max
+                reasoningEfforts: false
               - id: deepseek-v4.1-flash
                 input: [text, image]
+                reasoningEfforts: { low: low, high: high, max: max }
               - id: deepseek-v4.1-flash-1017
                 input: [text, image]
+                reasoningEfforts: { low: low, high: high, max: max }
               - id: deepseek-v4.1-flash-1214
                 input: [text, image]
+                reasoningEfforts: { low: low, high: high, max: max }
               - id: deepseek-v4-pro-0813
+                reasoningEfforts: { low: low, high: high, max: max }
               - id: deepseek-v4-pro
+                reasoningEfforts: { high: high, max: max }
               - id: deepseek-v4-flash-0731
+                reasoningEfforts: { low: low, high: high, max: max }
               - id: glm-5.4
                 input: [text, image]
+                reasoningEfforts: { low: low, high: high, max: max }
               - id: glm-5.3
+                reasoningEfforts: { low: low, high: high, max: max }
               - id: glm-5.2
+                reasoningEfforts: { high: high, max: max }
 
     - id: tool-generate-image
       name: '@deepseek-ai/dsh-tool-generate-image'
