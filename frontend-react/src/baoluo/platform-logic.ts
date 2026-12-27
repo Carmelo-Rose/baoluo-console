@@ -235,6 +235,7 @@ export function modelsForSlot(
   provider: CatalogProvider,
   slot: { id: ModelSlot; capability: string }
 ): CatalogModel[] {
+  if (provider.id === 'openai' && slot.id !== 'conversation') return []
   return provider.models.filter(
     (model) =>
       model.capabilities.includes(slot.capability) &&

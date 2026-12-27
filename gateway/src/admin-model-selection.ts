@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { assertAdmin } from './admin-authorization.ts'
 import { appendAudit } from './admin-audit.ts'
-import { atomicWrite, isConfiguredConversationModel, type ModelProvider } from './admin-models.ts'
+import { atomicWrite, isConfiguredConversationModel, modelSecretFile, type ModelProvider } from './admin-models.ts'
 import { tenantDeploymentsFile } from './admin-model-deployments.ts'
 import type { GatewayConfig } from './config.ts'
 import { readTenantDeployments, validateTenantDeploymentAssets, type TenantDeploymentRegistry } from './tenant-deployments.ts'
@@ -288,9 +288,10 @@ function publishedTenant(config: GatewayConfig, tenant: string, registry: Tenant
 function credentialPath(config: GatewayConfig, provider: ModelProvider,
   selected: PublishedTenant): string | undefined {
   if (selected.policy === undefined) {
+    if (provider === 'openai') return modelSecretFile(config, 'openai')
     return join(dirname(config.consoleSettingsFile), provider === 'qianwen' ? '.qianwen-api-key' : '.qianwen-plan-api-key')
   }
-  return provider === 'qianwen' ? selected.policy.keyFile : selected.policy.planKeyFile
+  return provider === 'qianwen' ? selected.policy.keyFile : provider === 'qianwen-plan' ? selected.policy.planKeyFile : selected.policy.openaiKeyFile
 }
 
 function assertRouteAvailable(config: GatewayConfig, tenant: string, selected: PublishedTenant,

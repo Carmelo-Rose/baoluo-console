@@ -87,12 +87,15 @@ function publishSnapshot(config: GatewayConfig, file: string, registry: TenantDe
   const snapshot = join(dirname(file), 'model-policies', `${policyRevision}.json`)
   const credential = join(dirname(file), 'model-credentials', `${policyRevision}.key`)
   const planCredential = join(dirname(file), 'model-credentials', `${policyRevision}.qianwen-plan.key`)
+  const openaiCredential = join(dirname(file), 'model-credentials', `${policyRevision}.openai-managed.key`)
+  const providers = new Set(Object.values(policy.routes).flatMap(route => route === null ? [] : [route.provider]))
   mkdirSync(dirname(snapshot), { recursive: true, mode: 0o700 })
   mkdirSync(dirname(credential), { recursive: true, mode: 0o700 })
   let saved = false
   let snapshotWritten = false
   let credentialWritten = false
   let planCredentialWritten = false
+  let openaiCredentialWritten = false
   try {
     writeFileSync(snapshot, content, { flag: 'wx', mode: 0o600 })
     snapshotWritten = true
@@ -104,10 +107,15 @@ function publishSnapshot(config: GatewayConfig, file: string, registry: TenantDe
       writeFileSync(planCredential, readFileSync(modelSecretFile(config, 'qianwen-plan')), { flag: 'wx', mode: 0o600 })
       planCredentialWritten = true
     }
+    if (providers.has('openai') && existsSync(modelSecretFile(config, 'openai'))) {
+      writeFileSync(openaiCredential, readFileSync(modelSecretFile(config, 'openai')), { flag: 'wx', mode: 0o600 })
+      openaiCredentialWritten = true
+    }
     const updated = update(policyRevision)
     const next: TenantDeploymentRegistry = { ...updated, revision: registry.revision + 1,
       policies: { ...registry.policies, [policyRevision]: { file: snapshot, sha256, keyFile: credential,
-        ...(planCredentialWritten ? { planKeyFile: planCredential } : {}) } } }
+        ...(planCredentialWritten ? { planKeyFile: planCredential } : {}),
+        ...(openaiCredentialWritten ? { openaiKeyFile: openaiCredential } : {}) } } }
     const selected = [...Object.values(next.assignments), ...(next.defaults.newTenants ? [next.defaults.newTenants] : [])]
       .filter(assignment => assignment.policyRevision === policyRevision)
     for (const releaseId of new Set(selected.map(assignment => assignment.releaseId))) {
@@ -123,6 +131,7 @@ function publishSnapshot(config: GatewayConfig, file: string, registry: TenantDe
       if (snapshotWritten) unlinkSync(snapshot)
       if (credentialWritten) unlinkSync(credential)
       if (planCredentialWritten) unlinkSync(planCredential)
+      if (openaiCredentialWritten) unlinkSync(openaiCredential)
     }
   }
 }
@@ -158,7 +167,7 @@ export type LegacyPublication = { legacy: true; routes: ModelPolicy['routes'] }
 
 /** Legacy key files by provider, the same names the supervisor hands to every legacy tenant. */
 function legacyKeyFile(config: GatewayConfig, provider: ModelProvider): string {
-  return join(dirname(config.consoleSettingsFile), provider === 'qianwen' ? '.qianwen-api-key' : '.qianwen-plan-api-key')
+  return join(dirname(config.consoleSettingsFile), provider === 'qianwen' ? '.qianwen-api-key' : provider === 'qianwen-plan' ? '.qianwen-plan-api-key' : '.openai-managed-api-key')
 }
 
 /**
@@ -197,6 +206,9 @@ export function publishAllModelPolicy(config: GatewayConfig, actor: string, defa
     // file and the key files next to the console settings at call time.
     const users = loadUsers(config.usersFile)
     const policy = readModelPolicy(config)
+    if (Object.values(policy.routes).some(route => route?.provider === 'openai')) {
+      throw new Error('OpenAI 托管池仅支持逐租户手动分配')
+    }
     if (readTenantDeployments(file, { validateAssets: false }) === undefined) {
       validateLive?.(new Set(users.keys()), policy.routes.conversation)
       return publishLegacyModelPolicy(config, actor, policy)

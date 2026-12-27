@@ -9,6 +9,7 @@ import {
   isConflictStatus,
   maskSavedSecret,
   MODEL_SLOTS,
+  modelsForSlot,
   menusLabel,
   menusPayload,
   parseProviderModels,
@@ -77,6 +78,28 @@ describe('model draft and selection rules', () => {
     },
     credentialConfigured: true,
   }
+  it('offers the OpenAI hosted catalog only for manual conversation routing', () => {
+    const provider = {
+      id: 'openai',
+      label: 'OpenAI 托管池',
+      credentialConfigured: true,
+      models: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.3-astra'].map((id) => ({
+        id,
+        capabilities: ['text', 'tools'],
+      })),
+    }
+    expect(
+      modelsForSlot(provider, { id: 'conversation', capability: 'text' }).map(
+        (model) => model.id
+      )
+    ).toEqual([
+      'gpt-6-luna',
+      'gpt-6.1-terra',
+      'gpt-6.3-astra',
+    ])
+    for (const slot of MODEL_SLOTS.slice(1))
+      expect(modelsForSlot(provider, slot)).toEqual([])
+  })
   it('encodes routes and detects unsaved drafts or typed keys', () => {
     expect(encodeRoute(config.routes.conversation)).toBe('qianwen-plan::qwen')
     expect(decodeRoute('qwen')).toEqual({

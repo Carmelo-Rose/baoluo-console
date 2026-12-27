@@ -123,9 +123,13 @@ class TestIsolatedModels(unittest.TestCase):
         self.assertEqual(result.json()["endpoint"],
                          re.search(r"QIANWEN_PLAN_ENDPOINT = '([^']+)'", source).group(1))
         providers = {entry["id"]: entry for entry in result.json()["providers"]}
-        self.assertEqual(list(providers), ["qianwen-plan"])
+        self.assertEqual(list(providers), ["qianwen-plan", "openai"])
         self.assertEqual(providers["qianwen-plan"]["models"], parse_catalog("PLAN_MODEL_CATALOG"))
         self.assertEqual(providers["qianwen-plan"]["endpoint"], result.json()["endpoint"])
+        self.assertEqual(providers["openai"]["endpoint"], models.OPENAI_ENDPOINT)
+        self.assertEqual(providers["openai"]["models"], parse_catalog("OPENAI_MODEL_CATALOG"))
+        self.assertEqual(providers["openai"]["models"], models.OPENAI_MODEL_CATALOG)
+        self.assertFalse(providers["openai"]["credentialConfigured"])
         slots = re.search(r"MODEL_SLOTS = \[([^\]]+)\]", source).group(1)
         self.assertEqual(list(models.SLOTS), re.findall(r"'([^']+)'", slots))
         # Preprovisioned policy without marker is valid.
@@ -172,6 +176,29 @@ class TestIsolatedModels(unittest.TestCase):
         self.assertEqual(routed.json()["routes"]["imageToPrompt"], {"provider": "qianwen-plan", "model": "qwen4-max"})
         omitted = self.put("route", {"slot": "conversation", "model": "qwen3.8-max"}, routed.headers["etag"])
         self.assertEqual(omitted.json()["routes"]["conversation"], {"provider": "qianwen-plan", "model": "qwen3.8-max"})
+
+    def test_openai_managed_models_are_conversation_only_and_keep_separate_key(self):
+        tag = self.get().headers["etag"]
+        route = {"slot": "conversation", "model": "gpt-6.1-terra", "provider": "openai"}
+        self.assertEqual(self.put("route", route, tag).status_code, 409)
+        key_saved = self.put("credential", {"apiKey": "fixture-openai-key", "provider": "openai"}, tag)
+        self.assertEqual(key_saved.status_code, 200)
+        self.assertNotIn("fixture-openai-key", key_saved.text)
+        self.assertTrue(key_saved.json()["providers"][1]["credentialConfigured"])
+        self.assertEqual((self.path / ".openai-managed-api-key").read_text(), "fixture-openai-key")
+        self.assertFalse((self.path / models.KEY_FILE).exists())
+
+        tag = key_saved.headers["etag"]
+        for model in ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.3-astra"):
+            route["model"] = model
+            assigned = self.put("route", route, tag)
+            self.assertEqual(assigned.status_code, 200)
+            tag = assigned.headers["etag"]
+        self.assertEqual(assigned.json()["routes"]["conversation"],
+                         {"provider": "openai", "model": "gpt-6.3-astra"})
+        for slot in ("imageToPrompt", "videoToPrompt", "dewuJudge", "complianceVision", "productAngle"):
+            blocked = self.put("route", {"slot": slot, "model": "gpt-6-luna", "provider": "openai"}, assigned.headers["etag"])
+            self.assertEqual(blocked.status_code, 422, slot)
 
     def test_removed_platform_route_stays_readable(self):
         policy = {"version": 1, "routes": dict.fromkeys(models.SLOTS)}

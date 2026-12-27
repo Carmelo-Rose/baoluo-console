@@ -8,15 +8,15 @@ import type { GatewayConfig } from './config.ts'
 import { modelBaselines } from './admin-model-baselines.ts'
 import { withModelMutationLockSync } from './model-mutation-lock.ts'
 
-/** Token Plan host. Model management offers this provider only. */
+/** Token Plan host. */
 export const QIANWEN_PLAN_ENDPOINT = 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'
 /**
  * `qianwen` remains readable so a policy saved against the removed platform
- * still loads. New credentials and routes accept `qianwen-plan` only.
+ * still loads. New routes accept Token Plan and the managed OpenAI pool.
  */
-export const MODEL_PROVIDERS = ['qianwen', 'qianwen-plan'] as const
+export const MODEL_PROVIDERS = ['qianwen', 'qianwen-plan', 'openai'] as const
 export type ModelProvider = typeof MODEL_PROVIDERS[number]
-export const OFFERED_MODEL_PROVIDERS = ['qianwen-plan'] as const
+export const OFFERED_MODEL_PROVIDERS = ['qianwen-plan', 'openai'] as const
 export const DEFAULT_MODEL_PROVIDER: ModelProvider = 'qianwen-plan'
 export const MODEL_SLOTS = ['conversation', 'imageToPrompt', 'videoToPrompt', 'dewuJudge', 'complianceVision', 'productAngle'] as const
 export type ModelSlot = typeof MODEL_SLOTS[number]
@@ -63,9 +63,16 @@ export const PLAN_MODEL_CATALOG = [
   { id: 'glm-5.2', capabilities: ['text', 'tools'] },
 ] as const
 
+/** Models available through the managed OpenAI pool for conversation only. */
+export const OPENAI_MODEL_CATALOG = [
+  { id: 'gpt-6-luna', capabilities: ['text', 'tools'] },
+  { id: 'gpt-6.1-terra', capabilities: ['text', 'tools'] },
+  { id: 'gpt-6.3-astra', capabilities: ['text', 'tools'] },
+] as const
+
 type CatalogModel = { id: string; capabilities: readonly string[] }
 function providerModels(provider: ModelProvider): readonly CatalogModel[] {
-  return provider === 'qianwen-plan' ? PLAN_MODEL_CATALOG : LEGACY_PLATFORM_CATALOG
+  return provider === 'qianwen-plan' ? PLAN_MODEL_CATALOG : provider === 'openai' ? OPENAI_MODEL_CATALOG : LEGACY_PLATFORM_CATALOG
 }
 
 /** Whether a catalogued model can run a tool-capable conversation route. */
@@ -74,8 +81,9 @@ export function isConfiguredConversationModel(provider: unknown, model: unknown)
     && providerModels(provider).some(item => item.id === model && item.capabilities.includes('tools'))
 }
 
-export const PROVIDER_INFO: Record<typeof OFFERED_MODEL_PROVIDERS[number], { label: string; endpoint: string; models: readonly CatalogModel[] }> = {
-  'qianwen-plan': { label: '千问 Plan', endpoint: QIANWEN_PLAN_ENDPOINT, models: PLAN_MODEL_CATALOG },
+export const PROVIDER_INFO: Record<typeof OFFERED_MODEL_PROVIDERS[number], { label: string; endpoint: string; api: 'openai-completions' | 'openai-responses'; models: readonly CatalogModel[] }> = {
+  'qianwen-plan': { label: '千问 Plan', endpoint: QIANWEN_PLAN_ENDPOINT, api: 'openai-completions', models: PLAN_MODEL_CATALOG },
+  openai: { label: 'OpenAI 托管池', endpoint: 'https://api.openai.com/v1', api: 'openai-responses', models: OPENAI_MODEL_CATALOG },
 }
 
 function isProvider(value: unknown): value is ModelProvider {
@@ -95,7 +103,7 @@ export function modelPolicyFile(config: GatewayConfig): string { return join(mod
  */
 export function modelSecretFile(config: GatewayConfig, provider: ModelProvider = 'qianwen'): string {
   const primary = config.modelCredentialFile ?? join(dirname(config.consoleSettingsFile), 'model-credentials', 'draft.key')
-  return provider === 'qianwen' ? primary : join(dirname(primary), 'draft-qianwen-plan.key')
+  return provider === 'qianwen' ? primary : join(dirname(primary), provider === 'qianwen-plan' ? 'draft-qianwen-plan.key' : 'draft-openai-managed.key')
 }
 function modelPolicyMarker(config: GatewayConfig): string { return join(modelDraftDirectory(config), '.model-routing-initialized') }
 
@@ -114,6 +122,7 @@ function parseModelPolicy(text: string): ModelPolicy {
     if (selection === null) continue
     if (typeof selection !== 'object' || selection === null || !('provider' in selection) || !isProvider(selection.provider)
       || !('model' in selection) || typeof selection.model !== 'string'
+      || (selection.provider === 'openai' && slot !== 'conversation')
       || !providerModels(selection.provider).some(model => model.id === selection.model)) throw new Error('invalid model routing policy')
     result.routes[slot] = { provider: selection.provider, model: selection.model }
   }
@@ -194,7 +203,7 @@ export function modelPayload(config: GatewayConfig): object {
     endpoint: QIANWEN_PLAN_ENDPOINT, models: PLAN_MODEL_CATALOG, routes: readModelPolicy(config).routes, baseline: modelBaselines(config),
     credentialConfigured: existsSync(modelSecretFile(config, DEFAULT_MODEL_PROVIDER)),
     providers: OFFERED_MODEL_PROVIDERS.map(id => ({
-      id, label: PROVIDER_INFO[id].label, endpoint: PROVIDER_INFO[id].endpoint, models: PROVIDER_INFO[id].models,
+      id, label: PROVIDER_INFO[id].label, endpoint: PROVIDER_INFO[id].endpoint, api: PROVIDER_INFO[id].api, models: PROVIDER_INFO[id].models,
       credentialConfigured: existsSync(modelSecretFile(config, id)),
     })),
   }
@@ -212,6 +221,7 @@ export function setModelRoute(config: GatewayConfig, actor: string, slot: unknow
   assertAdmin(config, actor)
   if (typeof slot !== 'string' || !(MODEL_SLOTS as readonly string[]).includes(slot)) throw new Error('invalid model route')
   if (!isOfferedProvider(provider)) throw new Error('invalid model provider')
+  if (provider === 'openai' && slot !== 'conversation') throw new Error('OpenAI 托管池仅支持对话模型')
   if (model !== null && typeof model !== 'string') throw new Error('invalid model')
   const entry = providerModels(provider).find(item => item.id === model)
   if (model !== null && entry === undefined) throw new Error('unknown model')

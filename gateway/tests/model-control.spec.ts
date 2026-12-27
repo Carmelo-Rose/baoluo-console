@@ -11,6 +11,7 @@ import { withConsoleAdmin } from '../src/admin-principal.ts'
 import { createModelControl } from '../src/model-control.ts'
 import { InternalAdmin } from '../src/internal-admin.ts'
 import { readTenantDeployments } from '../src/tenant-deployments.ts'
+import { setModelSelection } from '../src/admin-model-selection.ts'
 import { launchSignature, Supervisor, tenantLaunch, resolveTenantManagedRoots } from '../src/supervisor.ts'
 
 const key = 'model-control-test-service-credential-long-enough'
@@ -341,10 +342,10 @@ describe('independent model policy publishing', () => {
 })
 
 describe('Qianwen Token Plan provider', () => {
-  it('lists only the plan and its current models', async () => {
-    const payload = await (await get('/models')).json() as { endpoint: string; models: { id: string }[]; providers: { id: string; credentialConfigured: boolean; models: { id: string }[] }[] }
+  it('lists the plan and managed OpenAI provider catalogs', async () => {
+    const payload = await (await get('/models')).json() as { endpoint: string; models: { id: string }[]; providers: { id: string; endpoint: string; credentialConfigured: boolean; models: { id: string }[] }[] }
     expect(payload.endpoint).toBe('https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1')
-    expect(payload.providers.map(provider => [provider.id, provider.credentialConfigured])).toEqual([['qianwen-plan', true]])
+    expect(payload.providers.map(provider => [provider.id, provider.credentialConfigured])).toEqual([['qianwen-plan', true], ['openai', false]])
     const ids = payload.providers[0]!.models.map(model => model.id)
     expect(ids).toEqual(payload.models.map(model => model.id))
     expect(ids).toContain('qwen4-max')
@@ -401,5 +402,78 @@ describe('Qianwen Token Plan provider', () => {
     const home = join(config.tenantRoot, 'other')
     const launch = tenantLaunch(config, { user: 'other', home, port: 4202 }, resolveTenantManagedRoots(home), { rolePatches: [], isAdmin: false })
     expect(launch.env.DSH_QIANWEN_PLAN_KEY_FILE).toBe(join(root, '.qianwen-plan-api-key'))
+  })
+})
+
+describe('managed OpenAI conversation pool', () => {
+  it('keeps the credential separate and allows only the advertised conversation models', async () => {
+    const openaiKeyFile = modelSecretFile(config, 'openai')
+    expect(openaiKeyFile).not.toBe(modelSecretFile(config, 'qianwen-plan'))
+    expect((await write('PUT', '/models/route', { slot: 'conversation', model: 'gpt-6-luna', provider: 'openai' })).status).toBe(400)
+    expect((await write('PUT', '/models/credential', { apiKey: 'openai-private-key', provider: 'openai' })).status).toBe(200)
+    expect(readFileSync(openaiKeyFile, 'utf8')).toBe('openai-private-key')
+    expect(readFileSync(modelSecretFile(config, 'qianwen-plan'), 'utf8')).toBe('private-model-key')
+    const route = (slot: string, model: string) => write('PUT', '/models/route', { slot, model, provider: 'openai' })
+    expect((await route('conversation', 'gpt-6-luna')).status).toBe(200)
+    expect((await route('conversation', 'gpt-5.4')).status).toBe(400)
+    expect((await route('imageToPrompt', 'gpt-6.1-terra')).status).toBe(400)
+    const payload = await (await get('/models')).json() as { providers: { id: string; endpoint: string; api: string; models: { id: string }[] }[] }
+    const openai = payload.providers.find(provider => provider.id === 'openai')!
+    expect(openai.endpoint).toBe('https://api.openai.com/v1')
+    expect(openai.api).toBe('openai-responses')
+    expect(openai.models.map(model => model.id)).toEqual(['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.3-astra'])
+  })
+
+  it('snapshots the pool key only for a manually assigned tenant and refuses all-tenant publication', async () => {
+    const provider = 'openai'
+    const model = 'gpt-6.1-terra'
+    const registryFile = tenantDeploymentsFile(config)
+    const registry = readTenantDeployments(registryFile)!
+    registry.releases.stable = { ...registry.releases.stable!, conversationModels: [`${provider}/${model}`] }
+    writeFileSync(registryFile, JSON.stringify(registry))
+    expect((await write('PUT', '/models/credential', { apiKey: 'openai-private-key', provider })).status).toBe(200)
+    expect((await write('PUT', '/models/route', { slot: 'conversation', model, provider })).status).toBe(200)
+    const before = readFileSync(registryFile, 'utf8')
+    expect((await write('POST', '/models/publish-all', {})).status).toBe(400)
+    expect(readFileSync(registryFile, 'utf8')).toBe(before)
+    expect((await write('POST', '/models/publish', { tenant: 'test', releaseId: 'stable' })).status).toBe(200)
+    const published = readTenantDeployments(registryFile)!
+    expect(published.assignments.test).toBeDefined()
+    expect(published.assignments.other).toBeUndefined()
+    const snapshot = published.policies[published.assignments.test!.policyRevision]!
+    expect(snapshot.openaiKeyFile).toBeDefined()
+    expect(snapshot.openaiKeyFile).not.toBe(modelSecretFile(config, provider))
+    expect(readFileSync(snapshot.openaiKeyFile!, 'utf8')).toBe('openai-private-key')
+    const launch = tenantLaunch(config, { user: 'test', home: join(config.tenantRoot, 'test'), port: 4201 }, resolveTenantManagedRoots(join(config.tenantRoot, 'test')), { rolePatches: [], isAdmin: false })
+    expect(launch.env.DSH_OPENAI_MANAGED_KEY).toBe('1')
+    expect(launch.env.DSH_OPENAI_KEY_FILE).toBe(snapshot.openaiKeyFile)
+    const unassigned = tenantLaunch(config, { user: 'other', home: join(config.tenantRoot, 'other'), port: 4202 }, resolveTenantManagedRoots(join(config.tenantRoot, 'other')), { rolePatches: [], isAdmin: false })
+    expect(unassigned.env.DSH_OPENAI_MANAGED_KEY).toBeUndefined()
+    expect(unassigned.env.DSH_OPENAI_KEY_FILE).toBeUndefined()
+  })
+
+  it('supports explicit legacy per-tenant selection without changing global defaults', async () => {
+    const provider = 'openai'
+    const model = 'gpt-6-luna'
+    const route = { provider, model }
+    expect((await write('PUT', '/models/credential', { apiKey: 'legacy-openai-private-key', provider })).status).toBe(200)
+    rmSync(tenantDeploymentsFile(config))
+    setModelSelection(config, 'operator', { version: 1, global: [], tenants: {
+      test: { models: [route], defaultModel: route },
+    } }, new Supervisor(config))
+    const home = join(config.tenantRoot, 'test')
+    const allowed = tenantLaunch(config, { user: 'test', home, port: 4203 }, resolveTenantManagedRoots(home), { rolePatches: [], isAdmin: false })
+    expect(allowed.env.DSH_OPENAI_MANAGED_KEY).toBe('1')
+    expect(allowed.env.DSH_OPENAI_KEY_FILE).toBe(modelSecretFile(config, provider))
+    expect(allowed.env.DSH_CONVERSATION_MODELS).toContain('openai/gpt-6-luna')
+    const selection = JSON.parse(readFileSync(join(root, 'conversation-model-selection.json'), 'utf8')) as { global: unknown[]; tenants: Record<string, unknown> }
+    expect(selection.global).toEqual([])
+    expect(selection.tenants).toHaveProperty('test')
+    expect(selection.tenants).not.toHaveProperty('other')
+    const otherHome = join(config.tenantRoot, 'other')
+    const denied = tenantLaunch(config, { user: 'other', home: otherHome, port: 4204 }, resolveTenantManagedRoots(otherHome), { rolePatches: [], isAdmin: false })
+    expect(denied.env.DSH_OPENAI_MANAGED_KEY).toBe('1')
+    expect(denied.env.DSH_OPENAI_KEY_FILE).toBe(modelSecretFile(config, provider))
+    expect(denied.env.DSH_CONVERSATION_MODELS).toContain('openai/gpt-6-luna')
   })
 })

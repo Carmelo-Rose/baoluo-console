@@ -16,7 +16,7 @@ const responses = new WeakMap<ServerResponse, GatewayConfig>()
 export function adminRevision(config: GatewayConfig): string {
   const settingsDir = dirname(config.consoleSettingsFile)
   const files = [config.usersFile, config.consoleStateFile, config.consoleSettingsFile, modelProvidersFile(config), config.loginLinksFile,
-    productTemplateMetadataFile(config), modelPolicyFile(config), modelSecretFile(config), modelSecretFile(config, 'qianwen-plan'),
+    productTemplateMetadataFile(config), modelPolicyFile(config), modelSecretFile(config), modelSecretFile(config, 'qianwen-plan'), modelSecretFile(config, 'openai'),
     tenantDeploymentsFile(config), conversationSelectionFile(config), modelCreditRatesFile(config), join(settingsDir, 'model-routing.json'),
     join(settingsDir, '.qianwen-api-key'), join(settingsDir, '.qianwen-plan-api-key')]
   if (config.consoleOverlayDir !== '' && existsSync(config.consoleOverlayDir)) {
