@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { RolesData } from '../../../frontend/src/types'
+import type { RolesData } from '../../../shared/baoluo/types'
 import { memberStatusOf, membersForRole } from './roles-logic'
 
 const data = {

@@ -23,9 +23,11 @@ const HOST = 'lan.example:9090'
 const roots: string[] = []
 const pools: Supervisor[] = []
 
-afterEach(() => {
+afterEach(async () => {
   resetTenantLifecycleForTests()
-  for (const pool of pools.splice(0)) pool.shutdown()
+  const closing = pools.splice(0)
+  for (const pool of closing) pool.shutdown()
+  await Promise.all(closing.map(pool => pool.awaitShutdown()))
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -89,7 +91,7 @@ const server = createServer((req, res) => {
 server.listen(port, '127.0.0.1', () => {
   process.stdout.write('dsh web: http://127.0.0.1:' + port + '/\\n')
 })
-process.on('SIGTERM', () => {
+function drain() {
   closing = true
   setTimeout(() => {
     try {
@@ -99,7 +101,9 @@ process.on('SIGTERM', () => {
     server.close()
     process.exit(0)
   }, ${String(delayMs)})
-})
+}
+process.on('SIGTERM', drain)
+process.on('message', message => { if (message && message.type === 'dsh-graceful-stop') drain() })
 `)
   return file
 }

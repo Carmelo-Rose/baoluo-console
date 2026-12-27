@@ -17,7 +17,7 @@ function deployment(): GatewayConfig {
   roots.push(root)
   return {
     listenHost: '127.0.0.1', listenPort: 0, tenantRoot: join(root, 'tenants'),
-    usersFile: join(root, 'users.yaml'), loginLinksFile: join(root, 'links.json'),
+    consoleSettingsFile: join(root, 'console-settings.yaml'), usersFile: join(root, 'users.yaml'), loginLinksFile: join(root, 'links.json'),
     loginLinkTtlMs: 3_600_000, sessionMaxAgeMs: 86_400_000,
   } as GatewayConfig
 }

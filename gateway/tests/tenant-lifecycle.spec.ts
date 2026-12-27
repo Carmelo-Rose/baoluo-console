@@ -398,7 +398,7 @@ describe('process exit and home ownership', () => {
     const emitter = new EventEmitter()
     const child = emitter as unknown as ChildProcess
     Object.defineProperty(child, 'pid', { value: 424242 })
-    child.kill = () => {
+    const stop = (): boolean => {
       onKill()
       if (exit) setImmediate(() => {
         if (proved) emitter.emit('message', { type: 'tenant-tree-exit', ok: true, code: 0, graceful: true })
@@ -406,6 +406,8 @@ describe('process exit and home ownership', () => {
       })
       return true
     }
+    child.kill = stop
+    child.send = stop
     return child
   }
 

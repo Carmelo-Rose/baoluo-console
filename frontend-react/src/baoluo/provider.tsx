@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef, type ReactNode } from 'react'
-import { clearRevision, onUnauthorized } from '../../../frontend/src/api'
-import type { Task } from '../../../frontend/src/types'
+import { clearRevision, onUnauthorized } from '../../../shared/baoluo/api'
+import type { Task } from '../../../shared/baoluo/types'
 import {
   api,
   send,

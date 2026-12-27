@@ -18,6 +18,7 @@ describe('gateway upgrade sockets', () => {
       listenHost: '127.0.0.1',
       listenPort: 0,
       tenantRoot: join(root, 'tenants'),
+      consoleSettingsFile: join(root, 'console-settings.yaml'),
       usersFile,
       sessionMaxAgeMs: 30 * DAY_MS,
     } as GatewayConfig

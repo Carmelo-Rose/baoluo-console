@@ -45,6 +45,28 @@ const IMAGE_TYPES: Readonly<Record<string, string>> = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', avif: 'image/avif',
 }
 
+/**
+ * Classify release media using the same decoded segments as frontend-static.
+ * Ambiguous spellings are rejected before forwarding to the tenant.
+ */
+export function releaseMediaKind(rawUrl: string, pathname: string): 'other' | 'media' | 'remake' | 'invalid' {
+  let decoded: string
+  try { decoded = decodeURIComponent(pathname) } catch {
+    return pathname.toLowerCase().startsWith('/release-media') ? 'invalid' : 'other'
+  }
+  const media = /^\/release-media(?:\/|$)/i.test(decoded)
+  if (!media) return 'other'
+  const rawPath = rawUrl.split('?', 1)[0]
+  if (rawPath !== pathname || !pathname.startsWith('/release-media/')
+    || /%2f|%5c|\\/i.test(pathname)) return 'invalid'
+  const parts = decoded.slice('/release-media/'.length).split('/')
+  const [date, feature, filename] = parts
+  if (parts.length !== 3 || date === undefined || feature === undefined || filename === undefined
+    || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(feature)
+    || !/^[A-Za-z0-9](?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-]+)*$/.test(filename)) return 'invalid'
+  return feature === 'video-remake' ? 'remake' : 'media'
+}
+
 type Stage = 'staging' | 'submitting' | 'pending' | 'claimed' | 'delivering' | 'delivered' | 'rejected' | 'cancelled'
 type Mode = 'product' | 'person' | 'both'
 type Role = 'source' | 'product' | 'person'
@@ -725,6 +747,12 @@ export class VideoRemake {
 
   private assertCurrent(account: Account): void {
     if (!this.isCurrent(account)) throw new VideoRemakeError(409, '账号已变更')
+  }
+
+  /** Re-read submission permission for the current signed-in account. */
+  canSubmitDemonstration(name: string): boolean {
+    const actor = this.account(name)
+    return actor !== undefined && this.canSubmit(actor)
   }
 
   private canSubmit(account: Account): boolean {

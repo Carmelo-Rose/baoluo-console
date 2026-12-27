@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { StatusTag } from '@/components/status-tag'
-import type { Lane, Recipient, Settings } from '../../../frontend/src/types'
+import type { Lane, Recipient, Settings } from '../../../shared/baoluo/types'
 import { ApiError, send, setParams, useParams, useRoute } from './core'
 import { useRead } from './content-data'
 import { Panel } from '@/components/panel'

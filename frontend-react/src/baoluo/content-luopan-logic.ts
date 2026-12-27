@@ -1,4 +1,4 @@
-import type { Recipient } from '../../../frontend/src/types'
+import type { Recipient } from '../../../shared/baoluo/types'
 
 export const PICKS_LANE = 'picks'
 export const DEFAULT_WORKSPACE = '罗盘报告'

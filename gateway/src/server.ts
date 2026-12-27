@@ -49,7 +49,7 @@ import {
 } from './session-cookie.ts'
 import { BackendsBusyError, Supervisor } from './supervisor.ts'
 import { type GatewayUser, labelOf, loadUsers, resolveLoginUser, verifyPassword } from './users.ts'
-import { isVideoRemakePath, sendDisabledVideoRemake, VideoRemake, VIDEO_REMAKE_EVENT_PATH, VIDEO_REMAKE_INBOX_PATH } from './video-remake.ts'
+import { isVideoRemakePath, releaseMediaKind, sendDisabledVideoRemake, VideoRemake, VIDEO_REMAKE_EVENT_PATH, VIDEO_REMAKE_INBOX_PATH } from './video-remake.ts'
 import { VIDEO_REMAKE_OPERATOR_EVENT_PATH, videoRemakeDailyDate } from './video-remake-jalen.ts'
 import { acquireTenantRoot, type TenantRootLease } from './tenant-root-lease.ts'
 
@@ -263,6 +263,8 @@ export class Gateway {
     this.releaseRoot.assertIdentity()
     const requestUrl = new URL(req.url ?? '/', 'http://gateway.invalid')
     const path = requestUrl.pathname
+    const media = releaseMediaKind(req.url ?? '/', path)
+    if (media === 'invalid') { res.writeHead(404, { 'cache-control': 'private, no-store' }); res.end(); return }
     if (path === VIDEO_REMAKE_EVENT_PATH || path === VIDEO_REMAKE_OPERATOR_EVENT_PATH) { res.writeHead(404); res.end(); return }
     if (isVideoRemakePath(path)) {
       if (this.videoRemake === undefined) sendDisabledVideoRemake(req, res, path)
@@ -348,6 +350,14 @@ export class Gateway {
     // Everything else on this listener requires a signed-in user.
     const account = this.sessionAccount(req, res)
     const user = account?.name
+    if (media === 'remake') {
+      if (user === undefined || !this.canSeeVideoRemake(user)) {
+        res.writeHead(403, { 'cache-control': 'private, no-store' }); res.end(); return
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { allow: 'GET, HEAD', 'cache-control': 'private, no-store' }); res.end(); return
+      }
+    }
     if (path === PRODUCT_FEEDBACK_PATH) {
       if (account === undefined) { sendJson(res, 401, { error: 'Authentication required' }); return }
       await this.productFeedback(req, res, account, requestUrl)
@@ -357,7 +367,9 @@ export class Gateway {
       if (user === undefined) { sendJson(res, 401, { error: 'Authentication required' }); return }
       if (req.method !== 'GET') { sendJson(res, 405, { error: 'Method not allowed' }, { allow: 'GET' }); return }
       try {
-        sendJson(res, 200, { features: this.supervisor.releaseFeatures(user) })
+        const features = this.supervisor.releaseFeatures(user).filter(feature => feature !== 'video-remake')
+        if (this.canSeeVideoRemake(user, features)) features.push('video-remake')
+        sendJson(res, 200, { features })
       } catch {
         sendJson(res, 503, { error: 'Feature permissions unavailable' })
       }
@@ -401,7 +413,16 @@ export class Gateway {
         return
       }
     }
-    await this.forward(req, res, user)
+    await this.forward(req, res, user, media === 'remake')
+  }
+
+  /** Fail closed if either the video entitlement or submission permission cannot be read. */
+  private canSeeVideoRemake(user: string, features?: readonly string[]): boolean {
+    try {
+      const enabled = features ?? this.supervisor.releaseFeatures(user)
+      return this.supervisor.hasVideoRemakeFeature(enabled)
+        && this.videoRemake?.canSubmitDemonstration(user) === true
+    } catch { return false }
   }
 
   /** The authenticated account is the sole owner of every product feedback request. */
@@ -607,11 +628,11 @@ export class Gateway {
     sendJson(res, 200, { ready: true })
   }
 
-  private async forward(req: IncomingMessage, res: ServerResponse, user: string): Promise<void> {
+  private async forward(req: IncomingMessage, res: ServerResponse, user: string, protectedMedia = false): Promise<void> {
     const path = new URL(req.url ?? '/', 'http://gateway.invalid').pathname
     // Answer before ensureReady so a cold document is never a blank stall.
     // The page calls /__gw/prepare, which is what actually starts the backend.
-    if (wantsDocument(req, path) && !this.supervisor.isReady(user)) {
+    if (!protectedMedia && wantsDocument(req, path) && !this.supervisor.isReady(user)) {
       sendHtml(res, 200, renderWaitingPage())
       return
     }
@@ -622,7 +643,12 @@ export class Gateway {
       this.fail(res, error)
       return
     }
-    proxyHttp(req, res, backend, this.supervisor)
+    // Starting a backend may await a long-running handshake. Check the
+    // session and permissions again before releasing any protected bytes.
+    if (protectedMedia && (this.sessionUser(req) !== user || !this.canSeeVideoRemake(user))) {
+      res.writeHead(403, { 'cache-control': 'private, no-store' }); res.end(); return
+    }
+    proxyHttp(req, res, backend, this.supervisor, protectedMedia)
   }
 
   private fail(res: ServerResponse, error: unknown): void {
@@ -640,6 +666,10 @@ export class Gateway {
 
   private async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     this.releaseRoot.assertIdentity()
+    if (releaseMediaKind(req.url ?? '/', new URL(req.url ?? '/', 'http://gateway.invalid').pathname) !== 'other') {
+      socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n')
+      return
+    }
     const user = this.sessionUser(req)
     if (user === undefined) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n')

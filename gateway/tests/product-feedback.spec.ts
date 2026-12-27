@@ -21,9 +21,9 @@ const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCA
 
 afterEach(async () => {
   for (const gateway of gateways.splice(0)) {
-    gateway['supervisor'].shutdown()
+    gateway.close()
     gateway['server'].closeAllConnections()
-    await new Promise<void>(resolve => { gateway['server'].close(() => resolve()) })
+    await gateway.awaitShutdown()
   }
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })

@@ -76,17 +76,25 @@ function forwardHeaders(headers: IncomingHttpHeaders, backend: TenantBackend): I
  * @param res - the client response, owned by this call.
  * @param backend - the ready tenant backend.
  * @param supervisor - owner of the backend cookie jar and activity clock.
+ * @param protectedMedia - require a fresh authorized response for each release media request.
  */
 export function proxyHttp(
   req: IncomingMessage,
   res: ServerResponse,
   backend: TenantBackend,
   supervisor: Supervisor,
+  protectedMedia = false,
 ): void {
   supervisor.touch(backend)
   // Streamed responses (SSE, chunked model output) must not wait on Nagle.
   res.socket?.setNoDelay(true)
   const headers = forwardHeaders(req.headers, backend)
+  if (protectedMedia) {
+    // An old account's cached response must never satisfy a new request.
+    delete headers['if-none-match']
+    delete headers['if-modified-since']
+    delete headers['if-range']
+  }
   const upstream = httpRequest({
     host: '127.0.0.1',
     port: backend.port,
@@ -102,6 +110,7 @@ export function proxyHttp(
       if (HOP_BY_HOP.has(lower) || lower === 'set-cookie' || value === undefined) continue
       downstream[lower] = value
     }
+    if (protectedMedia) downstream['cache-control'] = 'private, no-store'
     res.writeHead(upstreamRes.statusCode ?? 502, downstream)
     upstreamRes.pipe(res)
   })

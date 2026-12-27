@@ -126,12 +126,7 @@ CONSOLE_BUILD = console_digest(Path(__file__).resolve().parent)
 
 
 class NoCacheStaticFiles(StaticFiles):
-    """web/ 没有构建步骤、文件名不带 hash，浏览器缓存旧版 .js 会让 git pull
-    之后的改动不生效。no-cache（不是 no-store）配合 Starlette 内置的
-    ETag/If-None-Match 校验：浏览器每次都会带着 If-None-Match 问一句"还是这
-    个版本吗"，没变就 304 用本地缓存，变了才重新下载——不用额外的 boot-stamp
-    查询参数或者模板化 index.html。
-    """
+    """Revalidate the entry and static assets after a release."""
 
     def file_response(self, *args, **kwargs):
         response = super().file_response(*args, **kwargs)
@@ -144,12 +139,6 @@ def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html", headers={
         "Cache-Control": "no-cache", "X-Console-Build": CONSOLE_BUILD,
     })
-
-
-@app.get("/vue")
-def vue_fallback() -> FileResponse:
-    """旧版 Vue 管理台替补入口。默认首页仍是 React。"""
-    return FileResponse(WEB_DIR / "arco" / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")

@@ -94,6 +94,12 @@ export interface StorageSnapshot {
     publicHits: number
     tenantHits: number
     misses: number
+    maintenanceStatus?: 'no-quota' | 'offline' | 'idle' | 'tracking'
+    tracked?: number
+    renewed?: number
+    refilled?: number
+    deferred?: number
+    lastMaintenanceAt?: string | null
   } | null
   tenants: TenantStorage[]
   cache: StorageCache[]

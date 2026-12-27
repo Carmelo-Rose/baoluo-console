@@ -153,7 +153,9 @@ export async function readUnifiedStorage(config: GatewayConfig, actor: string) {
       errors: Array.isArray(overview.errors) ? overview.errors.filter(item => typeof item === 'string') : [],
     },
     config: pick(data.config, tuning),
-    previewCache: data.previewCache ? pick(data.previewCache, ['publicHits', 'tenantHits', 'misses']) : null,
+    previewCache: data.previewCache ? pick(data.previewCache, [
+      'publicHits', 'tenantHits', 'misses', 'maintenanceStatus', 'tracked', 'renewed', 'refilled', 'deferred', 'lastMaintenanceAt',
+    ]) : null,
     previews: rows(data.previews ?? [], ['id', 'status', 'maxBytes', 'startedAt', 'finishedAt',
       'visited', 'generated', 'reused', 'failed', 'skipped']),
     publicIndexes: rows(data.publicIndexes, ['id', 'count', 'updatedAt', 'status', 'progress', 'error', 'taskId']),

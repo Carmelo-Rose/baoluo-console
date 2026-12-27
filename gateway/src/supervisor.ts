@@ -545,6 +545,13 @@ export class Supervisor {
       .map(feature => feature.id)
   }
 
+  /** The remake demonstration belongs to the video generation entitlement. */
+  hasVideoRemakeFeature(features: readonly string[]): boolean {
+    return features.includes('generate-video')
+      && loadFeatureCatalog(this.config).features.some(feature =>
+        feature.id === 'generate-video' && feature.rows.includes('video-remake'))
+  }
+
   /** Currently running backends, for diagnostics and capacity decisions. */
   get running(): readonly TenantBackend[] {
     return [...this.backends.values()].filter(backend => backend.child !== undefined)

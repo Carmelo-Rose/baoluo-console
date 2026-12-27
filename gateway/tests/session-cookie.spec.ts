@@ -18,6 +18,7 @@ describe('gateway session lifetime', () => {
       listenHost: '127.0.0.1',
       listenPort: 0,
       tenantRoot: join(root, 'tenants'),
+      consoleSettingsFile: join(root, 'console-settings.yaml'),
       usersFile,
       sessionMaxAgeMs: 365 * DAY_MS,
     } as GatewayConfig
@@ -59,6 +60,7 @@ describe('gateway status marker', () => {
       listenHost: '127.0.0.1',
       listenPort: 0,
       tenantRoot: join(root, 'tenants'),
+      consoleSettingsFile: join(root, 'console-settings.yaml'),
       usersFile: join(root, 'users.yaml'),
       sessionMaxAgeMs: DAY_MS,
     } as GatewayConfig

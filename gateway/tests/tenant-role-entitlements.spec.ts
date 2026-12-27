@@ -239,7 +239,9 @@ describe('the administrator-only settings overlay', () => {
 })
 
 describe('the tenant launch plan', () => {
-  const settings = config({ repoRoot: '/repo', patches: ['/patches/tenant.cordis.patch.yml'], consoleSettingsFile: '/state/settings.yaml' })
+  const stateDir = mkdtempSync(join(tmpdir(), 'dsh-gateway-launch-plan-'))
+  afterAll(() => { rmSync(stateDir, { recursive: true, force: true }) })
+  const settings = config({ repoRoot: '/repo', patches: ['/patches/tenant.cordis.patch.yml'], consoleSettingsFile: join(stateDir, 'settings.yaml') })
   const record = { user: 'bob', home: '/tenants/bob', port: 3123 }
   const managed = {
     workspacesRoot: '/tenants/bob/workspaces',
@@ -258,6 +260,7 @@ describe('the tenant launch plan', () => {
       join('/repo', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'), 'web',
       '--patch', '/patches/tenant.cordis.patch.yml',
       '--patch', memberPatch,
+      '--patch', join(stateDir, 'hero-effects.cordis.patch.yml'),
       '--patch', policyPatch,
       '--patch', surfacesPatch,
       '--no-open', '--host', '127.0.0.1', '--port', '3123',
@@ -270,9 +273,9 @@ describe('the tenant launch plan', () => {
     expect(admin.env.DSH_GATEWAY_ADMIN).toBe('true')
     expect(member.env.DSH_GATEWAY_ADMIN).toBe('false')
     expect(admin.env.DSH_TENANT_ROOT).toBe(managed.workspacesRoot)
-    expect(member.env.DSH_MODEL_ROUTING_FILE).toBe(join('/state', 'model-routing.json'))
-    expect(member.env.DSH_CONVERSATION_SELECTION_FILE).toBe(join('/state', 'conversation-model-selection.json'))
-    expect(member.env.DSH_QIANWEN_KEY_FILE).toBe(join('/state', '.qianwen-api-key'))
+    expect(member.env.DSH_MODEL_ROUTING_FILE).toBe(join(stateDir, 'model-routing.json'))
+    expect(member.env.DSH_CONVERSATION_SELECTION_FILE).toBe(join(stateDir, 'conversation-model-selection.json'))
+    expect(member.env.DSH_QIANWEN_KEY_FILE).toBe(join(stateDir, '.qianwen-api-key'))
   })
 
   it('pins the collector database for tenant delivery and treats a changed path as stale', () => {

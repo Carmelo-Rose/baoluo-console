@@ -119,9 +119,9 @@ it('does not inherit analytics or quota overrides or grant another finance home 
   try {
     const old = supervisor['selectedHome']('alice')
     const before = launch(old, 'finance')
-    writeUser(otherPrincipal, 'finance')
+    writeUser('finance', otherPrincipal)
     expect(() => launch(old, 'finance')).toThrow(/home changed/u)
-    writeUser(otherPrincipal, 'member')
+    writeUser('member', otherPrincipal)
     const ordinary = launch(supervisor['selectedHome']('alice'), 'member')
     writeFileSync(config.usersFile, 'users:\n  - name: alice\n    role: member\n')
     const legacy = launch(supervisor['selectedHome']('alice'), 'member')

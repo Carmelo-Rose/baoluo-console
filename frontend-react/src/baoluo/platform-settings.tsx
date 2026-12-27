@@ -38,7 +38,7 @@ import type {
   ModelProvider,
   ReasoningEffort,
   Settings,
-} from '../../../frontend/src/types'
+} from '../../../shared/baoluo/types'
 import {
   isReasoningEffort,
   maskSavedSecret,

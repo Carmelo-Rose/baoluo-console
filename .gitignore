@@ -11,9 +11,6 @@ agent.yaml
 *.bak-*
 agent/backup-20260802/
 .claude/settings.local.json
-frontend/node_modules/
-frontend/coverage/
-frontend/.vite/
 .venv/
 .env
 .env.*
@@ -24,4 +21,3 @@ lab-data/
 .lab-check/
 console/projects.yaml
 console/tasks.yaml
-frontend/evidence/

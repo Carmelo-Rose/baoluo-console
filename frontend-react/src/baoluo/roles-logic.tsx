@@ -1,4 +1,4 @@
-import type { Entitlements, Role, RolesData } from '../../../frontend/src/types'
+import type { Entitlements, Role, RolesData } from '../../../shared/baoluo/types'
 
 export const layerNames: Record<string, string> = {
   shared: '共享配置',

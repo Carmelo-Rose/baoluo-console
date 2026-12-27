@@ -6,10 +6,10 @@
 
 - 核对检出目录 HEAD 与完整预期 SHA，可选通过配置的 Git remote 查询精确 ref。若工作树有任何未提交/未跟踪变更则失败。
 - 核实 React 源码包含模型、用量和存储页面实现，并在 React 构建文件中寻找页面锚点文本。锚点存在只证明静态产物含有相应 UI 文字，不证明交互行为正确。
-- 检查 Console `web/index.html` 指向 `/static/react/`，旧 Vue 的 `arco/index.html` 与 `release-viewer/index.html` 都存在。
+- 检查 Console `web/index.html` 指向 `/static/react/`，`web/arco/` 不存在，且 `release-viewer/index.html` 存在。
 - 给 `--build-root` 与 `--target-root` 时，逐个比较构建目录与目标目录 `react/` 文件集合和 SHA-256。会报告缺文件、额外文件和不同哈希，可发现陈旧资源。
 - 可对独立目录的 `gateway/dist/bin.js`、Console Python 源文件、启动包装和配置文件提供明确文件配对。只记录源、目标路径、文件大小和 SHA-256，不读出配置内容，不列凭据。
-- 可选 HTTP 核验 `/`、`/vue`、release-viewer 页面和传入的 API 路径。API 的 404、410、连接失败会失败。401 和 403 表示路由存在，但不代表登录或业务调用成功。`--http-asset` 比较真实响应体和本地构建文件 SHA-256，能抓出磁盘已更新、实际 HTTP 仍回旧资源的情况。通过新旧进程路由差异的 API path 或 `--http-expect` 非敏感标记，可以发现首页更新但 Python 进程仍运行旧代码的情况。
+- 可选 HTTP 核验 `/`、旧 Vue 的 `/vue` 与 `/static/arco/`、release-viewer 页面和传入的 API 路径。`HTTP Vue absent` 仅在两个旧路径均返回 404 或 410 时通过。API 的 404、410、连接失败会失败。401 和 403 表示路由存在，但不代表登录或业务调用成功。`--http-asset` 比较真实响应体和本地构建文件 SHA-256，能抓出磁盘已更新、实际 HTTP 仍回旧资源的情况。通过新旧进程路由差异的 API path 或 `--http-expect` 非敏感标记，可以发现首页更新但 Python 进程仍运行旧代码的情况。
 
 ## 用法
 

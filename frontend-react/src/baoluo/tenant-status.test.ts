@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Member, Tenant } from '../../../frontend/src/types'
+import type { Member, Tenant } from '../../../shared/baoluo/types'
 import {
   summarizeTenantStatus,
   tenantMatchesStatus,

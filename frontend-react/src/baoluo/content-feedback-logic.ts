@@ -1,5 +1,5 @@
-import type { FeedbackItem, FeedbackTally } from '../../../frontend/src/types'
-import { download, toCsv, toJsonl } from '../../../frontend/src/feedback'
+import type { FeedbackItem, FeedbackTally } from '../../../shared/baoluo/types'
+import { download, toCsv, toJsonl } from '../../../shared/baoluo/feedback'
 
 export { download, toCsv, toJsonl }
 

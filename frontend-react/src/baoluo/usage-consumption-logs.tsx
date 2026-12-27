@@ -35,7 +35,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { StatusTag } from '@/components/status-tag'
 import { DataPagination } from '@/components/data-pagination'
 import { useClientPagination } from '@/hooks/use-client-pagination'
-import type { GrsaiLogRow, GrsaiLogsResponse } from '../../../frontend/src/types'
+import type { GrsaiLogRow, GrsaiLogsResponse } from '../../../shared/baoluo/types'
 import { categoryLabel, formatCredits, formatYuanRef } from './grsai-logic'
 import {
   LOG_PAGE_SIZES,

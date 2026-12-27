@@ -10,7 +10,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import type { Entitlements, Role, RolesData } from '../../../frontend/src/types'
+import type { Entitlements, Role, RolesData } from '../../../shared/baoluo/types'
 import { sourceLabel } from './roles-logic'
 import {
   featureEnabled,

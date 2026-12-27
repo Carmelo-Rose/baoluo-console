@@ -65,6 +65,11 @@ def read_text(path: Path) -> str:
         return ""
 
 
+def legacy_absent(web: Path) -> bool:
+    retired = ("arco", "app.js", "views", "ui", "api.js", "ws.js", "baoluo.css", "style.css")
+    return web.is_dir() and all(not (web / name).exists() for name in retired)
+
+
 def source_feature_checks(repo: Path, web_root: Path, build_root: Path) -> list[dict[str, str]]:
     checks: list[dict[str, str]] = []
     react = repo / "frontend-react" / "src"
@@ -100,10 +105,11 @@ def source_feature_checks(repo: Path, web_root: Path, build_root: Path) -> list[
                        and bool(re.search(r"src=[\"']/static/react/", html)))
     checks.append(check("Console root index selects React", "PASS" if points_to_react else ("FAIL" if index.exists() else "UNKNOWN"),
                         "root HTML references /static/react assets" if points_to_react else ("root HTML does not reference /static/react" if index.exists() else "root index unavailable")))
-    for label, folder in (("Vue fallback", "arco"), ("release-viewer", "release-viewer")):
-        p = web_root / folder / "index.html"
-        checks.append(check(label + " retained", "PASS" if p.is_file() else ("FAIL" if web_root.exists() else "UNKNOWN"),
-                            rel(p, repo) if p.is_file() else "index.html missing"))
+    checks.append(check("React-only source", "PASS" if legacy_absent(web_root) else "FAIL",
+                        "Check for retired static files in source"))
+    viewer = web_root / "release-viewer" / "index.html"
+    checks.append(check("release-viewer retained", "PASS" if viewer.is_file() else ("FAIL" if web_root.exists() else "UNKNOWN"),
+                        rel(viewer, repo) if viewer.is_file() else "index.html missing"))
     return checks
 
 
@@ -159,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--remote-ref", default="refs/heads/main")
     parser.add_argument("--web-root", type=Path, help="Console web root, default REPO/console/web")
     parser.add_argument("--build-root", type=Path, help="React build directory, default REPO/console/web/react")
-    parser.add_argument("--target-root", type=Path, help="deployed Console static root, containing react/, arco/, release-viewer/")
+    parser.add_argument("--target-root", type=Path, help="deployed Console static root, containing react/ and release-viewer/ without arco/")
     parser.add_argument("--base-url", help="optional already-running Console origin, e.g. http://127.0.0.1:8090")
     parser.add_argument("--api-path", action="append", default=[], help="required API path to probe, repeatable; 404 is FAIL")
     parser.add_argument("--http-asset", action="append", default=[], metavar="URL_PATH=LOCAL_FILE",
@@ -227,10 +233,12 @@ def main(argv: list[str] | None = None) -> int:
                                   "target_path": str(target_path) if name in target else None,
                                   "target_sha256": target.get(name),
                                   "size": source_path.stat().st_size if name in built else None})
-            for label, folder in (("deployed Vue fallback", "arco"), ("deployed release-viewer", "release-viewer")):
-                expected = file_tree(web_root / folder)
-                okay = "index.html" in expected and expected == file_tree(target_root / folder)
-                checks.append(check(label, "PASS" if okay else "FAIL", "tree matches" if okay else "tree differs"))
+            deployed_vue_absent = legacy_absent(target_root) and legacy_absent(web_root)
+            checks.append(check("deployed Vue absent", "PASS" if deployed_vue_absent else "FAIL",
+                                "legacy Vue static directory is absent" if deployed_vue_absent else "legacy Vue static directory remains"))
+            expected = file_tree(web_root / "release-viewer")
+            okay = "index.html" in expected and expected == file_tree(target_root / "release-viewer")
+            checks.append(check("deployed release-viewer", "PASS" if okay else "FAIL", "tree matches" if okay else "tree differs"))
             src_app = console_digest(repo / "console/app")
             dst_app = console_digest(target_root.parent / "app")
             checks.append(check("Console Python files", "PASS" if src_app == dst_app else "FAIL",
@@ -266,12 +274,20 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.base_url:
             origin = args.base_url.rstrip("/")
-            for label, path, marker in (("HTTP React root", "/", "/static/react/"), ("HTTP Vue fallback", "/vue", "/static/arco/"),
+            vue_absent = True
+            vue_statuses = []
+            for path in ("/vue", "/static/arco/", "/static/arco/index.html", "/static/app.js"):
+                status, _ = http_status(origin + path, args.timeout)
+                vue_statuses.append(status)
+                vue_absent = vue_absent and status in (404, 410)
+            checks.append(check("HTTP Vue absent", "PASS" if vue_absent else "FAIL",
+                                "legacy entry and static path return 404 or 410" if vue_absent else f"legacy path statuses {vue_statuses}"))
+            for label, path, marker in (("HTTP React root", "/", "/static/react/"),
                                         ("HTTP release-viewer", "/static/release-viewer/index.html", None)):
                 headers = {}
                 status, body = http_status(origin + path, args.timeout, headers)
                 text_body = body.decode("utf-8", "replace")
-                expected = {"/": build_root / "index.html", "/vue": web_root / "arco/index.html",
+                expected = {"/": build_root / "index.html",
                             "/static/release-viewer/index.html": web_root / "release-viewer/index.html"}[path]
                 okay = (status == 200 and (marker is None or marker in text_body) and expected.is_file()
                         and hashlib.sha256(body).hexdigest() == sha256(expected))

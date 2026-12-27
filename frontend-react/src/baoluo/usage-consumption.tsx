@@ -61,7 +61,7 @@ import type {
   GrsaiStats,
   GrsaiStatus,
   GrsaiTokenStatus,
-} from '../../../frontend/src/types'
+} from '../../../shared/baoluo/types'
 import {
   bindingLabel,
   categoryLabel,

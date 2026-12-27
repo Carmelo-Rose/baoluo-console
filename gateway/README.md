@@ -1,5 +1,9 @@
 # Baoluo Gateway
 
+## Windows 构建发布包
+
+`scripts/pack-deployment-bundle.mjs` 使用 GNU tar 和 gzip 固定归档顺序、时间与权限。在 Windows 上，打包脚本先用 `git --exec-path` 定位 Git for Windows 随附的两项工具。未找到完整工具对时，使用 PATH 里的 GNU 工具。系统自带的 tar 可以读取输入包，无法完成要求固定排序的输出。脚本不修改系统 PATH。
+
 ## Windows 后台启动与计划停机
 
 让 ConsoleAgent 从网关安装目录后台执行 `run-gateway.cmd`。在计划发布或重启前，使用相同的 Node、运行环境和明确指定的 `DSH_GATEWAY_DATA` 运行 `node dist/bin.js stop`。可将 [stop-gateway.cmd](stop-gateway.cmd) 配为该项目的停止命令，参数为该数据目录的绝对路径。该操作仅请求当前实例停止，不拉起新实例。等待原进程退出、监听端口释放后再切换。停止失败时检查日志，不要直接删除锁或批量清除租户记录。
@@ -82,6 +86,12 @@ Image2 内置普通成员和共享策略恢复 GPT Image 2.5 标准档，分别�
 当前租户仍共用 Windows 账号，未增加操作系统账号隔离。上线与回滚只替换程序、启动入口和部署配置，不能恢复旧业务数据覆盖新的用户、设置或租户会话。
 
 ## 视频复刻待办
+
+视频复刻演示随当前登录账号的权限显示。网关同时检查视频生成功能已启用、
+服务已配置，以及该账号当前具有视频复刻提交权限。仅有操作员权限不会显示演示。
+`/__gw/release-features` 在满足条件时返回 `video-remake`。演示视频和封面经网关
+代理时使用相同判断，支持 GET、HEAD 和 Range。权限不可读取、会话失效或权限撤销时
+拒绝访问。受保护媒体使用 `private, no-store`，避免切换账号后复用缓存。
 
 启用示例配置中的 videoRemake，并使用包含 @deepseek-ai/dsh-video-remake 的配套 DSH 运行时。submitterRoles 按用户当前有效角色授权，submitters 可额外指定登录名；角色变更后，提交接口立即按新角色判断，已运行的租户后端须重启后显示新角色的入口。旧账号无需更换登录标识。operators 填写负责人登录名；Jalen 工作区投递仍须填写负责人的 sessionPrincipalId。提交账号只能写入自己的任务。负责人登录后打开 /video-remake/inbox，核对材料、领取任务、下载素材并复制任务说明，再到本机 Codex 手动启动。
 

@@ -1,10 +1,10 @@
-/** Platform consumption helpers for the React console. No Vue coupling. */
+/** Platform consumption helpers for the React console. */
 import type {
   GrsaiDayRow,
   GrsaiStats,
   GrsaiTokenStatus,
   Member,
-} from '../../../frontend/src/types'
+} from '../../../shared/baoluo/types'
 import { dayOf } from './usage-logic'
 
 export const GRSAI_MAX_SPAN_DAYS = 366

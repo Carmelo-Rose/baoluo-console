@@ -56,7 +56,6 @@ import {
 import {
   Sidebar,
   SidebarContent,
-  SidebarFooter,
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
@@ -323,17 +322,6 @@ export function Workspace() {
             <NavGroup key={group.title || 'pinned'} {...group} />
           ))}
         </SidebarContent>
-        <SidebarFooter>
-          <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton asChild tooltip='旧版入口'>
-                <a href='/vue'>
-                  <span className='text-xs text-muted-foreground'>旧版入口</span>
-                </a>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarFooter>
         <SidebarRail />
       </Sidebar>
       <SidebarInset className='@container/content min-w-0'>

@@ -3,7 +3,7 @@ import type {
   Entitlements,
   Feature,
   Role,
-} from '../../../frontend/src/types'
+} from '../../../shared/baoluo/types'
 
 const FEATURE_GROUPS = [
   { id: 'chip', title: '对话框工具' },

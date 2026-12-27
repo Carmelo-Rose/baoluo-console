@@ -233,7 +233,7 @@ export function ModelPage() {
     switchingDisabled || (environment === 'production' && !modelRevision)
   const publishDisabled = publishBlocked(environment, unsaved, editingDisabled)
   const configuredSelection = selectionModelsFromCatalog(providers)
-  const selectionCandidates = useMemo(() => {
+  const selectionCandidates = (() => {
     const routes = new Map<string, ModelRoute>()
     const add = (route: ModelRoute | null | undefined) => {
       if (route) routes.set(encodeRoute(route), route)
@@ -251,12 +251,7 @@ export function ModelPage() {
       add(selectionData?.quotaDefaults?.fallbackModel)
     }
     return [...routes.values()]
-  }, [
-    configuredSelection,
-    selectionData?.fallbackModel,
-    selectionData?.quotaDefaults?.fallbackModel,
-    selectionDraft,
-  ])
+  })()
   const selectionDirty =
     !!selectionDraft &&
     JSON.stringify(policySelectionPayload(selectionDraft)) !== selectionOriginal

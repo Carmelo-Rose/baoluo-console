@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api } from '@/baoluo/core'
+import { api, ApiError } from '@/baoluo/core'
 import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -11,6 +11,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { conflictRefreshMessage, isConflictStatus } from './platform-logic'
 import {
   storageAreas,
   confirmedStorageActions,
@@ -93,22 +94,47 @@ function requestId() {
 }
 
 function PreviewProgressCards({ snapshot }: { snapshot: StorageSnapshot }) {
+  const cache = snapshot.previewCache
+  const noQuota =
+    cache?.maintenanceStatus === 'no-quota' ||
+    snapshot.config.publicQuotaBytes === 0 ||
+    snapshot.config.redisMaxBytes === 0
   return (
     <Card>
       <CardHeader>
         <CardTitle>商品套图预热</CardTitle>
         <CardDescription>
-          扫描数据取自当前或最近一轮任务。下方仅统计本次服务启动后的图片缓存请求。
+          扫描进度只反映本地预览。Redis 在线且额度充足时，系统会定期续期并补回缺失的图片。命中数只统计本次服务启动后的用户读图请求。
         </CardDescription>
+        {noQuota && (
+          <p className='text-sm text-destructive'>
+            公共缓存额度为 0，已暂停图片缓存。调高额度后会自动补回。
+          </p>
+        )}
         <div className='flex flex-wrap gap-x-6 gap-y-1 pt-2 text-sm tabular-nums'>
           <span>
-            Redis 公共命中 {storageMetric(snapshot.previewCache?.publicHits)}
+            Redis 公共命中 {storageMetric(cache?.publicHits)}
           </span>
           <span>
-            租户命中 {storageMetric(snapshot.previewCache?.tenantHits)}
+            租户命中 {storageMetric(cache?.tenantHits)}
           </span>
-          <span>未命中 {storageMetric(snapshot.previewCache?.misses)}</span>
+          <span>未命中 {storageMetric(cache?.misses)}</span>
         </div>
+        {cache?.tracked != null && (
+          <div className='flex flex-wrap gap-x-6 gap-y-1 text-sm tabular-nums text-muted-foreground'>
+            <span>纳入维护 {storageMetric(cache.tracked)} 张</span>
+            <span>累计续期 {storageMetric(cache.renewed)} 次</span>
+            <span>累计补回 {storageMetric(cache.refilled)} 次</span>
+            <span>累计暂缓 {storageMetric(cache.deferred)} 次</span>
+            <span>
+              {snapshot.overview.redis === 'offline'
+                ? 'Redis 离线，等待恢复'
+                : cache.lastMaintenanceAt
+                ? '最近维护 ' + storageTime(cache.lastMaintenanceAt)
+                : '暂无维护记录'}
+            </span>
+          </div>
+        )}
       </CardHeader>
       <CardContent className='grid gap-4 lg:grid-cols-2'>
         {(['cover', 'gallery'] as const).map((id) => {
@@ -120,7 +146,7 @@ function PreviewProgressCards({ snapshot }: { snapshot: StorageSnapshot }) {
                   {id === 'cover' ? '货号封面' : '图库缩略图和展示图'}
                 </h3>
                 <span className='text-sm text-muted-foreground'>
-                  {storageLabel(row?.status)}
+                  {row?.status === 'completed' ? '扫描完成' : storageLabel(row?.status)}
                 </span>
               </div>
               {!row ? (
@@ -170,7 +196,7 @@ function PreviewProgressCards({ snapshot }: { snapshot: StorageSnapshot }) {
 export function StoragePage() {
   const [snapshot, setSnapshot] = useState<StorageSnapshot | null>(null)
   const [area, setArea] = useState<StorageArea>('运行概览')
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [config, setConfig] = useState<StorageConfig>(emptyConfig)
@@ -185,10 +211,11 @@ export function StoragePage() {
   const revision = useRef<string | null>(null)
   const generation = useRef(0)
   const suspended = configDirty || !!confirm || !!quotaTenant || busy
-  const load = useCallback(async (spinner = true) => {
+  const invalidateLoad = useCallback(() => {
+    generation.current++
+  }, [])
+  const load = useCallback(async (discardDraft = false) => {
     const ticket = ++generation.current
-    if (spinner) setLoading(true)
-    setError('')
     try {
       let tag: string | null = null
       const data = await api<StorageSnapshot>('/api/baoluo/storage', {
@@ -200,6 +227,8 @@ export function StoragePage() {
       revision.current = tag
       setSnapshot(data)
       setConfig(data.config)
+      setError('')
+      if (discardDraft) setConfigDirty(false)
     } catch (cause) {
       if (generation.current !== ticket) return
       revision.current = null
@@ -216,13 +245,13 @@ export function StoragePage() {
         ['运行概览', '公共索引', '数据迁移', '缓存管理'].includes(area) &&
         !document.hidden
       )
-        void load(false)
+        void load()
     }, 15000)
     return () => {
-      generation.current++
+      invalidateLoad()
       window.clearInterval(timer)
     }
-  }, [area, load, suspended])
+  }, [area, invalidateLoad, load, suspended])
   const tenantRows = useMemo(
     () =>
       (snapshot?.tenants ?? []).filter((row) =>
@@ -281,16 +310,24 @@ export function StoragePage() {
       toast.success(
         `请求已受理${result.status ? ` · ${result.status}` : ''}${result.taskId ? ` · 任务 ${result.taskId}` : ''}`
       )
-      if (request.action === 'config.update') setConfigDirty(false)
+      if (request.action === 'config.update') {
+        revision.current = null
+        setConfigDirty(false)
+      }
     } catch (cause) {
-      setError(errorText(cause))
-      toast.error(errorText(cause))
+      const conflict = cause instanceof ApiError && isConflictStatus(cause.status)
+      if (conflict) revision.current = null
+      const message = conflict ? conflictRefreshMessage() : errorText(cause)
+      setError(message)
+      toast.error(message)
     } finally {
       setBusy(false)
       setConfirm(null)
     }
   }
   function setConfigValue(key: keyof StorageConfig, value: string | boolean) {
+    invalidateLoad()
+    setLoading(false)
     setConfig((current) => ({
       ...current,
       [key]:
@@ -390,8 +427,9 @@ export function StoragePage() {
               !window.confirm('刷新会丢弃未保存的存储配置修改。继续吗？')
             )
               return
-            setConfigDirty(false)
-            if (!configDirty) void load()
+            setLoading(true)
+            setError('')
+            void load(configDirty)
           }}
         >
           <RefreshCw className={loading ? 'animate-spin' : ''} />
@@ -945,6 +983,7 @@ export function StoragePage() {
                   {field.kind === 'boolean' ? (
                     <input
                       type='checkbox'
+                      disabled={busy || loading}
                       checked={config.watch}
                       onChange={(event) =>
                         setConfigValue('watch', event.target.checked)
@@ -954,6 +993,7 @@ export function StoragePage() {
                   ) : (
                     <Input
                       type={field.kind === 'text' ? 'text' : 'number'}
+                      disabled={busy || loading}
                       min={0}
                       max={field.key === 'redisPort' ? 65535 : undefined}
                       value={config[field.key] as string | number}

@@ -1,6 +1,6 @@
 /**
  * Tenant usage aggregation for the React console.
- * Ported from the Vue helper and kept free of Vue/UI coupling.
+ * Kept independent of UI components.
  * All figures come from `/api/usage` daily buckets (Asia/Shanghai).
  */
 import type {
@@ -8,7 +8,7 @@ import type {
   UsageCounters,
   UsageReportData,
   UsageTenant,
-} from '../../../frontend/src/types'
+} from '../../../shared/baoluo/types'
 
 const DAY_MS = 86_400_000
 const SHANGHAI_OFFSET_MS = 8 * 3_600_000

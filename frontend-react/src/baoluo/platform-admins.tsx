@@ -41,8 +41,8 @@ import {
 } from '@/components/ui/table'
 import { PageHeader } from '@/components/page-header'
 import { StatusTag } from '@/components/status-tag'
-import { menuCatalog as sharedMenus } from '../../../frontend/src/menu-layout'
-import type { Admin } from '../../../frontend/src/types'
+import { menuCatalog as sharedMenus } from '../../../shared/baoluo/menu-layout'
+import type { Admin } from '../../../shared/baoluo/types'
 import {
   canDisableAdmin,
   menusLabel,

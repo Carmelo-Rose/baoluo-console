@@ -58,7 +58,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DataPagination } from '@/components/data-pagination'
 import { PageHeader } from '@/components/page-header'
 import { StatusTag } from '@/components/status-tag'
-import type { UsageReportData } from '../../../frontend/src/types'
+import type { UsageReportData } from '../../../shared/baoluo/types'
 import {
   USAGE_MEMBERS_TABLE_SCROLL,
   USAGE_RANK_TABLE_SCROLL,

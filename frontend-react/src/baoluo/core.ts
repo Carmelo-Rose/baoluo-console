@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useSyncExternalStore } from 'react'
-import { api, send, ApiError } from '../../../frontend/src/api'
+import { api, send, ApiError } from '../../../shared/baoluo/api'
 import { archiveFromRoute } from './member-drawer-nav'
 import type {
   Host,
@@ -11,7 +11,7 @@ import type {
   AuditEntry,
   Operation,
   UsageResponse,
-} from '../../../frontend/src/types'
+} from '../../../shared/baoluo/types'
 
 export { api, send, ApiError }
 

@@ -50,7 +50,7 @@ import type {
   Entitlements,
   Role,
   RolesData,
-} from '../../../frontend/src/types'
+} from '../../../shared/baoluo/types'
 import { displayRoleName } from './role-labels'
 import { MemberDrawer, MemberStatusTag } from './members-drawer'
 import { clearMemberDrawerQuery, memberDrawerQuery } from './member-drawer-nav'

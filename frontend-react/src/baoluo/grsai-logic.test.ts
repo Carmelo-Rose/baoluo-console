@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { GrsaiStats, GrsaiTokenStatus } from '../../../frontend/src/types'
+import type { GrsaiStats, GrsaiTokenStatus } from '../../../shared/baoluo/types'
 import {
   bindingDraft,
   bindingLabel,

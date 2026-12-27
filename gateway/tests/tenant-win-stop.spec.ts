@@ -520,44 +520,55 @@ describe('tenant runner graceful stop', () => {
       DSH_RUNNER_STOP_WAIT_MS: '200',
       FAKE_DSH_MARKER: marker,
       FAKE_DSH_MODE: 'hang',
-      PATH: installTaskkill(root),
+      ...(process.platform === 'win32' ? {} : { PATH: installTaskkill(root) }),
     })
     await markerText(marker, /^pid /m)
     const reported = nextMessage(child)
     sendStop(child)
-    expect(await reported).toMatchObject({ type: 'tenant-tree-exit', ok: true, graceful: false })
+    expect(await reported).toMatchObject({ type: 'tenant-tree-exit', ok: process.platform !== 'win32', graceful: false })
     const text = readFileSync(marker, 'utf8')
     const pid = /^pid (\d+)$/m.exec(text)?.[1]
     expect(pid).toMatch(/^\d+$/u)
-    expect(readFileSync(log, 'utf8')).toContain(`/PID ${pid ?? ''} /T /F`)
+    if (process.platform !== 'win32') expect(readFileSync(log, 'utf8')).toContain(`/PID ${pid ?? ''} /T /F`)
     expect(text).toContain('drain graceful-stop')
     expect(text).not.toMatch(/^sigterm$/m)
-    expect(() => { process.kill(Number(pid), 0) }).toThrow()
+    await expect.poll(() => { try { process.kill(Number(pid), 0); return false } catch { return true } }).toBe(true)
   })
 
-  it('keeps the POSIX signal path and reports a graceful SIGTERM exit', async () => {
+  it(`reports a graceful exit through the native ${process.platform === 'win32' ? 'IPC' : 'POSIX signal'} path`, async () => {
     const root = rootDir()
     const { script, marker } = writeFake(root)
-    const child = spawnRunner(script, { FAKE_DSH_MARKER: marker, FAKE_DSH_DRAIN_MS: '20' })
+    const child = spawnRunner(script, { FAKE_DSH_MARKER: marker, FAKE_DSH_DRAIN_MS: '20', ...(process.platform === 'win32' ? { DSH_RUNNER_PLATFORM: 'win32' } : {}) })
     await markerText(marker, /^pid /m)
     const reported = nextMessage(child)
-    child.kill('SIGTERM')
-    expect(await reported).toEqual({ type: 'tenant-tree-exit', ok: true, code: 0, graceful: true })
+    if (process.platform === 'win32') sendStop(child)
+    else child.kill('SIGTERM')
+    expect(await reported).toEqual({ type: 'tenant-tree-exit', ok: true, code: 0, graceful: true, ...(process.platform === 'win32' ? { scope: 'win32-job-v1' } : {}) })
     const text = readFileSync(marker, 'utf8')
-    expect(text).toContain('ipc undefined')
-    expect(text).toMatch(/^sigterm$/m)
-    expect(text).not.toContain('dsh-graceful-stop')
+    if (process.platform === 'win32') {
+      expect(text).toContain('ipc 1')
+      expect(text).toContain('drain graceful-stop')
+      expect(text).not.toMatch(/^sigterm$/m)
+    } else {
+      expect(text).toContain('ipc undefined')
+      expect(text).toMatch(/^sigterm$/m)
+      expect(text).not.toContain('dsh-graceful-stop')
+    }
   })
 
-  it('treats POSIX disconnect as the same SIGTERM stop', async () => {
+  it('treats parent disconnect as a graceful stop on the native platform', async () => {
     const root = rootDir()
     const { script, marker } = writeFake(root)
-    const child = spawnRunner(script, { FAKE_DSH_MARKER: marker })
+    const child = spawnRunner(script, { FAKE_DSH_MARKER: marker, ...(process.platform === 'win32' ? { DSH_RUNNER_PLATFORM: 'win32' } : {}) })
     await markerText(marker, /^pid /m)
     const exited = exitCode(child)
     child.disconnect()
     expect(await exited).toBe(0)
-    expect(await markerText(marker, /^sigterm$/m)).not.toContain('dsh-graceful-stop')
+    if (process.platform === 'win32') {
+      expect(await markerText(marker, /drain graceful-stop/u)).not.toMatch(/^sigterm$/m)
+    } else {
+      expect(await markerText(marker, /^sigterm$/m)).not.toContain('dsh-graceful-stop')
+    }
   })
 })
 
@@ -741,7 +752,7 @@ describe('supervisor with a real runner', () => {
     const { script, marker } = writeFake(root)
     process.env.FAKE_DSH_MARKER = marker
     process.env.FAKE_DSH_MODE = 'hang'
-    process.env.PATH = installTaskkill(root)
+    if (process.platform !== 'win32') process.env.PATH = installTaskkill(root)
     setSupervisorPlatformForTests('win32')
     setRunnerStopWaitForTests(200)
     const config = deployment(root, script)
@@ -759,7 +770,10 @@ describe('supervisor with a real runner', () => {
     const text = readFileSync(marker, 'utf8')
     expect(text).toContain('drain graceful-stop')
     expect(text).not.toMatch(/^sigterm$/m)
-    expect(readFileSync(join(root, 'taskkill.log'), 'utf8')).toMatch(/\/T \/F/u)
+    const pid = Number(/^pid (\d+)$/m.exec(text)?.[1])
+    expect(pid).toBeGreaterThan(0)
+    await expect.poll(() => { try { process.kill(pid, 0); return false } catch { return true } }).toBe(true)
+    if (process.platform !== 'win32') expect(readFileSync(join(root, 'taskkill.log'), 'utf8')).toMatch(/\/T \/F/u)
   }, 15_000)
 })
 
@@ -1122,7 +1136,7 @@ describe('real runner exit generations', () => {
   }, 15_000)
 
   for (const platform of ['win32', 'linux'] as const) {
-    it(`restart then delete on a real ${platform} runner waits out the current dsh`, async () => {
+    it(`restart then delete on the ${platform === 'win32' ? 'Windows' : process.platform} runner waits out the current dsh`, async () => {
       const started = await boot(platform === 'win32' ? 'win32' : undefined, '400')
       await started.pool.ensureReady('nils')
       const first = pids(started.marker).at(-1)
@@ -1143,7 +1157,7 @@ describe('real runner exit generations', () => {
       expect(existsSync(started.home)).toBe(false)
       const text = readFileSync(started.marker, 'utf8')
       expect(text).toMatch(new RegExp(`pid ${second ?? ''}\\n[\\s\\S]*\\nexit`))
-      if (platform === 'win32') expect(text).not.toMatch(/^sigterm$/m)
+      if (platform === 'win32' || process.platform === 'win32') expect(text).not.toMatch(/^sigterm$/m)
       else expect(text).toMatch(/^sigterm$/m)
     }, 15_000)
   }

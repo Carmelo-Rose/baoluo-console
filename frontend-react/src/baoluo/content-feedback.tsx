@@ -29,14 +29,14 @@ import type {
   FeedbackReport,
   FeedbackStatus,
   FeedbackTally,
-} from '../../../frontend/src/types'
+} from '../../../shared/baoluo/types'
 import {
   FEEDBACK_CATEGORIES as categories,
   FEEDBACK_STATUSES,
   categoryLabel as category,
   feedbackImageSource,
   verdictLabel as verdict,
-} from '../../../frontend/src/feedback'
+} from '../../../shared/baoluo/feedback'
 import { ApiError, api, send } from './core'
 import { dateTime, useRead } from './content-data'
 import {

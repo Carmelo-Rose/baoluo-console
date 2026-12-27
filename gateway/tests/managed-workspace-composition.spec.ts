@@ -35,6 +35,7 @@ describe('LAN managed Workspace composition', () => {
       '@deepseek-ai/dsh-client-ui-gateway-account',
       '@deepseek-ai/dsh-experimental-luopan-report',
       '@deepseek-ai/dsh-experimental-ui-luopan-report',
+      '@deepseek-ai/dsh-tool-invoice-tracking/access',
       '@deepseek-ai/dsh-experimental-luopan-report/picks-access',
       '@deepseek-ai/dsh-experimental-feedback-ledger',
       '@deepseek-ai/dsh-entitlement-policy',

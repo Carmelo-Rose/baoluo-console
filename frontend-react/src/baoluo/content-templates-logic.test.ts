@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ProductTemplateUsage } from '../../../frontend/src/types'
+import type { ProductTemplateUsage } from '../../../shared/baoluo/types'
 import {
   catalogStatusLabel,
   filterCatalogRows,

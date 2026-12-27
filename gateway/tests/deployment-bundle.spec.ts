@@ -26,9 +26,10 @@ function tarball(dir: string, name: string, packedVersion: string, fileName = `$
   const stage = mkdtempSync(join(tmpdir(), 'pkg-'))
   mkdirSync(join(stage, 'package'))
   writeFileSync(join(stage, 'package/package.json'), `${JSON.stringify({ name, version: packedVersion, ...extra })}\n`)
-  const packed = spawnSync('tar', ['-czf', join(dir, fileName), 'package'], { cwd: stage })
+  const packed = spawnSync('tar', ['-czf', '-', 'package'], { cwd: stage })
   rmSync(stage, { recursive: true, force: true })
   if (packed.status !== 0) throw new Error(packed.stderr.toString())
+  writeFileSync(join(dir, fileName), packed.stdout)
 }
 
 function fixture(mutate?: (layout: { root: string, tarballs: string, names: string[] }) => void) {
@@ -97,7 +98,8 @@ function archive(bytes: Buffer) {
 
 afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }) })
 
-describe('deployment bundle', () => {
+// Each fixture creates every deployment package in a separate process.
+describe('deployment bundle', { timeout: 30_000 }, () => {
   it('packs the same bytes twice and includes the pipelined packages', () => {
     const first = fixture()
     const second = fixture()
@@ -111,12 +113,12 @@ describe('deployment bundle', () => {
     const receipt = JSON.parse(packed.stdout)
     expect(receipt.tarball.sha256).toBe(createHash('sha256').update(left).digest('hex'))
     expect(receipt.version).toBe('1.0.3-bc.aaaaaaaaaaaa.dsh.bbbbbbbbbbbb')
-    const body = JSON.parse(spawnSync('tar', ['-xOzf', join(first, 'bundle.tgz'), 'package/package.json'], { encoding: 'utf8' }).stdout)
+    const body = JSON.parse(spawnSync('tar', ['-xOzf', '-', 'package/package.json'], { input: left, encoding: 'utf8' }).stdout)
     expect(Object.keys(body.dependencies)).toEqual(NAMES)
     expect(body.dependencies).toEqual(Object.fromEntries(NAMES.map(name => [name, version(name)])))
     expect(body.files).toEqual(['cordis.patch.yml'])
     expect(body.dsh.bundle.patch).toBe('./cordis.patch.yml')
-    expect(spawnSync('tar', ['-xOzf', join(first, 'bundle.tgz'), 'package/cordis.patch.yml'], { encoding: 'utf8' }).stdout).toBe('[]\n')
+    expect(spawnSync('tar', ['-xOzf', '-', 'package/cordis.patch.yml'], { input: left, encoding: 'utf8' }).stdout).toBe('[]\n')
     expect(Object.keys(receipt.packages)).toEqual(NAMES)
     const members = archive(left)
     expect(members.map(member => member.name)).toEqual(['package/', 'package/cordis.patch.yml', 'package/package.json'])
@@ -162,7 +164,8 @@ describe('deployment bundle', () => {
       rmSync(join(root, 'tarballs', `${name.replace('@', '').replace('/', '-')}-${version(name)}.tgz`))
       tarball(join(root, 'tarballs'), name, version(name), undefined, { os: ['darwin'] })
     }
-    const read = (file: string) => JSON.parse(spawnSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' }).stdout).dependencies
+    const read = (file: string) => JSON.parse(spawnSync('tar', ['-xOzf', '-', 'package/package.json'],
+      { input: readFileSync(file), encoding: 'utf8' }).stdout).dependencies
     const winRoot = fixture()
     stamp(winRoot)
     const win = pack(winRoot, ['--target', 'win32-x64'], {}, join(winRoot, 'win.tgz'))

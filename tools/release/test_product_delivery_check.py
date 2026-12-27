@@ -23,7 +23,7 @@ class DeliveryCheckerTests(unittest.TestCase):
             first = checker.file_tree(root)
             self.assertIn("index.html", first)
             self.assertEqual(64, len(first["index.html"]))
-            (root / "index.html").write_text("vue", encoding="utf-8")
+            (root / "index.html").write_text("changed", encoding="utf-8")
             self.assertNotEqual(first, checker.file_tree(root))
 
     def test_artifact_argument_keeps_windows_paths(self):

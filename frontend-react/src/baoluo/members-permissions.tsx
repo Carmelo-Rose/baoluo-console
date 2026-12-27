@@ -8,7 +8,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import type { Role, RolesData } from '../../../frontend/src/types'
+import type { Role, RolesData } from '../../../shared/baoluo/types'
 import { displayRoleName } from './role-labels'
 
 type Route = { provider: string; model: string }

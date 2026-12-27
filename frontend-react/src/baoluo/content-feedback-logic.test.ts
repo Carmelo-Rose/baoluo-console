@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { FeedbackItem } from '../../../frontend/src/types'
+import type { FeedbackItem } from '../../../shared/baoluo/types'
 import {
   beijingDayBound,
   buildFeedbackQuery,

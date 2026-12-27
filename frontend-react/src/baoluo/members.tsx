@@ -44,7 +44,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { PageHeader } from '@/components/page-header'
-import type { Member } from '../../../frontend/src/types'
+import type { Member } from '../../../shared/baoluo/types'
 import { MemberActionDialog, type ActionRequest } from './members-actions'
 import { MemberDrawer, MemberStatusTag } from './members-drawer'
 import { displayRoleName } from './role-labels'

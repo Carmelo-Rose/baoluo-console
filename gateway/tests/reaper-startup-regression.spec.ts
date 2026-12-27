@@ -20,7 +20,7 @@ class FakeBackend extends EventEmitter {
 
 it('does not reap a retry during startup even when its prior activity is stale', async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-gw-reaper-'))
-  writeFileSync(join(root, 'users.yaml'), 'users: []\n')
+  writeFileSync(join(root, 'users.yaml'), 'users:\n  - name: mzs\n    role: member\n    sessionPrincipalId: aaaaaaaa-abcd-4abc-8abc-aaaaaaaaaaa1\n')
   const config = {
     usersFile: join(root, 'users.yaml'), consoleStateFile: join(root, 'console-state.yaml'),
     consoleSettingsFile: join(root, 'console-settings.yaml'), publishedDir: join(root, 'published'),

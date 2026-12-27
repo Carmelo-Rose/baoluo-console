@@ -2,7 +2,7 @@ import type {
   Admin,
   ModelProvider,
   ReasoningEffort,
-} from '../../../frontend/src/types'
+} from '../../../shared/baoluo/types'
 
 export const ADMIN_USERNAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
 

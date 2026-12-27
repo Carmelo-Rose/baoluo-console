@@ -47,7 +47,7 @@ export default defineConfig(({ command, isPreview }) => {
       fs: {
         allow: [
           import.meta.dirname,
-          path.resolve(import.meta.dirname, '../frontend/src'),
+          path.resolve(import.meta.dirname, '../shared'),
         ],
       },
     },

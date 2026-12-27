@@ -27,7 +27,7 @@ import type {
   ProductTemplateUsageReport,
   ShelfNameRow,
   TemplateNameRow,
-} from '../../../frontend/src/types'
+} from '../../../shared/baoluo/types'
 import { dateTime, useRead } from './content-data'
 import { Panel } from '@/components/panel'
 import { ContentHead, Empty, GridTable, Metrics, Notice } from './content-ui'

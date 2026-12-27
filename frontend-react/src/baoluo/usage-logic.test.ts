@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { UsageDay, UsageReportData } from '../../../frontend/src/types'
+import type { UsageDay, UsageReportData } from '../../../shared/baoluo/types'
 import {
   categoryShare,
   compareDelta,

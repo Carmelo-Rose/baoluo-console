@@ -1,5 +1,5 @@
 /** Platform consumption log helpers. Query shape matches GET /api/grsai/logs. */
-import type { GrsaiLogRow } from '../../../frontend/src/types'
+import type { GrsaiLogRow } from '../../../shared/baoluo/types'
 import { presetDays } from './usage-logic'
 
 export const LOG_PAGE_SIZES = [20, 50, 100] as const

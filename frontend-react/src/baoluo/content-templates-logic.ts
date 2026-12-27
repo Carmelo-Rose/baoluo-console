@@ -1,4 +1,4 @@
-import type { ProductTemplateUsage } from '../../../frontend/src/types'
+import type { ProductTemplateUsage } from '../../../shared/baoluo/types'
 
 export type CatalogView = 'used' | 'all'
 

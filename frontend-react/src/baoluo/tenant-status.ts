@@ -1,4 +1,4 @@
-import type { Member, Tenant } from '../../../frontend/src/types'
+import type { Member, Tenant } from '../../../shared/baoluo/types'
 
 export type TenantSummary = {
   running: number

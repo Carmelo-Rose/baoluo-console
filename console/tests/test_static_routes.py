@@ -1,4 +1,4 @@
-"""双轨静态入口：React 默认首页、Vue 替补 /vue，以及静态资源 no-cache。"""
+"""React 静态入口、退役的 Vue 路径及静态资源 no-cache。"""
 from __future__ import annotations
 
 import atexit
@@ -52,32 +52,21 @@ class StaticRouteTests(unittest.TestCase):
             (WEB_DIR / "react" / "index.html").read_text(encoding="utf-8"),
         )
 
-    def test_vue_fallback_serves_arco_index(self) -> None:
-        response = self.client.get("/vue")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers.get("cache-control"), "no-cache")
-        self.assertIn("/static/arco/", response.text)
-        self.assertEqual(
-            response.text,
-            (WEB_DIR / "arco" / "index.html").read_text(encoding="utf-8"),
-        )
+    def test_vue_entry_and_static_tree_are_absent(self) -> None:
+        self.assertFalse((WEB_DIR / "arco").exists())
+        self.assertIn(self.client.get("/vue").status_code, (404, 410))
+        for path in ("/static/arco/", "/static/arco/index.html", "/static/app.js"):
+            self.assertIn(self.client.get(path).status_code, (404, 410), path)
 
     def test_static_assets_are_reachable(self) -> None:
         react_index = (WEB_DIR / "react" / "index.html").read_text(encoding="utf-8")
-        arco_index = (WEB_DIR / "arco" / "index.html").read_text(encoding="utf-8")
         react_asset = next(
             part.split('"')[0]
             for part in react_index.split("/static/react/")[1:]
             if part.split('"')[0]
         )
-        arco_asset = next(
-            part.split('"')[0]
-            for part in arco_index.split("/static/arco/")[1:]
-            if part.split('"')[0]
-        )
         for path in (
             f"/static/react/{react_asset}",
-            f"/static/arco/{arco_asset}",
             "/static/release-viewer/index.html",
         ):
             response = self.client.get(path)

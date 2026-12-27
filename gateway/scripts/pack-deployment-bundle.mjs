@@ -1,7 +1,7 @@
 /** Deterministic baoluo-deployment-bundle packer (WINDOWS-BUILD-CONTRACT §3). */
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import yaml from 'js-yaml'
@@ -11,6 +11,21 @@ const EXACT = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/
 const SHA = /^[0-9a-f]{40}$/
 const jsType = new yaml.Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: data => String(data) })
 const schema = yaml.JSON_SCHEMA.extend(jsType)
+
+// Windows' system tar reads package manifests but lacks the GNU flags used to
+// make a reproducible archive. Keep this choice local to the output commands.
+function archiveTools() {
+  if (process.platform === 'win32') {
+    const git = spawnSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true })
+    if (git.status === 0 && isAbsolute(git.stdout.trim())) {
+      const bin = resolve(git.stdout.trim(), '../../../usr/bin')
+      const tar = join(bin, 'tar.exe')
+      const gzip = join(bin, 'gzip.exe')
+      if (existsSync(tar) && existsSync(gzip)) return { tar, gzip }
+    }
+  }
+  return { tar: 'tar', gzip: 'gzip' }
+}
 
 export function packDeploymentBundle(options) {
   const epoch = process.env.SOURCE_DATE_EPOCH ?? ''
@@ -86,13 +101,14 @@ export function packDeploymentBundle(options) {
   writeFileSync(join(root, 'package.json'), packageJson)
   chmodSync(join(root, 'cordis.patch.yml'), 0o644)
   chmodSync(join(root, 'package.json'), 0o644)
-  const archived = spawnSync('tar', [
+  const { tar, gzip } = archiveTools()
+  const archived = spawnSync(tar, [
     '--sort=name', `--mtime=@${epoch}`, '--owner=0', '--group=0', '--numeric-owner', '--format=ustar',
     '-cf', '-', 'package',
   ], { cwd: stage })
-  if (archived.status !== 0) throw new Error(`tar failed: ${archived.stderr}`)
-  const gzipped = spawnSync('gzip', ['-n', '-9'], { input: archived.stdout })
-  if (gzipped.status !== 0) throw new Error(`gzip failed: ${gzipped.stderr}`)
+  if (archived.status !== 0) throw new Error(`GNU tar failed: ${archived.error ?? archived.stderr}`)
+  const gzipped = spawnSync(gzip, ['-n', '-9'], { input: archived.stdout })
+  if (gzipped.status !== 0) throw new Error(`gzip failed: ${gzipped.error ?? gzipped.stderr}`)
   writeFileSync(out, gzipped.stdout)
   rmSync(stage, { recursive: true, force: true })
   const files = {
@@ -146,7 +162,8 @@ function packedManifests(dir) {
 }
 
 function readPacked(file) {
-  const result = spawnSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' })
+  const result = spawnSync('tar', ['-xOzf', './' + basename(file), 'package/package.json'],
+    { cwd: dirname(file), encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`invalid tarball ${basename(file)}`)
   let manifest
   try { manifest = JSON.parse(result.stdout) } catch { throw new Error(`invalid tarball manifest ${basename(file)}`) }

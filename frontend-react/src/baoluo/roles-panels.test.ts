@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { CatalogKey, Feature, Role } from '../../../frontend/src/types'
+import type { CatalogKey, Feature, Role } from '../../../shared/baoluo/types'
 import {
   featureEnabled,
   groupFeatures,

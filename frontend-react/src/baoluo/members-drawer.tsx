@@ -38,7 +38,7 @@ import {
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { StatusTag } from '@/components/status-tag'
-import type { Member } from '../../../frontend/src/types'
+import type { Member } from '../../../shared/baoluo/types'
 import { MemberActionDialog, type ActionRequest } from './members-actions'
 import { MemberPermissions } from './members-permissions'
 import { displayRoleName } from './role-labels'
