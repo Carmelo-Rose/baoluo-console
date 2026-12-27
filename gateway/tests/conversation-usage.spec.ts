@@ -139,7 +139,7 @@ describe('scanConversationUsage & tenantWeeklyUsageView', () => {
     writeFileSync(join(config.consoleSettingsFile, '..', 'model-credit-rates.json'), JSON.stringify(rates))
     writeFileSync(conversationSelectionFile(config), JSON.stringify({
       version: 2,
-      global: [{ provider: 'qianwen-plan', model: 'qwen4-max' }, { provider: 'qianwen-plan', model: 'qwen3.8-flash' }],
+      global: [{ provider: 'qianwen-plan', model: 'qwen4-max' }, { provider: 'qianwen-plan', model: 'qwen3.8-flash' }, { provider: 'openai', model: 'gpt-6-luna' }],
       quotaDefaults: { visible: true, weeklyCredits: 1000, fallbackModel: { provider: 'qianwen-plan', model: 'qwen3.8-flash' } },
       tenants: {
         alice: { models: null, defaultModel: null },
@@ -151,6 +151,8 @@ describe('scanConversationUsage & tenantWeeklyUsageView', () => {
       { time: window.weekStartMs + 1000, provider: 'baoluo-qianwen-plan', model: 'qwen4-max', input: 500_000, cacheRead: 0, cacheWrite: 0, output: 200_000, reasoning: 100_000 },
       { time: window.weekStartMs + 2000, provider: 'baoluo-qianwen-plan', model: 'unincluded', input: 0, cacheRead: 0, cacheWrite: 0, output: 100_000, reasoning: 50_000 },
       { time: window.weekStartMs + 3000, provider: 'baoluo-qianwen-plan', model: 'mystery-model', input: 10_000, cacheRead: 0, cacheWrite: 0, output: 5_000, reasoning: 0 },
+      // OpenAI usage is recognized under its own provider namespace, but remains unpriced until its billing basis is approved.
+      { time: window.weekStartMs + 3500, provider: 'baoluo-openai', model: 'gpt-6-luna', input: 10_000, cacheRead: 0, cacheWrite: 0, output: 5_000, reasoning: 0 },
       // Outside window & unmanaged provider ignored
       { time: window.weekStartMs - 1000, provider: 'baoluo-qianwen-plan', model: 'qwen4-max', input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 1_000_000, reasoning: 0 },
       { time: window.weekStartMs + 4000, provider: 'deepseek-official', model: 'deepseek-chat', input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 1_000_000, reasoning: 0 },
@@ -161,7 +163,8 @@ describe('scanConversationUsage & tenantWeeklyUsageView', () => {
     ])
 
     const snapshot = scanConversationUsage(config, now)
-    expect(snapshot.unpricedModels).toEqual(['mystery-model'])
+    expect(snapshot.unpricedModels).toEqual(['gpt-6-luna', 'mystery-model'])
+    expect(snapshot.tenants.alice?.byModel).toContainEqual(expect.objectContaining({ provider: 'baoluo-openai', model: 'gpt-6-luna', estimatedCredits: 0 }))
     // qwen4-max: (0.5*1000 + 0.2*3000) = 1100; unincluded: (0.1 + 0.05)*1000 = 150 -> total 1250
     expect(snapshot.tenants.alice?.usedCredits).toBe(1250)
     expect(snapshot.tenants.alice?.exceeded).toBe(true)

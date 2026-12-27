@@ -24,6 +24,21 @@
       disabled: !!js process.env.DSH_MODEL_ROUTING_FILE === undefined
       config:
         providers:
+          # Conversation access requires an explicit managed assignment.
+          baoluo-openai:
+            api: openai-responses
+            baseURL: https://api.openai.com/v1
+            apiKeyEnv: DSH_OPENAI_MANAGED_KEY
+            models:
+              - id: gpt-6-luna
+                input: [text, image]
+                reasoningEfforts: { low: low, medium: medium, high: high, xhigh: xhigh, max: max }
+              - id: gpt-6.1-terra
+                input: [text, image]
+                reasoningEfforts: { low: low, medium: medium, high: high, xhigh: xhigh, max: max }
+              - id: gpt-6.3-astra
+                input: [text, image]
+                reasoningEfforts: { low: low, medium: medium, high: high, xhigh: xhigh, max: max }
           # Token Plan personal text models. Image input follows the vendor
           # table. Generation models, auto, and decision-model are not registered.
           baoluo-qianwen-plan:

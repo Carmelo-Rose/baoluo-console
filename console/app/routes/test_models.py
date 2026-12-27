@@ -43,6 +43,12 @@ LEGACY_PLATFORM_CATALOG = [
 LEGACY_MODELS = {entry["id"]: entry for entry in LEGACY_PLATFORM_CATALOG}
 # Token Plan personal text models. Keep this list identical to PLAN_MODEL_CATALOG in the gateway.
 PLAN_ENDPOINT = "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+OPENAI_ENDPOINT = "https://api.openai.com/v1"
+OPENAI_MODEL_CATALOG = [
+    {"id": "gpt-6-luna", "capabilities": ["text", "tools"]},
+    {"id": "gpt-6.1-terra", "capabilities": ["text", "tools"]},
+    {"id": "gpt-6.3-astra", "capabilities": ["text", "tools"]},
+]
 PLAN_MODEL_CATALOG = [
     {"id": "qwen4-max", "capabilities": ["text", "image", "tools"]},
     {"id": "qwen3.8-max", "capabilities": ["text", "image", "video", "tools"]},
@@ -65,6 +71,9 @@ PROVIDERS = {
     "qianwen-plan": {"label": "千问 Plan", "endpoint": PLAN_ENDPOINT, "catalog": PLAN_MODEL_CATALOG,
                      "models": {entry["id"]: entry for entry in PLAN_MODEL_CATALOG},
                      "key_file": ".qianwen-plan-api-key"},
+    "openai": {"label": "OpenAI 托管池", "endpoint": OPENAI_ENDPOINT, "catalog": OPENAI_MODEL_CATALOG,
+               "models": {entry["id"]: entry for entry in OPENAI_MODEL_CATALOG},
+               "key_file": ".openai-managed-api-key"},
 }
 POLICY_FILE = "model-routing.json"
 KEY_FILE = PROVIDERS[DEFAULT_PROVIDER]["key_file"]
@@ -242,7 +251,7 @@ def _state():
     material = json.dumps([policy, (revision or b"").decode("ascii"), key_identity],
                           sort_keys=True, separators=(",", ":")).encode()
     etag = '"test-models-' + hashlib.sha256(material).hexdigest() + '"'
-    # Top-level endpoint/models/credentialConfigured describe the only offered provider.
+    # Top-level endpoint/models/credentialConfigured keep older Plan clients working.
     payload = {"endpoint": PLAN_ENDPOINT, "models": PLAN_MODEL_CATALOG, "routes": routes,
                "credentialConfigured": keys[DEFAULT_PROVIDER],
                "providers": [{"id": provider_id, "label": provider["label"], "endpoint": provider["endpoint"],
@@ -290,7 +299,7 @@ def _operate(if_match=None, change=None):
                 slot, model, provider = body["slot"], body["model"], body.get("provider", DEFAULT_PROVIDER)
                 configured = {entry["id"]: entry["credentialConfigured"] for entry in payload["providers"]}
                 if model is not None and not configured[provider]:
-                    raise HTTPException(409, "Configure the test Qianwen API key first")
+                    raise HTTPException(409, f"Configure the test {PROVIDERS[provider]['label']} API key first")
                 policy["routes"][slot] = None if model is None else {"provider": provider, "model": model}
             # Advance first: even after a partial I/O failure, retries must reload.
             _atomic(REVISION_FILE, (uuid.uuid4().hex + "\n").encode())

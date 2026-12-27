@@ -80,7 +80,7 @@ export type WeeklyUsageClientView =
     readonly degraded: boolean
   }
 
-const MANAGED_PROVIDERS = new Set(['baoluo-qianwen', 'baoluo-qianwen-plan'])
+const MANAGED_PROVIDERS = new Set(['baoluo-qianwen', 'baoluo-qianwen-plan', 'baoluo-openai'])
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
 const WEEK_MS = 7 * DAY_MS
@@ -278,9 +278,10 @@ function queryTenantCalls(dbPath: string, weekStartMs: number, resetMs: number, 
     if (segments) {
       // SQLite's integer segment_id is local to each DB. A repeated segment_uuid
       // instead indicates overlapping histories, e.g. a copied database.
+      const providerPlaceholders = [...MANAGED_PROVIDERS].map(() => '?').join(', ')
       const ids = db.prepare(`SELECT DISTINCT s.segment_uuid FROM llm_calls c
         LEFT JOIN segments s ON s.segment_id = c.segment_id
-        WHERE c.time >= ? AND c.time < ? AND c.provider IN (?, ?)`).iterate(weekStartMs, resetMs, ...MANAGED_PROVIDERS)
+        WHERE c.time >= ? AND c.time < ? AND c.provider IN (${providerPlaceholders})`).iterate(weekStartMs, resetMs, ...MANAGED_PROVIDERS)
       for (const row of ids) {
         const id = row.segment_uuid
         if (typeof id !== 'string' || !id || segments.has(id)) throw new Error('Ambiguous segment ownership')

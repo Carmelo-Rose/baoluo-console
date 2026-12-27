@@ -19,7 +19,7 @@ import type { Duplex } from 'node:stream'
 import { consoleRoleBases, loadConsoleState, resolveFeatureStates } from './admin-entitlements.ts'
 import { loadFeatureCatalog } from './admin-features.ts'
 import { loadCordisYaml } from './cordis-yaml.ts'
-import { PROVIDER_INFO, type ModelPolicy } from './admin-models.ts'
+import { modelSecretFile, PROVIDER_INFO, type ModelPolicy } from './admin-models.ts'
 import { isAdminIn } from './admin-authorization.ts'
 import { childEnvironment } from './child-environment.ts'
 import { GATEWAY_DIR, storageEndpoint, type GatewayConfig } from './config.ts'
@@ -347,6 +347,8 @@ export function tenantLaunch(
   const deploymentsFile = tenantDeploymentsFile(config)
   delete env.DSH_CONVERSATION_DEPLOYMENTS_FILE
   if (existsSync(deploymentsFile)) env.DSH_CONVERSATION_DEPLOYMENTS_FILE = deploymentsFile
+  env.DSH_OPENAI_MANAGED_KEY = '1'
+  env.DSH_OPENAI_KEY_FILE = modelSecretFile(config, 'openai')
   env.DSH_CONVERSATION_MODELS = Object.entries(PROVIDER_INFO)
     .flatMap(([provider, entry]) => entry.models.map(model => `${provider}/${model.id}`)).join(',')
   return resolveTenantLaunch({ deploymentsFile, tenantRoot: config.tenantRoot,
@@ -420,6 +422,7 @@ export function launchSignature(args: readonly string[], env: NodeJS.ProcessEnv,
     hash.update('\0').update(env.DSH_MODEL_POLICY_REVISION ?? '')
       .update('\0').update(env.DSH_MODEL_ROUTING_FILE ?? '').update('\0').update(env.DSH_QIANWEN_KEY_FILE ?? '')
       .update('\0').update(env.DSH_QIANWEN_PLAN_KEY_FILE ?? '')
+      .update('\0').update(env.DSH_OPENAI_KEY_FILE ?? '')
   }
   // DSH_GATEWAY_SHARE_TOKEN is random per launch. Hashing it would mark every
   // running backend stale and restart it on the next admin status poll.
@@ -438,7 +441,7 @@ function restartModelPolicy(env: NodeJS.ProcessEnv): (string | Buffer)[] {
     .sort(([left], [right]) => left.localeCompare(right))
   if (restartRoutes.length === 0) return []
   const parts: (string | Buffer)[] = [JSON.stringify(restartRoutes)]
-  for (const [provider, keyFile] of [['qianwen', env.DSH_QIANWEN_KEY_FILE], ['qianwen-plan', env.DSH_QIANWEN_PLAN_KEY_FILE]]) {
+  for (const [provider, keyFile] of [['qianwen', env.DSH_QIANWEN_KEY_FILE], ['qianwen-plan', env.DSH_QIANWEN_PLAN_KEY_FILE], ['openai', env.DSH_OPENAI_KEY_FILE]]) {
     if (restartRoutes.some(([, route]) => typeof route === 'object' && route !== null && 'provider' in route && route.provider === provider)) {
       parts.push(keyFile && existsSync(keyFile) ? readFileSync(keyFile) : '<missing>')
     }
